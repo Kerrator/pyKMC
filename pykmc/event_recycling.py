@@ -1,8 +1,8 @@
-"""Event recycling: carry events with unmoved, distant central atoms into the next KMC step.
+"""Event recycling: carry events the executed event did not disturb into the next KMC step.
 
-The module exposes an abstract ``Recycling`` interface and one concrete
-strategy, ``DistanceRecycling``. Future strategies should subclass
-``Recycling`` and implement ``select_recyclable``.
+The module exposes an abstract ``Recycling`` interface and two concrete
+strategies, ``DistanceRecycling`` and ``ShellDisplacementRecycling``. Future
+strategies should subclass ``Recycling`` and implement ``select_recyclable``.
 """
 
 from __future__ import annotations
@@ -125,6 +125,72 @@ class DistanceRecycling(Recycling):
                 continue
 
             keep_rows.append(i)
+
+        if not keep_rows:
+            return table.iloc[0:0].copy()
+        return table.loc[keep_rows].reset_index(drop=True).copy()
+
+
+class ShellDisplacementRecycling(Recycling):
+    """Recycle events whose neighbor shell has not moved since they were refined.
+
+    An active event stores the atoms within rcut of its central atom
+    (``neighbors``, the central atom included) and where they were when the event
+    was refined (``shell_positions``). The event survives iff every one of those
+    atoms is still closer than ``shell_thr`` (PBC minimum-image, Angstroms) to
+    that position.
+
+    The reference is the state the event was refined in, not the previous step, so
+    small shifts add up over the steps an event is carried. The rule needs no
+    distance to the executed event: an event with a long-ranged displacement field
+    moves the shells of rows further away and those rows are dropped.
+
+    A row that stores no shell (or one that does not match its positions) is never
+    recycled.
+    """
+
+    def __init__(self, shell_thr: float) -> None:
+        self.shell_thr = shell_thr
+
+    def select_recyclable(
+        self,
+        active_table: ActiveEventTable,
+        executed_idx: int,
+        system: System,
+        positions_pre: np.ndarray,
+    ) -> pd.DataFrame:
+        """Keep the rows whose shell is within ``shell_thr`` of its refined positions.
+
+        ``positions_pre`` is not used: each row carries its own reference positions.
+        """
+        table = active_table.table
+        if (
+            executed_idx not in table.index
+            or len(table) <= 1
+            or "neighbors" not in table.columns
+            or "shell_positions" not in table.columns
+        ):
+            return table.iloc[0:0].copy()
+
+        keep_rows = []
+        for i in table.index:
+            # Never recycle the just-executed event itself.
+            if i == executed_idx:
+                continue
+            neighbors = table.at[i, "neighbors"]
+            refined_at = table.at[i, "shell_positions"]
+            if (
+                not isinstance(neighbors, np.ndarray)
+                or not isinstance(refined_at, np.ndarray)
+                or len(neighbors) != len(refined_at)
+                or len(neighbors) == 0
+            ):
+                continue
+            moved = per_atom_displacement(
+                refined_at, system.positions[neighbors], system.cell
+            )
+            if moved.max() < self.shell_thr:
+                keep_rows.append(i)
 
         if not keep_rows:
             return table.iloc[0:0].copy()

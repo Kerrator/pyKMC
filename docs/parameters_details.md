@@ -676,9 +676,9 @@
   Event recycling parameters. Required when control.recycle = True.
 </details>
 
-- **`style`** : `Literal['displacement']`, mandatory
+- **`style`** : `Literal['displacement', 'shell_displacement']`, mandatory
   <details><summary>Description</summary>
-  Method used to decide which events can be recycled. 'displacement' = central atom moved less than movement_thr AND is farther than distance_thr from the executed event.
+  Method used to decide which events can be recycled. 'displacement' = central atom moved less than movement_thr AND is farther than distance_thr from the executed event. 'shell_displacement' = no atom within rcut of the central atom has moved more than shell_thr since the event was refined.
   </details>
 - **`movement_thr`** : `float`, default = `0.02`
   <details><summary>Description</summary>
@@ -687,6 +687,10 @@
 - **`distance_thr`** : `float`, default = `10.0`
   <details><summary>Description</summary>
   Angstroms. Candidate events whose central atom is farther than this (PBC-aware minimum-image) from the executed event's central atom pass the distance check.
+  </details>
+- **`shell_thr`** : `float`, default = `0.005`
+  <details><summary>Description</summary>
+  Angstroms. Used by style = shell_displacement: an event is recycled while every atom within rcut of its central atom is closer than this (PBC-aware minimum-image) to where it was when the event was refined.
   </details>
 
 ---

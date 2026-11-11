@@ -790,6 +790,7 @@ class ActiveEventTable:
                 "neighbors": pd.Series(dtype="object"),
                 "outer_atoms": pd.Series(dtype="object"),
                 "outer_saddle_displacements": pd.Series(dtype="object"),
+                "shell_positions": pd.Series(dtype="object"),
                 "energy_barrier": pd.Series(dtype="float64"),
                 "k": pd.Series(dtype="float64"),
                 "k_pref": pd.Series(dtype="float64"),
@@ -957,6 +958,7 @@ class ActiveEventTable:
                 "outer_saddle_displacements": (
                     event_refinement_output.outer_saddle_displacements
                 ),
+                "shell_positions": event_refinement_output.shell_positions,
                 "energy_barrier": event_refinement_output.dE_forward,
                 "k": np.nan,
                 "k_pref": np.nan,

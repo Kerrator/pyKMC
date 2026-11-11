@@ -423,6 +423,9 @@ class Refinement:
                 # Keep the order the stored positions follow: the neighbors list is
                 # rebuilt every step, so a recycled event cannot re-derive it.
                 res.ok_value().neighbors = np.asarray(ctx["neighbors"], dtype=int)
+                # Where those atoms are now: the shell-displacement recycling rule
+                # measures how far they have moved since.
+                res.ok_value().shell_positions = ctx["shell_positions"]
                 # Now check if energy barrier consistent with generic one
                 # TODO partn should not return different things depending on AV or not. We get the total energy at the saddle point or dE, but not both.
                 # TODO and to be consistent, you should modify res.ok_value().E_saddle.
@@ -958,6 +961,7 @@ class Refinement:
                     "num_reference_event": dfevent["idx_ref"],
                     "reference_energy_barrier": dfevent["energy_barrier"],
                     "neighbors": neighbors.copy(),
+                    "shell_positions": current_positions[neighbors].copy(),
                 }
                 if self.event_cache is not None:
                     future_context[f]["final_displacements"] = (

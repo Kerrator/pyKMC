@@ -1083,12 +1083,14 @@ class BasinConfig(BaseModel):
 class EventRecyclingConfig(BaseModel):
     """Event recycling parameters. Required when control.recycle = True."""
 
-    style: Literal["displacement"] = Field(
+    style: Literal["displacement", "shell_displacement"] = Field(
         ...,
         description=(
             "Method used to decide which events can be recycled. "
             "'displacement' = central atom moved less than movement_thr AND is "
-            "farther than distance_thr from the executed event."
+            "farther than distance_thr from the executed event. "
+            "'shell_displacement' = no atom within rcut of the central atom has "
+            "moved more than shell_thr since the event was refined."
         ),
     )
     movement_thr: float = Field(
@@ -1099,6 +1101,11 @@ class EventRecyclingConfig(BaseModel):
     distance_thr: float = Field(
         default=10.0,
         description="Angstroms. Candidate events whose central atom is farther than this (PBC-aware minimum-image) from the executed event's central atom pass the distance check.",
+        gt=0.0,
+    )
+    shell_thr: float = Field(
+        default=0.005,
+        description="Angstroms. Used by style = shell_displacement: an event is recycled while every atom within rcut of its central atom is closer than this (PBC-aware minimum-image) to where it was when the event was refined.",
         gt=0.0,
     )
 

@@ -52,7 +52,11 @@ from .utils import compute_delr, per_atom_displacement
 import copy
 from .basins.detection import DetectorThreshold
 from .basins import BasinsGenericEvents
-from .event_recycling import DistanceRecycling, Recycling
+from .event_recycling import (
+    DistanceRecycling,
+    Recycling,
+    ShellDisplacementRecycling,
+)
 from .event_cache import EventCache
 from .bias import Bias
 
@@ -125,6 +129,10 @@ class KMC:
                 self.recycler = DistanceRecycling(
                     movement_thr=self.config.eventrecycling.movement_thr,
                     distance_thr=self.config.eventrecycling.distance_thr,
+                )
+            elif self.config.eventrecycling.style == "shell_displacement":
+                self.recycler = ShellDisplacementRecycling(
+                    shell_thr=self.config.eventrecycling.shell_thr,
                 )
 
     def run(self) -> None:

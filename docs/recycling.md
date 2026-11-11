@@ -20,8 +20,8 @@ distance_thr = 10.0
 
 `movement_thr` and `distance_thr` are optional; the values above are the defaults, in ångström.
 
-*Note: currently only one recycling strategy is implemented (`style = displacement`).
-The `style` key is intended for future rules (see [Extending](#extending)).*
+Two rules are implemented: `style = displacement` (described first) and `style = shell_displacement` (see [The shell-displacement rule](#the-shell-displacement-rule)).
+Other rules can be added (see [Extending](#extending)).
 
 ---
 
@@ -108,6 +108,27 @@ To check a cutoff, run the same system with `recycle = False` (or with `distance
 Because event selection is stochastic, the two runs follow different trajectories: compare the distributions over many steps rather than step by step.
 Barriers or energies that only the recycled run produces mean that stale events are being selected and the cutoff must be raised.
 The two log lines quoted above tell you how much refinement work a given cutoff saves.
+
+## The shell-displacement rule
+
+```INI
+[EventRecycling]
+style = shell_displacement
+shell_thr = 0.005
+```
+
+`style = displacement` asks how far a row is from the executed event.
+`style = shell_displacement` asks the question the distance stands in for: has the row's own environment moved?
+
+When an event is refined, its active row stores the atoms within `rcut` of the central atom (the central atom included) and their positions at that moment.
+At the end of each step the row is recycled if every one of those atoms is still closer than `shell_thr` to its stored position (periodic minimum image), and dropped otherwise.
+The executed event is always dropped.
+
+- **No distance to tune per defect.** An event with a long-ranged displacement field moves the shells of rows further away, and those rows are dropped; a compact event leaves nearby rows alone. `distance_thr` and `movement_thr` are not used.
+- **Shifts add up.** The stored positions are those of the refinement, not of the previous step. A row carried over many steps is dropped once its shell has drifted by `shell_thr` in total, however small each step's shift was.
+- **`shell_thr`** is the one parameter (default 0.005 Å). A smaller value recycles less and keeps the recycled barriers closer to freshly refined ones. It is far below the 0.02 Å `movement_thr` of the displacement rule on purpose: a shell atom that shifts by a few thousandths of an ångström already changes a refined barrier by a few meV.
+
+To check a value, proceed as for `distance_thr` below: compare against a run with `recycle = False`.
 
 ## Interactions with other features
 
