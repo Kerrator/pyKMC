@@ -388,8 +388,10 @@ class LammpsEngine(Engine):
         positions = self._positions_to_lammps(positions=positions)
         positions = positions.flatten().astype(np.float64)
         positions = np.ascontiguousarray(positions)
-        c_array = (ctypes.c_double * len(positions))(*positions)
-        self.lmp.scatter_atoms("x", 1, 3, c_array)
+        # Pass the array's buffer; the local name keeps it alive during the call.
+        self.lmp.scatter_atoms(
+            "x", 1, 3, positions.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+        )
 
     @lammps_error_handler
     def get_total_energy(
