@@ -4,7 +4,7 @@ import numpy as np
 import ctypes
 import functools
 import os
-from typing import Protocol
+from typing import Any, Protocol
 from .base import Engine
 from ..config import search_pair_style
 from ase.cell import Cell
@@ -63,6 +63,22 @@ def lammps_error_handler(method):
             ) from e
 
     return wrapper
+
+
+_ZSEED_MAX = 2**31 - 1  # pARTn's zseed is a default (32-bit) Fortran integer
+
+
+def _refine_attempt_zseed(zseed: int, attempt: int) -> int:
+    """Return pARTn's ``zseed`` for refinement attempt ``attempt`` (0 is the first).
+
+    The first attempt keeps ``zseed``. With ``zseed = 0`` every attempt passes 0
+    and pARTn seeds it from the clock. Otherwise attempt ``k`` takes
+    ``zseed + k``, wrapped into 1 to 2**31 - 1 (0 would mean the clock), so each
+    retry draws its own first Lanczos vector and a seeded run still repeats.
+    """
+    if zseed == 0 or attempt == 0:
+        return zseed
+    return (zseed + attempt - 1) % _ZSEED_MAX + 1
 
 
 class LammpsConfigProtocol(Protocol):
@@ -802,39 +818,9 @@ class LammpsEngine(Engine):
 
         artn = pypARTn.artn(engine="lmp")
         self.lmp.command(f"plugin load {artn.lib._name}")
-
-        artn.reset_input()
-        artn.set("filout", "artn.out." + str(self.engine_id))
-        artn.set("engine_units", "lammps/metal")
-        artn.set("verbose", config.partn.verbosity)
-        artn.set("struc_format_out", "none")
-        artn.set("delr_thr", config.partn.delr_thr)
-        artn.set("lpush_final", False)
-        artn.set("lmove_nextmin", False)
-        artn.set("zseed", config.partn.zseed)
-        artn.set("push_mode", config.partn.r_push_mode)
-        if config.partn.r_push_mode == "rad":
-            artn.set("push_dist_thr", config.partn.r_push_dist_thr)
-        artn.set("push_step_size", config.partn.r_push_step_size)
-        artn.set("push_ids", central_lammps_id)
-        artn.set("ninit", config.partn.r_ninit)
-        artn.set("lanczos_min_size", config.partn.r_lanczos_min_size)
-        artn.set("lanczos_max_size", config.partn.r_lanczos_max_size)
-        artn.set("lanczos_disp", config.partn.r_lanczos_disp)
-        artn.set("lanczos_eval_conv_thr", config.partn.r_lanczos_eval_conv_thr)
-        artn.set("eigval_thr", config.partn.r_eigval_thr)
-        artn.set("eigen_step_size", config.partn.r_eigen_step_size)
-        artn.set("nsmooth", config.partn.r_nsmooth)
-        artn.set("neigen", config.partn.r_neigen)
-        artn.set("alpha_mix_cr", config.partn.r_alpha_mix_cr)
-        artn.set("nnewchance", config.partn.r_nnewchance)
-        if config.partn.r_nperp is not None:
-            artn.set("nperp", config.partn.r_nperp)
-        if config.partn.r_nperp_limitation is not None:
-            artn.set("nperp_limitation", np.array(config.partn.r_nperp_limitation))
-        else:
-            artn.set("lnperp_limitation", False)
-        artn.set("forc_thr", config.partn.r_forc_thr)
+        self._set_partn_refine_input(
+            artn, config, central_lammps_id, config.partn.zseed
+        )
 
         max_attempts = config.partn.r_max_attempts
         attempt = 0
@@ -893,7 +879,20 @@ class LammpsEngine(Engine):
                 return result
 
             attempt += 1
-            artn.set("zseed", config.partn.zseed)
+            if attempt < max_attempts:
+                # Start the next attempt as the first one starts. pARTn would
+                # carry the last eigenvector into the next Lanczos run and keep
+                # nperp at -1. reset_input frees the vector but leaves pARTn's
+                # have_v1 set, so Lanczos would start from zeros; destroy()
+                # clears both.
+                artn.destroy()
+                artn = pypARTn.artn(engine="lmp")
+                self._set_partn_refine_input(
+                    artn,
+                    config,
+                    central_lammps_id,
+                    _refine_attempt_zseed(config.partn.zseed, attempt),
+                )
 
         else:
             self._remove_frozen_fix("f_frozen_pre", atoms_frozen)
@@ -912,3 +911,40 @@ class LammpsEngine(Engine):
                     )
                 )
             return None
+
+    def _set_partn_refine_input(
+        self, artn: Any, config: Any, central_lammps_id: list[int], zseed: int
+    ) -> None:
+        """Reset pARTn's input and set the refinement's keys."""
+        artn.reset_input()
+        artn.set("filout", "artn.out." + str(self.engine_id))
+        artn.set("engine_units", "lammps/metal")
+        artn.set("verbose", config.partn.verbosity)
+        artn.set("struc_format_out", "none")
+        artn.set("delr_thr", config.partn.delr_thr)
+        artn.set("lpush_final", False)
+        artn.set("lmove_nextmin", False)
+        artn.set("zseed", zseed)
+        artn.set("push_mode", config.partn.r_push_mode)
+        if config.partn.r_push_mode == "rad":
+            artn.set("push_dist_thr", config.partn.r_push_dist_thr)
+        artn.set("push_step_size", config.partn.r_push_step_size)
+        artn.set("push_ids", central_lammps_id)
+        artn.set("ninit", config.partn.r_ninit)
+        artn.set("lanczos_min_size", config.partn.r_lanczos_min_size)
+        artn.set("lanczos_max_size", config.partn.r_lanczos_max_size)
+        artn.set("lanczos_disp", config.partn.r_lanczos_disp)
+        artn.set("lanczos_eval_conv_thr", config.partn.r_lanczos_eval_conv_thr)
+        artn.set("eigval_thr", config.partn.r_eigval_thr)
+        artn.set("eigen_step_size", config.partn.r_eigen_step_size)
+        artn.set("nsmooth", config.partn.r_nsmooth)
+        artn.set("neigen", config.partn.r_neigen)
+        artn.set("alpha_mix_cr", config.partn.r_alpha_mix_cr)
+        artn.set("nnewchance", config.partn.r_nnewchance)
+        if config.partn.r_nperp is not None:
+            artn.set("nperp", config.partn.r_nperp)
+        if config.partn.r_nperp_limitation is not None:
+            artn.set("nperp_limitation", np.array(config.partn.r_nperp_limitation))
+        else:
+            artn.set("lnperp_limitation", False)
+        artn.set("forc_thr", config.partn.r_forc_thr)
