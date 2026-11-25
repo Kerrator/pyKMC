@@ -73,7 +73,8 @@ with pARTn: up to one search per seed from the same start, each stopping at the
 saddle, until one ends within ``delr_sad_thr`` of the start. Each attempt starts
 fresh, with its own seed, a random first Lanczos vector and the ``nperp`` list
 from the start; pARTn's later attempts instead carry the last eigenvector and
-``nperp = -1``, which ``attempt_options`` can inject for step replay.
+``nperp = -1`` and start with its ``old_lanczos_vec`` zeroed, which
+``attempt_options`` can inject for step replay.
 
 FIRE is LAMMPS's (euler implicit) with the settings pARTn's fix gives it, in
 LAMMPS metal units: time step 0.001 ps, masses in amu, ``alpha0`` 0.1,
@@ -454,6 +455,7 @@ def artn_search(
     observe: Optional[Observer] = None,
     stop_at_saddle: bool = False,
     nperp_start: Optional[int] = None,
+    zero_old_lanczos_vec: bool = False,
 ) -> DimerResult:
     """Find a saddle point and the two minima it connects.
 
@@ -577,6 +579,12 @@ def artn_search(
         ``nperp_limitation`` as before. None takes the first entry. For step
         replay of pARTn's refinement attempts after the first, which start
         with ``nperp = -1`` and the list of the attempt before.
+    zero_old_lanczos_vec : bool
+        Compare the first Lanczos block's eigenvector with zero, not with the
+        first Lanczos vector, as pARTn's refinement attempts after the first
+        do: ``clean_artn`` zeroes ``old_lanczos_vec`` (clean_artn.f90:69), so
+        the first overlap ``a1`` is 0 and the alignment test (C4) can end the
+        first perpendicular relaxation out of the basin. For step replay.
 
     Returns
     -------
@@ -881,7 +889,9 @@ def artn_search(
     blend_from: Optional[np.ndarray] = None
     blend_to: Optional[np.ndarray] = None
     turned = 0.0
-    old_lanczos_vec = eigvec / vec.norm(eigvec)
+    old_lanczos_vec = (
+        np.zeros_like(eigvec) if zero_old_lanczos_vec else eigvec / vec.norm(eigvec)
+    )
     push_initial = push.copy()
     chance_pushes = iter(new_chance_pushes or ())
     held_start = held
@@ -1183,8 +1193,9 @@ def artn_refine(
         accepted, so that saddle and start come from the same callback.
     attempt_options : Optional[Sequence[Mapping[str, Any]]]
         Keyword options of :func:`artn_search` for each attempt in order,
-        over ``options``, such as ``first_lanczos_vector`` and
-        ``nperp_start`` to replay pARTn's carried state. Fewer entries than
+        over ``options``, such as ``first_lanczos_vector``, ``nperp_start``
+        and ``zero_old_lanczos_vec`` to replay pARTn's state from attempt 2
+        on. Fewer entries than
         seeds leave the later attempts as they are.
     **options
         Keyword options of :func:`artn_search`, the same for every attempt.
