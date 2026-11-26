@@ -444,8 +444,9 @@ class ArtnSearchExtension(DimerSearchExtension):
         pyKMC's own :func:`~pykmc.activevolume.active_volume.partn_refine_AV`,
         as ``partn_refine`` builds them: the active volume as for
         :meth:`_av_search`; ``E_init``, its potential energy at the minimum
-        ``positions`` relaxed with the buffer held (``[lammps] min_style`` and
-        ``minimize``); then the unrelaxed ``positions`` with the rcut atoms at
+        ``positions`` relaxed with the buffer and the atoms outside ``movable``
+        held (``[lammps] min_style`` and ``minimize``); then the unrelaxed
+        ``positions`` with the rcut atoms at
         ``saddle_positions``, held with the buffer and the atoms outside
         ``movable`` (`[frozen_atoms]`) while ``[lammps] min_style`` and
         ``frz_min`` relax the others (``AV_debug`` off). The refiner starts from

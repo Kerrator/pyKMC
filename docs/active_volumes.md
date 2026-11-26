@@ -47,8 +47,8 @@ This then branches depending on if it is an Event Search step or Refinement step
 back to those of the full system.
 
 **Refinement**: Unlike a non-AV refinement, the positions sent for refinement are not at the saddle point. First, the 
-system in its current state is sent, the AV defined and relaxed with the buffer held (`[Lammps]` `min_style` and
-`minimize`), then the potential energy `E_init` is calculated. The relaxation is needed because atoms near `rmov` miss
+system in its current state is sent, the AV defined and relaxed with the buffer and any `[frozen_atoms]` held
+(`[Lammps]` `min_style` and `minimize`), then the potential energy `E_init` is calculated. The relaxation is needed because atoms near `rmov` miss
 their neighbours beyond `ract`, so the minimum of the full system is not a minimum of the AV, while the saddle is
 relaxed on the AV. Taking `E_init` on the AV is needed as
 regular refinements compare the saddle point energy to that of the full system, however in the AV the saddle point 
