@@ -405,10 +405,10 @@ afresh with its own seed, drawn from a stream of its own that `seed` in `[Contro
 changes no search seed and the seeds do not depend on the number of LAMMPS instances. `zseed` is not read, and
 `r_neigen` other than 1 is logged as ignored. The barrier is the saddle's potential energy minus the minimum's,
 with or without the active volume. For refinement on the active volume, the first rank of each session builds
-the same active volume as pARTn. It relaxes the active volume at the minimum with the buffer held (`min_style`,
-`minimize`) and takes the minimum energy there, sets the rcut atoms at the reference saddle, and holds them and
-the buffer fixed while the remaining atoms relax. Pre-relaxation and saddle refinement
-both use the search instance and its `search_cmdargs` and `search_pair_style`. The shared pARTn pre-relaxation
+the same active volume as pARTn. It relaxes the active volume at the minimum with the buffer and any
+`[frozen_atoms]` held (`min_style`, `minimize`) and takes the minimum energy there, sets the rcut atoms at the
+reference saddle, and holds them and the buffer fixed while the remaining atoms relax. Pre-relaxation and saddle
+refinement both use the search instance and its `search_cmdargs` and `search_pair_style`. The shared pARTn pre-relaxation
 can move an explicitly frozen atom inside `rmov` and outside the rcut group. The Python ARTn iterations then hold
 that atom at its pre-relaxed position.
 
