@@ -47,7 +47,10 @@ This then branches depending on if it is an Event Search step or Refinement step
 back to those of the full system.
 
 **Refinement**: Unlike a non-AV refinement, the positions sent for refinement are not at the saddle point. First, the 
-system in its current state is sent, the AV defined, then the potential energy `E_init` is calculated. This is needed as
+system in its current state is sent, the AV defined and relaxed with the buffer held (`[Lammps]` `min_style` and
+`minimize`), then the potential energy `E_init` is calculated. The relaxation is needed because atoms near `rmov` miss
+their neighbours beyond `ract`, so the minimum of the full system is not a minimum of the AV, while the saddle is
+relaxed on the AV. Taking `E_init` on the AV is needed as
 regular refinements compare the saddle point energy to that of the full system, however in the AV the saddle point 
 energy is in reference to that within the AV, not the full system. The event being refined is then applied to the atoms
 saved in the local atomic environment, then the system is refined. The refined activation energy is then calculated from
@@ -58,9 +61,9 @@ If the movable radius `rmov` is less than the cut-off radius `rcut` for the loca
 will fail. Similarly, if the active volume radius `ract` is less than `rcut`, the Event Searches will fail.
 
 A debug mode to check if the AV is large enough can be toggled in `[ActiveVolume]` by setting `AV_debug = True`. This
-will minimize the AV during refinement before the event is applied, and compare the energy before and after. The system 
-being sent for refinement is already minimized, so there should be no difference after minimization within the AV, 
-within 10e-3 eV. If there is a difference, it means the settings for the AV need to be adjusted. This is caused by
+prints the AV's energy before and after that relaxation. The system being sent for refinement is already minimized,
+so there should be little difference after minimization within the AV, within 10e-3 eV. A larger difference means the
+settings for the AV need to be adjusted. This is caused by
 the buffer region being less than the cutoff of the potential being used, leading to movable atoms next to the buffer to
 experience improper forces. This can be fixed by either increasing `ract` or decreasing `rmov`
 

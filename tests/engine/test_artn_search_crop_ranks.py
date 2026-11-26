@@ -40,6 +40,7 @@ LAMMPS = dict(
     pair_style="zero 5.7",
     search_pair_style="mtp/small/kk",
     min_style="cg",
+    minimize="1e-10 1e-12 1000 10000",
     frz_min="1e-6 1e-8 100 1000",
 )
 
@@ -127,6 +128,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
                 central,
                 av.AV_debug,
                 lmp.min_style,
+                lmp.minimize,
                 lmp.frz_min,
             )
         )
@@ -290,7 +292,15 @@ def _check_one_av_refinement(seen: dict[str, list], result: RefineResult) -> Non
     (instance,) = seen["instances"]
     assert instance.comm is MPI.COMM_SELF
     assert seen["crops"] == [
-        (instance, CROP_RADII, 0, False, LAMMPS["min_style"], LAMMPS["frz_min"])
+        (
+            instance,
+            CROP_RADII,
+            0,
+            False,
+            LAMMPS["min_style"],
+            LAMMPS["minimize"],
+            LAMMPS["frz_min"],
+        )
     ]
     (core,) = seen["cores"]
     # The refiner starts where the pre-relaxation left LAMMPS, on the AV.
