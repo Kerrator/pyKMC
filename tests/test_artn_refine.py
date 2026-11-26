@@ -584,15 +584,56 @@ def test_a_multi_rank_worker_refines_as_one_rank(
 # ---------------------------------------------------------------- the switch
 
 
-def test_refine_style_defaults_to_partn_and_takes_artn() -> None:
-    """[EventSearch] refine_style: partn by default, artn by choice, nothing else."""
-    assert EventSearchConfig(style="artn", nsearch=1).refine_style == "partn"
-    assert (
-        EventSearchConfig(style="dimer", nsearch=1, refine_style="artn").refine_style
-        == "artn"
-    )
+@pytest.mark.parametrize(
+    ("style", "expected"), [("artn", "artn"), ("partn", "partn"), ("dimer", "partn")]
+)
+def test_refine_style_defaults_by_search_style(style: str, expected: str) -> None:
+    """[EventSearch] refine_style, when omitted: artn for style = artn, partn otherwise."""
+    assert EventSearchConfig(style=style, nsearch=1).refine_style == expected
+
+
+@pytest.mark.parametrize("style", ["artn", "partn", "dimer"])
+@pytest.mark.parametrize("refine_style", ["artn", "partn"])
+def test_a_set_refine_style_always_wins(style: str, refine_style: str) -> None:
+    """A refine_style given in the input is kept, whatever the search style."""
+    config = EventSearchConfig(style=style, nsearch=1, refine_style=refine_style)
+    assert config.refine_style == refine_style
+
+
+def test_refine_style_takes_only_partn_and_artn() -> None:
     with pytest.raises(ValueError):
         EventSearchConfig(style="partn", nsearch=1, refine_style="dimer")
+
+
+@pytest.mark.parametrize(
+    ("style", "refine_style", "expected"),
+    [
+        ("artn", None, "artn"),
+        ("partn", None, "partn"),
+        ("dimer", None, "partn"),
+        ("artn", "partn", "partn"),
+        ("partn", "artn", "artn"),
+        ("dimer", "artn", "artn"),
+    ],
+)
+def test_the_input_file_default_and_override(
+    tmp_path: Path, style: str, refine_style: str | None, expected: str
+) -> None:
+    """Read from an input file: the default follows style, a set value wins."""
+    text = (Path(__file__).parent / "data" / "input.in").read_text()
+    text = text.replace("style = partn", f"style = {style}")
+    if refine_style is not None:
+        text = text.replace(
+            "emin_event = 0.0", f"emin_event = 0.0\nrefine_style = {refine_style}"
+        )
+    if style == "dimer":
+        text += "\n[Dimer]\nstart_radius = 3.0\n"
+    path = tmp_path / "input.in"
+    path.write_text(text)
+    config = Config.from_ini_file(str(path))
+    assert config.eventsearch.refine_style == expected
+    reloaded = Config.model_validate(config.model_dump())
+    assert reloaded.eventsearch.refine_style == expected
 
 
 def test_refine_style_artn_takes_either_force_path(tmp_path: Path) -> None:
@@ -621,15 +662,16 @@ def _gpu_refine_input(
     refine_style: str | None = None,
     artn_forces: str | None = None,
     min_style: str = "cg",
+    style: str = "artn",
 ) -> Config:
-    """Read an ARTn input with the given LAMMPS instance and refinement settings."""
+    """Read an input with the given search style, LAMMPS instance and refinement settings."""
     text = (Path(__file__).parent / "data" / "input.in").read_text()
     text = text.replace("n_steps = 10", f"n_steps = 10\nactive_volume = {active}")
     text = text.replace("min_style = cg", f"min_style = {min_style}")
     text = text.replace(
         "pair_style = eam/alloy", f"{lammps_options}\npair_style = eam/alloy"
     )
-    text = text.replace("style = partn", "style = artn")
+    text = text.replace("style = partn", f"style = {style}")
     if refine_style is not None:
         text = text.replace(
             "nsearch = 10", f"nsearch = 10\nrefine_style = {refine_style}"
@@ -672,8 +714,22 @@ def _gpu_refine_input(
 def test_refinement_default_uses_the_active_volume_search_gpu(
     tmp_path: Path, lammps_options: str, active: bool, expected: str
 ) -> None:
-    config = _gpu_refine_input(tmp_path, lammps_options, active=active)
+    """A partn search refines with ARTn only under the GPU rule; ARTn refines on the AV."""
+    config = _gpu_refine_input(tmp_path, lammps_options, active=active, style="partn")
     assert config.eventsearch.refine_style == expected
+    if expected == "artn":
+        assert config.artn_refine_forces == "av"
+    # style = artn refines with ARTn anyway; the GPU rule picks the force region.
+    config = _gpu_refine_input(tmp_path, lammps_options, active=active)
+    assert config.eventsearch.refine_style == "artn"
+    assert config.artn_refine_forces == ("av" if expected == "artn" else "full")
+
+
+def test_a_set_partn_refiner_wins_over_the_gpu_rule(tmp_path: Path) -> None:
+    gpu = f"search_cmdargs = {_GPU_ARGS}"
+    for style in ("artn", "partn"):
+        config = _gpu_refine_input(tmp_path, gpu, refine_style="partn", style=style)
+        assert config.eventsearch.refine_style == "partn"
 
 
 def test_a_gpu_input_kokkos_cannot_minimize_keeps_pre_change_refiners(
@@ -681,8 +737,11 @@ def test_a_gpu_input_kokkos_cannot_minimize_keeps_pre_change_refiners(
 ) -> None:
     """With min_style = fire the AV pre-relaxation would stop LAMMPS: keep the CPU paths."""
     gpu = f"search_cmdargs = {_GPU_ARGS}"
-    config = _gpu_refine_input(tmp_path, gpu, min_style="fire")
+    config = _gpu_refine_input(tmp_path, gpu, min_style="fire", style="partn")
     assert config.eventsearch.refine_style == "partn"
+    config = _gpu_refine_input(tmp_path, gpu, min_style="fire")
+    assert config.eventsearch.refine_style == "artn"
+    assert config.artn_refine_forces == "full"
     config = _gpu_refine_input(tmp_path, gpu, min_style="fire", refine_style="artn")
     assert config.eventsearch.refine_style == "artn"
     assert config.artn_refine_forces == "full"
@@ -721,18 +780,20 @@ def test_the_gpu_default_survives_a_dump_and_reload(tmp_path: Path) -> None:
 
 def test_the_log_says_why_a_gpu_input_keeps_partn(tmp_path: Path) -> None:
     lines: list[str] = []
-    for min_style in ("fire", "cg"):
+    for style, min_style in (("partn", "fire"), ("partn", "cg"), ("artn", "fire")):
         config = _gpu_refine_input(
-            tmp_path, f"search_cmdargs = {_GPU_ARGS}", min_style=min_style
+            tmp_path, f"search_cmdargs = {_GPU_ARGS}", min_style=min_style, style=style
         )
         kmc = SimpleNamespace(
             config=config,
             loggers=SimpleNamespace(info=lambda name, line: lines.append(line)),
         )
         Initializer(kmc).log_refine_region()
-    assert len(lines) == 2
+    assert len(lines) == 3
     assert "min_style = fire), so pARTn refines" in lines[0]
     assert lines[1] == "ARTn refinement force region = av"
+    # style = artn refines with ARTn by default, on the full cell without cg/kk.
+    assert lines[2] == "ARTn refinement force region = full"
 
 
 def test_explicit_partn_refiner_on_gpu(tmp_path: Path) -> None:

@@ -382,13 +382,17 @@ artn_forces = av
 
 ### Refinement with ARTn
 
-When `[Control] active_volume = True` and the private search instance requests at least one KOKKOS GPU,
-pyKMC defaults to its Python ARTn refiner on the active volume. The search instance receives `cmdargs` followed
-by `search_cmdargs`. This refiner pre-relaxes on that instance, so the default needs `[Lammps] min_style = cg`
-and `-sf kk` in those arguments (KOKKOS minimizes only with `cg/kk`); without them pyKMC keeps pARTn and logs
-why. The default elsewhere is pARTn, including runs that request a GPU only in `group_cmdargs`.
+With `[EventSearch] style = artn`, pyKMC refines with its Python ARTn refiner by default, so such a run needs
+no pARTn. With `style = partn` or `dimer` the default is pARTn, except when `[Control] active_volume = True` and
+the private search instance requests at least one KOKKOS GPU: then pyKMC defaults to its Python ARTn refiner on
+the active volume, whatever the search style. The search instance receives `cmdargs` followed by
+`search_cmdargs`. This refiner pre-relaxes on that instance, so the GPU default needs `[Lammps] min_style = cg`
+and `-sf kk` in those arguments (KOKKOS minimizes only with `cg/kk`); without them pyKMC refines on the full
+cell (pARTn, or Python ARTn with `style = artn`) and logs why. A GPU requested only in `group_cmdargs` does not
+count.
 
-For any search style, `[EventSearch] refine_style = partn` or `artn` explicitly selects the refiner.
+For any search style, `[EventSearch] refine_style = partn` or `artn` explicitly selects the refiner; a value set
+in the input always wins.
 Both read the `r_` parameters of `[pARTn]`. With `artn_forces` omitted, a Python ARTn search uses the
 full cell. A Python ARTn refinement uses the active volume under the GPU conditions above and the full
 cell elsewhere. Setting `[ActiveVolume] artn_forces` to `full` or `av` selects that region for both

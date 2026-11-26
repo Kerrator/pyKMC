@@ -217,12 +217,14 @@ class EventSearchConfig(BaseModel):
     )
     refine_style: Literal["partn", "artn"] = Field(
         default="partn",
-        description="Event refiner for any search style. Defaults to 'artn' when the "
+        description="Event refiner for any search style. When omitted it is 'artn' "
+        "with `style = artn`. With 'partn' or 'dimer' it is 'partn', unless the "
         "active volume is enabled and the search instance requests a Kokkos GPU "
         "and can minimize under KOKKOS ([Lammps] min_style = cg with -sf kk), "
-        "and to 'partn' otherwise. Both use the [pARTn] r_* parameters. Python ARTn "
-        "stops at the saddle and seeds each attempt from a child of the [Control] "
-        "seed stream. It ignores r_neigen values other than 1 and logs them.",
+        "where it is 'artn'. A value set in the input always wins. Both use the "
+        "[pARTn] r_* parameters. Python ARTn stops at the saddle and seeds each "
+        "attempt from a child of the [Control] seed stream. It ignores r_neigen "
+        "values other than 1 and logs them.",
     )
     nsearch: int = Field(
         ...,
@@ -258,6 +260,17 @@ class EventSearchConfig(BaseModel):
         default=0.5,
         description="delr threshold between one minima and the intial configuration to consider the event valid.",
     )
+
+    @model_validator(mode="after")
+    def default_refine_style(self) -> EventSearchConfig:
+        """Default `refine_style` to 'artn' for `style = artn`.
+
+        Only when the input leaves `refine_style` out; a set value always wins.
+        `partn` and `dimer` keep 'partn' here; `Config` applies the GPU default.
+        """
+        if self.style == "artn" and "refine_style" not in self.model_fields_set:
+            self.refine_style = "artn"
+        return self
 
 
 class DimerConfig(BaseModel):
@@ -750,7 +763,7 @@ class LammpsConfig(BaseModel):
     )
     search_cmdargs: Optional[list[str]] = Field(
         default=None,
-        description="LAMMPS arguments added after `cmdargs` on the private force instance for dimer and ARTn searches. Python ARTn active-volume refinement also uses this instance for pre-relaxation and saddle refinement. For KOKKOS active-volume refinement, set `min_style = cg` and include `-sf kk` in these arguments: without them a GPU input keeps the pARTn refiner, and an explicit `artn_forces = av` refinement is refused.",
+        description="LAMMPS arguments added after `cmdargs` on the private force instance for dimer and ARTn searches. Python ARTn active-volume refinement also uses this instance for pre-relaxation and saddle refinement. For KOKKOS active-volume refinement, set `min_style = cg` and include `-sf kk` in these arguments: without them a GPU input does not refine on the active volume by default (pARTn refines, or with `style = artn` Python ARTn on the full cell), and an explicit `artn_forces = av` refinement is refused.",
     )
 
     search_pair_style: Optional[str] = Field(

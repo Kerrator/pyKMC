@@ -141,7 +141,7 @@
   </details>
 - **`refine_style`** : `Literal['partn', 'artn']`, optional
   <details><summary>Description</summary>
-  Method used to refine events for any search style. The default is Python ARTn when `active_volume = True` and the private search instance requests a KOKKOS GPU and can minimize under KOKKOS (`[Lammps] min_style = cg` with `-sf kk`), and pARTn otherwise. Setting `partn` or `artn` explicitly selects that refiner. Both use the `r_` parameters of `[pARTn]`.
+  Method used to refine events for any search style. When it is omitted: Python ARTn (`artn`) with `style = artn`, so that run needs no pARTn; pARTn (`partn`) with `style = partn` or `dimer`, unless `active_volume = True` and the private search instance requests a KOKKOS GPU and can minimize under KOKKOS (`[Lammps] min_style = cg` with `-sf kk`), where it is Python ARTn. A value set in the input always wins. Both use the `r_` parameters of `[pARTn]`.
   </details>
 - **`nsearch`** : `int`, mandatory
   <details><summary>Description</summary>
@@ -257,7 +257,7 @@
   </details>
 - **`search_cmdargs`** : `list[str]`, optional
   <details><summary>Description</summary>
-  LAMMPS arguments added after `cmdargs` on the private force instance for dimer and ARTn searches. Python ARTn active-volume refinement also uses this instance for pre-relaxation and saddle refinement. For KOKKOS active-volume refinement, set `min_style = cg` and include `-sf kk` in these arguments: without them a GPU input keeps the pARTn refiner, and an explicit `artn_forces = av` refinement is refused.
+  LAMMPS arguments added after `cmdargs` on the private force instance for dimer and ARTn searches. Python ARTn active-volume refinement also uses this instance for pre-relaxation and saddle refinement. For KOKKOS active-volume refinement, set `min_style = cg` and include `-sf kk` in these arguments: without them a GPU input does not refine on the active volume by default (pARTn refines, or with `style = artn` Python ARTn on the full cell), and an explicit `artn_forces = av` refinement is refused.
   </details>
 - **`search_pair_style`** : `str`, optional
   <details><summary>Description</summary>
