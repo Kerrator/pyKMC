@@ -161,6 +161,15 @@ def partn_refine_AV(
     The pre-relaxation holds the rcut atoms ``saddle_idx``, the buffer, and
     the atoms of ``held_idx`` (full-system indices, such as `[frozen_atoms]`)
     that lie in the active volume.
+
+    ``E_init`` is the potential energy of the AV relaxed at the minimum, the
+    buffer held (``[lammps] min_style`` and ``minimize``). Atoms near ``rmov``
+    miss their neighbours beyond ``ract``, so the minimum of the full system is
+    not a minimum of the AV; the saddle is relaxed on the AV, and so is the
+    minimum an AV search measures its barrier from. The step count is reset
+    after this relaxation, so it counts only the pre-relaxation. The start
+    sent to the refiner is unchanged: the caller's minimum with the rcut atoms
+    at the saddle, then pre-relaxed.
     """
 
     atom_map, central_lammps_id = partn_search_AV(
@@ -170,13 +179,13 @@ def partn_refine_AV(
 
     if config.activevolume.AV_debug:
         E_before = get_potential_energy(engine)
-        engine.command("min_style {}".format(config.lammps.min_style))
-        engine.command("minimize 1.0e-6 1.0e-8 10 10")
-        E_init = get_potential_energy(engine)
+    engine.command("min_style {}".format(config.lammps.min_style))
+    engine.command("minimize {}".format(config.lammps.minimize))
+    E_init = get_potential_energy(engine)
+    engine.command("reset_timestep 0")
+    if config.activevolume.AV_debug:
         print("Before minimization: ", E_before, "After minimization: ", E_init)
         print("% Difference:", abs((E_before - E_init) / E_init * 100), "%")
-    else:
-        E_init = get_potential_energy(engine)
 
     core_idx = []
     core_ids = []
