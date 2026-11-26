@@ -1,10 +1,11 @@
-"""Build the LAMMPS-free refinement replay fixtures from issue R03's recordings.
+"""Build the LAMMPS-free refinement replay fixture from issue R03's recordings.
 
-Each fixture is one attempt cut to pARTn's numbered steps (``partn_step >= 0``):
-positions, energies and scalars unchanged; forces on the buffer atoms set to
-zero (the core masks them); velocities kept only after FIRE steps; the
-eigenvector versions those steps use; the draws, the carried eigenvector and
-``nperp`` at the start; pARTn's start and saddle. The meta adds pARTn's ``set``
+The fixture is one attempt, the retry ffail-r00 attempt 2, cut to pARTn's
+numbered steps (``partn_step >= 0``): positions, energies and scalars
+unchanged; forces on the buffer atoms set to zero (the core masks them);
+velocities kept only after FIRE steps; the eigenvector versions those steps
+use; the draws, the carried eigenvector and ``nperp`` at the start; pARTn's
+start and saddle. The meta adds pARTn's ``set``
 calls from the run's ``result.json``. Run from any directory:
 
     python -I make_refine_replay_set.py BENCH DST
@@ -19,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-ATTEMPTS = ("r00_a1", "ffail-r00_a2")
+ATTEMPTS = ("ffail-r00_a2",)
 FIRE = (3, 6)  # pARTn's disp_code for PERP and RELX
 KEEP = (
     "attempt",
