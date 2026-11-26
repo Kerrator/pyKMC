@@ -13,6 +13,8 @@ whose attempts end as each test scripts them.
 
 from __future__ import annotations
 
+import sys
+
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
@@ -22,7 +24,6 @@ import pytest
 
 pytest.importorskip("lammps")
 
-from pykmc.engine import lammps as lammps_engine  # noqa: E402
 from pykmc.engine.lammps import LammpsEngine, _refine_attempt_zseed  # noqa: E402
 from pykmc.result import Err, Ok  # noqa: E402
 
@@ -150,7 +151,7 @@ class _Params:
 @pytest.fixture
 def refine(monkeypatch: pytest.MonkeyPatch) -> Callable[..., tuple[Any, _Run]]:
     """Run ``partn_refine`` on a scripted refinement; return (result, run)."""
-    monkeypatch.setattr(lammps_engine, "pypARTn", SimpleNamespace(artn=_FakeArtn))
+    monkeypatch.setitem(sys.modules, "pypARTn", SimpleNamespace(artn=_FakeArtn))
 
     def _refine(
         outcomes: list[Outcome], zseed: int = ZSEED, max_attempts: int | None = None

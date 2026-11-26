@@ -13,13 +13,14 @@ whose refinement fails at once, and read the ``set`` calls it receives.
 
 from __future__ import annotations
 
+import sys
+
 from types import SimpleNamespace
 
 import pytest
 
 pytest.importorskip("lammps")
 
-from pykmc.engine import lammps as lammps_engine  # noqa: E402
 from pykmc.engine.lammps import LammpsEngine  # noqa: E402
 
 PUSH_DIST_THR = 9.0
@@ -75,7 +76,7 @@ class _Params:
 @pytest.fixture
 def engine(monkeypatch: pytest.MonkeyPatch) -> LammpsEngine:
     """Engine with a recording ``lmp`` and the stub pARTn."""
-    monkeypatch.setattr(lammps_engine, "pypARTn", SimpleNamespace(artn=_StubArtn))
+    monkeypatch.setitem(sys.modules, "pypARTn", SimpleNamespace(artn=_StubArtn))
     monkeypatch.setattr(_StubArtn, "calls", [])
     eng = LammpsEngine(config=None)
     eng.lmp = _Recorder()
