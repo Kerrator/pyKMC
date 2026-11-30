@@ -6,7 +6,17 @@ run for a few KMC steps under ``mpirun``. The run passes if
 - it completes every step and logs no error,
 - the barrier of the first selected event is the baseline one,
 - the event searches and the refinements succeed about as often as in the
-  baseline (``scripts/examples_baseline.json``).
+  baseline (``scripts/examples_baseline.json``),
+- the state after step 1 (energy, k_tot/k_evt, Nmoved, drmax), the mean force
+  calls per event search and the refinement attempts per run are within the
+  tolerances stored in the baseline entry.
+
+Each tolerance is measured when the entry is written: the largest deviation
+from the median over the pooled runs (at least the precision ``pykmc.out``
+prints) for the step-1 state, and ``SIGMAS`` standard deviations of the
+pooled runs for the force calls and refinement attempts. An entry records
+how many runs its tolerances came from. Wall time is recorded but never
+checked.
 
 Event searches are random, so two runs of the same code differ, and now and
 then a run never finds the event the others select first. The script allows
@@ -34,6 +44,7 @@ import configparser
 import json
 import math
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -52,6 +63,17 @@ COUNT_KEYS = ("searches", "search_successes", "refinements", "refinement_success
 BARRIER_TOLERANCE = 0.005  # eV
 SIGMAS = 3.0  # allowed drop of a success count, in standard deviations
 ERROR_MARKS = ("Traceback", "Reconstruction fails", "reconstuctions failed")
+# Counters compared with a tolerance, and how each tolerance is measured:
+# "spread" = largest deviation from the median, at least the printed precision;
+# "sigma" = SIGMAS sample standard deviations of the pooled runs.
+COUNTERS = {
+    "energy_1": ("spread", 1e-6),  # E(eV) after step 1, printed to 1e-7
+    "k_ratio_1": ("spread", 1e-4),  # k_tot/k_evt at step 1, 7 digits each
+    "nmoved_1": ("spread", 0),  # Nmoved at step 1
+    "drmax_1": ("spread", 0.01),  # drmax(A) at step 1, printed to 0.01
+    "force_calls_per_search": ("sigma", 0.0),  # mean over every event search
+    "refinement_attempts": ("sigma", 0.0),  # summed over the steps of a run
+}
 
 # Runs pyKMC from this checkout, whatever pykmc is installed in the environment.
 BOOTSTRAP = """
@@ -117,8 +139,10 @@ def run_example(name: str, steps: int, folder: Path, mpirun: str, timeout: int) 
 
 
 def read_outputs(folder: Path) -> dict:
-    """Read the barriers, the wall time and the success counts of a run."""
+    """Read the barriers, the step-1 state, the counts and the wall time of a run."""
     barriers: list[float] = []
+    rows: list[str] = []
+    first: list[str] = []
     steps_done = 0
     wall = 0.0
     out = folder / "pykmc.out"
@@ -130,8 +154,12 @@ def read_outputs(folder: Path) -> dict:
         wall = float(fields[-2])
         if len(fields) == 14:
             barriers.append(float(fields[4]))
+            # Step, dT, T, E, Ea, Ref, k_evt, k_tot, drmax, drtot, Nmoved
+            rows.append(" ".join(fields[:11]))
+            first = first or fields
 
     counts = dict.fromkeys(COUNT_KEYS, 0)
+    force_calls = force_call_searches = 0
     info = folder / "pykmc.info"
     for step in yaml.safe_load_all(info.read_text()) if info.is_file() else []:
         if not step:
@@ -145,11 +173,28 @@ def read_outputs(folder: Path) -> dict:
         counts["refinement_successes"] += refinements.get(
             "n_sucesses", refinements.get("n_successes", 0)
         )
+        for record in step.get("reference_event_searches") or []:
+            if "force_calls" in record:
+                force_calls += record["force_calls"]
+                force_call_searches += 1
+
+    counters = {}
+    if first:
+        counters["energy_1"] = float(first[3])
+        counters["k_ratio_1"] = round(float(first[7]) / float(first[6]), 6)
+        counters["nmoved_1"] = int(first[10])
+        counters["drmax_1"] = float(first[8])
+    if force_call_searches:
+        counters["force_calls_per_search"] = round(force_calls / force_call_searches, 2)
+    counters["refinement_attempts"] = counts["refinements"]
     return {
         "steps_done": steps_done,
         "first_barrier": round(barriers[0], 4) if barriers else None,
         "barriers": [round(b, 4) for b in barriers],
         **counts,
+        "counters": counters,
+        "force_calls": force_calls,
+        "rows": rows,
         "wall_seconds": round(wall, 1),
     }
 
@@ -186,7 +231,43 @@ def compare(result: dict, baseline: dict) -> list[str]:
                 f"{kind}: {ok} of {total} succeeded, baseline "
                 f"{baseline[ok_key]} of {baseline[total_key]}, lowest allowed {floor}"
             )
+    problems += compare_counters(result["counters"], baseline.get("counters", {}))
     return problems
+
+
+def compare_counters(counters: dict, expected: dict) -> list[str]:
+    """List the counters that are outside their baseline tolerance."""
+    problems = []
+    for name, entry in expected.items():
+        value = counters.get(name)
+        if value is None:
+            problems.append(f"{name}: not read from the run")
+        elif abs(value - entry["value"]) > entry["tolerance"] + 1e-9:
+            problems.append(
+                f"{name}: {value}, baseline {entry['value']} "
+                f"± {entry['tolerance']} (from {entry['runs']} runs)"
+            )
+    return problems
+
+
+def measure_tolerances(results: list[dict]) -> dict:
+    """Return each counter's median and its tolerance, measured on ``results``."""
+    measured = {}
+    for name, (rule, precision) in COUNTERS.items():
+        values = [r["counters"][name] for r in results if name in r["counters"]]
+        if not values or len(values) < len(results):
+            continue
+        centre = statistics.median(values)
+        if rule == "spread":
+            spread = max(abs(v - centre) for v in values)
+        else:
+            spread = SIGMAS * statistics.stdev(values) if len(values) > 1 else 0.0
+        measured[name] = {
+            "value": round(centre, 7),
+            "tolerance": round(max(spread, precision), 6),
+            "runs": len(values),
+        }
+    return measured
 
 
 def summary(result: dict) -> str:
@@ -225,6 +306,7 @@ def pool(steps: int, results: list[dict]) -> dict:
         "first_barrier": kept[0]["first_barrier"],
     }
     entry.update({key: sum(r[key] for r in kept) for key in COUNT_KEYS})
+    entry["counters"] = measure_tolerances(kept)
     entry["wall_seconds"] = round(sum(r["wall_seconds"] for r in kept) / len(kept), 1)
     return entry
 

@@ -1,4 +1,8 @@
 {
+  "notes": [
+    "Counter tolerances are measured on the pooled runs of each entry; 'runs' inside a counter says how many. Step-1 state: largest deviation from the median, at least the printed precision. Force calls per search and refinement attempts: 3 sample standard deviations.",
+    "Wall times were recorded while other jobs loaded the machine heavily; they mean little, and the ratchet never checks them."
+  ],
   "default": [
     "Cu_fcc_2047at_monovacancy",
     "Fe_bcc_1999at_monovacancy",
@@ -8,13 +12,45 @@
   "examples": {
     "Cu_fcc_2047at_monovacancy": {
       "steps": 3,
-      "runs": 3,
+      "runs": 8,
       "first_barrier": 0.6751,
-      "searches": 30,
-      "search_successes": 7,
-      "refinements": 324,
-      "refinement_successes": 324,
-      "wall_seconds": 9.6
+      "searches": 80,
+      "search_successes": 33,
+      "refinements": 972,
+      "refinement_successes": 972,
+      "counters": {
+        "energy_1": {
+          "value": -7243.3734962,
+          "tolerance": 1e-06,
+          "runs": 8
+        },
+        "k_ratio_1": {
+          "value": 12.0000105,
+          "tolerance": 0.0001,
+          "runs": 8
+        },
+        "nmoved_1": {
+          "value": 1.0,
+          "tolerance": 0.0,
+          "runs": 8
+        },
+        "drmax_1": {
+          "value": 2.51,
+          "tolerance": 0.01,
+          "runs": 8
+        },
+        "force_calls_per_search": {
+          "value": 432.85,
+          "tolerance": 303.273388,
+          "runs": 8
+        },
+        "refinement_attempts": {
+          "value": 108.0,
+          "tolerance": 230.462268,
+          "runs": 8
+        }
+      },
+      "wall_seconds": 29.8
     },
     "Cu_fcc_2049at_sia": {
       "steps": 3,
@@ -28,23 +64,87 @@
     },
     "Fe_bcc_1999at_monovacancy": {
       "steps": 3,
-      "runs": 4,
+      "runs": 8,
       "first_barrier": 0.6494,
-      "searches": 280,
-      "search_successes": 216,
-      "refinements": 406,
-      "refinement_successes": 406,
-      "wall_seconds": 36.7
+      "searches": 560,
+      "search_successes": 447,
+      "refinements": 530,
+      "refinement_successes": 530,
+      "counters": {
+        "energy_1": {
+          "value": -8019.2334895,
+          "tolerance": 1e-06,
+          "runs": 8
+        },
+        "k_ratio_1": {
+          "value": 8.000004,
+          "tolerance": 0.0001,
+          "runs": 8
+        },
+        "nmoved_1": {
+          "value": 10.0,
+          "tolerance": 0.0,
+          "runs": 8
+        },
+        "drmax_1": {
+          "value": 1.17,
+          "tolerance": 0.01,
+          "runs": 8
+        },
+        "force_calls_per_search": {
+          "value": 468.565,
+          "tolerance": 44.814832,
+          "runs": 8
+        },
+        "refinement_attempts": {
+          "value": 73.0,
+          "tolerance": 70.515956,
+          "runs": 8
+        }
+      },
+      "wall_seconds": 129.8
     },
     "Ni_fcc_2047at_monovacancy": {
       "steps": 3,
-      "runs": 4,
+      "runs": 8,
       "first_barrier": 1.1881,
-      "searches": 40,
-      "search_successes": 14,
-      "refinements": 144,
-      "refinement_successes": 144,
-      "wall_seconds": 12.8
+      "searches": 80,
+      "search_successes": 39,
+      "refinements": 288,
+      "refinement_successes": 288,
+      "counters": {
+        "energy_1": {
+          "value": -9107.5785785,
+          "tolerance": 1e-06,
+          "runs": 8
+        },
+        "k_ratio_1": {
+          "value": 12.000001,
+          "tolerance": 0.0001,
+          "runs": 8
+        },
+        "nmoved_1": {
+          "value": 1.0,
+          "tolerance": 0.0,
+          "runs": 8
+        },
+        "drmax_1": {
+          "value": 2.43,
+          "tolerance": 0.01,
+          "runs": 8
+        },
+        "force_calls_per_search": {
+          "value": 375.25,
+          "tolerance": 167.459854,
+          "runs": 8
+        },
+        "refinement_attempts": {
+          "value": 36.0,
+          "tolerance": 0.0,
+          "runs": 8
+        }
+      },
+      "wall_seconds": 86.2
     },
     "Ni_fcc_4001at_sia": {
       "steps": 3,
@@ -58,13 +158,45 @@
     },
     "cSi_511at_monovacancy": {
       "steps": 3,
-      "runs": 3,
+      "runs": 7,
       "first_barrier": 0.5096,
-      "searches": 60,
-      "search_successes": 10,
-      "refinements": 180,
-      "refinement_successes": 180,
-      "wall_seconds": 1.1
+      "searches": 140,
+      "search_successes": 36,
+      "refinements": 588,
+      "refinement_successes": 588,
+      "counters": {
+        "energy_1": {
+          "value": -2213.3483597,
+          "tolerance": 1e-06,
+          "runs": 7
+        },
+        "k_ratio_1": {
+          "value": 4.000015,
+          "tolerance": 0.0001,
+          "runs": 7
+        },
+        "nmoved_1": {
+          "value": 37,
+          "tolerance": 0,
+          "runs": 7
+        },
+        "drmax_1": {
+          "value": 1.22,
+          "tolerance": 0.01,
+          "runs": 7
+        },
+        "force_calls_per_search": {
+          "value": 199.4,
+          "tolerance": 93.115366,
+          "runs": 7
+        },
+        "refinement_attempts": {
+          "value": 84,
+          "tolerance": 124.707658,
+          "runs": 7
+        }
+      },
+      "wall_seconds": 9.8
     }
   }
 }
