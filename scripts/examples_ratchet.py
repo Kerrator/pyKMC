@@ -86,6 +86,8 @@ COUNT_KEYS = ("searches", "search_successes", "refinements", "refinement_success
 BARRIER_TOLERANCE = 0.005  # eV
 SIGMAS = 3.0  # allowed drop of a success count, in standard deviations
 ERROR_MARKS = ("Traceback", "Reconstruction fails", "reconstuctions failed")
+# pyKMC stops when no search of the first step found an event: random, so retried.
+NO_EVENTS = "No events have been found"
 FROZEN_TOLERANCE = 1e-6  # A, largest allowed displacement of a frozen atom
 # Counters compared with a tolerance, and how each tolerance is measured:
 # "spread" = largest deviation from the median, at least the printed precision;
@@ -191,6 +193,9 @@ def run_example(
     for file in ("pykmc.log", "run.stderr"):
         text = (folder / file).read_text() if (folder / file).is_file() else ""
         problems += [f"'{mark}' in {file}" for mark in ERROR_MARKS if mark in text]
+        if file == "pykmc.log" and NO_EVENTS in text:
+            problems.append(f"'{NO_EVENTS}' in {file}")
+            result["no_events"] = True
     if result["first_barrier"] is None:
         problems.append("no barrier read from pykmc.out")
     frozen = frozen_indices(parser)
@@ -567,7 +572,8 @@ def check(
     """Run an example against its baseline; return (failed, differs from baseline).
 
     A run that completes but compares badly is repeated once, since the
-    searches are random. A run that crashes is not repeated. A seeded
+    searches are random, and so is one that stops because no search of the
+    first step found an event. A run that crashes is not repeated. A seeded
     variant is checked by ``check_seeded``.
     """
     if "seeds" in baseline:
@@ -575,7 +581,7 @@ def check(
     for again in ("", "_again"):
         folder = scratch / (name + again)
         result = run_example(name, baseline["steps"], folder, args.mpirun, args.timeout)
-        crashed = bool(result["problems"])
+        crashed = bool(result["problems"]) and not result.get("no_events")
         problems = result["problems"] or compare(result, baseline)
         print(f"{name}: {'FAILED' if problems else 'ok'} ({summary(result)})")
         for problem in problems:
