@@ -36,7 +36,10 @@ two runs agree on every step row of ``pykmc.out``, every count and the total
 force calls. A check runs one exact seed once, with no retry. If it is not an
 exact repeat, or the platform (OS, Python, LAMMPS, MPI, ranks) differs from
 the recording, the run is compared with the tolerances instead, measured
-across the seeds, and passes with a note if it is within them.
+across the seeds, and passes with a note if it is within them. With
+``--strict``, a run on the recording platform that does not repeat an exact
+seed fails instead: use it to check a change that should not touch the
+numerics.
 
 A variant with ``[Frozen_Atoms] indices`` must leave those atoms where they
 are in ``initial_config.xyz``, in every frame of ``trajkmc.xyz``; this is a
@@ -49,6 +52,7 @@ Usage, from anywhere in the repository::
     python scripts/examples_ratchet.py NAME [NAME ...]  # examples or variants
     python scripts/examples_ratchet.py --update       # rewrite their baseline
     python scripts/examples_ratchet.py --update --runs 1 NAME
+    python scripts/examples_ratchet.py --strict       # exact seeds must repeat
 
 The runs need LAMMPS, pARTn and as many MPI ranks as the input asks for
 (``n_sessions`` + 1).
@@ -522,7 +526,9 @@ def check_seeded(
     """Run one recorded seed once; return (failed, differs from baseline).
 
     An exact repeat of the recording passes. Otherwise the run is compared
-    with the tolerances, and passes with a note if it is within them.
+    with the tolerances, and passes with a note if it is within them. With
+    ``--strict``, a run on the recording platform that does not repeat an
+    exact seed fails.
     """
     kept = {seed: item for seed, item in baseline["seeds"].items() if item["kept"]}
     exact = [seed for seed, item in kept.items() if item["exact"]]
@@ -542,6 +548,8 @@ def check_seeded(
             note = f"no seed repeated exactly when recorded; seed {seed} by tolerance"
         elif not same_platform:
             note = f"another platform than the recording; seed {seed} by tolerance"
+        elif args.strict:
+            problems.append(f"not an exact repeat of seed {seed} (--strict)")
         else:
             note = (
                 f"not an exact repeat of seed {seed}, within the tolerances: "
@@ -591,6 +599,11 @@ def main() -> int:
     parser.add_argument("--mpirun", default="mpirun", help="MPI launcher")
     parser.add_argument("--timeout", type=int, default=1800, help="seconds per run")
     parser.add_argument("--keep", type=Path, help="folder to keep the runs in")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="fail a seeded variant that does not repeat its recording exactly",
+    )
     args = parser.parse_args()
 
     data = json.loads(BASELINE.read_text())
