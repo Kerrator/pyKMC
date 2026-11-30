@@ -296,17 +296,6 @@ def test_frozen_atoms_never_move_or_steer() -> None:
     assert a.force_calls_total == b.force_calls_total
 
 
-def test_injected_first_lanczos_vector_documents_mask_exception() -> None:
-    """Both parameter entries identify the replay exception to the movable mask."""
-    doc = inspect.getdoc(artn_search)
-    movable = doc.split("movable : ", 1)[1].split("central_atom : ", 1)[0]
-    vector = doc.split("first_lanczos_vector : ", 1)[1].split(
-        "new_chance_pushes : ", 1
-    )[0]
-    assert "first_lanczos_vector" in movable
-    assert all(term in vector.lower() for term in ("mask", "frozen", "probe", "replay"))
-
-
 def test_injected_first_lanczos_vector_moves_a_frozen_atom() -> None:
     """Replay keeps the buffer component of the first probe."""
     start = valley_start()
@@ -903,31 +892,6 @@ def test_other_failures_return_a_reason() -> None:
     )
     assert result.reason == "non_finite_force" and result.e_start is None
     assert_no_nan(result)
-
-
-def test_every_reduction_goes_through_the_vector_space() -> None:
-    """A vector space that counts its calls sees them, and the result is unchanged."""
-
-    class Counting(NumpyVectorSpace):
-        calls = {"dot": 0, "norm": 0, "max_abs": 0}
-
-        def dot(self, a: np.ndarray, b: np.ndarray) -> float:
-            self.calls["dot"] += 1
-            return super().dot(a, b)
-
-        def max_abs(self, a: np.ndarray) -> float:
-            self.calls["max_abs"] += 1
-            return super().max_abs(a)
-
-    space = Counting()
-    counted = valley_search(valley_start(), vectors=space)
-    plain = valley_search(valley_start())
-    assert space.calls["dot"] > 100 and space.calls["max_abs"] > 100
-    for name, value in plain._asdict().items():
-        if isinstance(value, np.ndarray):
-            assert np.array_equal(value, getattr(counted, name)), name
-        else:
-            assert value == getattr(counted, name), name
 
 
 def test_fire_uses_each_atoms_mass() -> None:

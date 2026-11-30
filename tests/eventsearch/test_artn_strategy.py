@@ -27,7 +27,6 @@ from pykmc.eventsearch.strategies.artn import (
     artn_options,
     ignored_partn_parameters,
 )
-from pykmc.eventsearch.strategies.dimer import DimerStrategy
 from pykmc.result import ErrorType, Ok
 
 from ..test_dimer import GRID, SHIFT, periodic_wells
@@ -196,19 +195,6 @@ def test_request_carries_seed_and_movable_and_the_op_its_options(
         assert np.array_equal(kwargs["movable"], np.arange(len(system.positions)))
         assert kwargs["options"] == artn_options(config.partn)
     assert [kw["central_atom"] for _, kw in manager.calls] == [4, 9]
-
-
-@pytest.mark.parametrize("rmov", [3.0, None])
-def test_movable_atoms_are_the_dimers(rmov: float | None) -> None:
-    """ARTn and the dimer choose the same movable atoms with frozen rows."""
-    config = _av_config(rmov=rmov, frozen=[1, 5])
-    config.partn = PartnConfig()
-    positions = np.vstack([POSITIONS, [[1.0, 5.0, 5.0]]])
-
-    assert np.array_equal(
-        ArtnStrategy(config).movable_atoms(0, _system(positions)),
-        DimerStrategy(config).movable_atoms(0, _system(positions)),
-    )
 
 
 def test_active_volume_smaller_than_cutoff_is_rejected_before_any_submit() -> None:

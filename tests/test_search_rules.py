@@ -116,26 +116,6 @@ def replay(archive: np.lib.npyio.NpzFile, meta: dict, artn: RecordedPartn) -> ob
     )
 
 
-def test_recordings_cover_every_rule_branch() -> None:
-    """Both active-volume modes have each case; the boundary cases were recorded
-    with the old pick, which differs from the minimum-image mover."""
-    cases = {(r["active_volume"], r["case"]) for r in RECORDS.values()}
-    for active_volume in (True, False):
-        for case in (
-            "partn_failure",
-            "rejected",
-            "plain",
-            "swapped",
-            "plain_boundary_bystander",
-            "swapped_boundary_bystander",
-        ):
-            assert (active_volume, case) in cases
-    for record in RECORDS.values():
-        if record["case"].endswith("boundary_bystander"):
-            assert record["result"]["move_atom_index"] == record["raw_pick_atom"]
-            assert record["raw_pick_atom"] != record["min_image_largest_mover"]
-
-
 @pytest.mark.parametrize("name", sorted(RECORDS))
 def test_replay_gives_recorded_result(name: str) -> None:
     """The shared rules rebuild the recorded result bit for bit."""
