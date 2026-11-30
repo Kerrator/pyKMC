@@ -23,9 +23,9 @@ from ..atomic_environment import AtomicEnvironment, frozen_atom_indices
 from ..search_rules import (
     SearchEndpoints,
     add_search_details,
-    artn_move_atom,
     lammps_box,
     map_to_full_system,
+    move_atom,
     partn_search_details,
     search_result,
 )
@@ -671,17 +671,24 @@ class LammpsEngine(Engine):
         os.close(devnull)
 
         if self._is_rank0:
+            delr: list[float] = []
 
             def read_distances() -> tuple[float, float]:
-                return artn.extract("delr_min1"), artn.extract("delr_min2")
+                delr[:] = artn.extract("delr_min1"), artn.extract("delr_min2")
+                return delr[0], delr[1]
 
             def read_endpoints() -> SearchEndpoints:
                 E_sad = artn.extract("etot_sad")
                 E_min1 = artn.extract("etot_min1")
                 E_min2 = artn.extract("etot_min2")
+                # the shared rules take the closer minimum as the initial state;
+                # pARTn's first minimum may be the final one
+                min1_is_initial = delr[0] < delr[1]
                 if config.control.active_volume:
                     min1positions, min2positions, saddlepositions, index_move = (
-                        position_results_AV(config, artn, atom_map, positions, cell)
+                        position_results_AV(
+                            config, artn, atom_map, positions, cell, min1_is_initial
+                        )
                     )
                 else:
                     min1positions = self._positions_from_lammps(
@@ -700,8 +707,11 @@ class LammpsEngine(Engine):
                     box = self._positions_from_lammps(
                         np.array([[lx, 0, 0], [xy, ly, 0], [xz, yz, lz]])
                     )
-                    index_move = artn_move_atom(
-                        min1positions, saddlepositions, box, periodicity
+                    index_move = move_atom(
+                        min1positions if min1_is_initial else min2positions,
+                        saddlepositions,
+                        box,
+                        np.array(periodicity, dtype=bool),
                     )
                 return SearchEndpoints(
                     e_min1=E_min1,
