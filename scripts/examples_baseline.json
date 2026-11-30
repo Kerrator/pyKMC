@@ -10,7 +10,8 @@
     "Ni_fcc_2047at_monovacancy",
     "cSi_511at_monovacancy",
     "Ni_fcc_2047at_monovacancy+artn",
-    "Ni_fcc_4000at_monovacancy+sia+artn"
+    "Ni_fcc_4000at_monovacancy+sia+artn",
+    "Ni_fcc_2047at_monovacancy+dimer"
   ],
   "examples": {
     "Cu_fcc_2047at_monovacancy": {
@@ -240,6 +241,102 @@
             "refinements": 36,
             "refinement_successes": 36,
             "force_calls": 7253
+          },
+          "kept": true
+        }
+      }
+    },
+    "Ni_fcc_2047at_monovacancy+dimer": {
+      "steps": 3,
+      "runs": 3,
+      "first_barrier": 1.1982,
+      "searches": 60,
+      "search_successes": 59,
+      "refinements": 108,
+      "refinement_successes": 108,
+      "counters": {
+        "energy_1": {
+          "value": -9107.5785781,
+          "tolerance": 1e-06,
+          "runs": 3
+        },
+        "k_ratio_1": {
+          "value": 12.0,
+          "tolerance": 0.0001,
+          "runs": 3
+        },
+        "nmoved_1": {
+          "value": 1,
+          "tolerance": 0,
+          "runs": 3
+        },
+        "drmax_1": {
+          "value": 2.43,
+          "tolerance": 0.01,
+          "runs": 3
+        },
+        "force_calls_per_search": {
+          "value": 1493.2,
+          "tolerance": 689.229042,
+          "runs": 3
+        },
+        "refinement_attempts": {
+          "value": 36,
+          "tolerance": 0.0,
+          "runs": 3
+        }
+      },
+      "wall_seconds": 24.5,
+      "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 8 ranks",
+      "seeds": {
+        "1": {
+          "exact": true,
+          "first_barrier": 1.1982,
+          "record": {
+            "rows": [
+              "1 1.452166e+06 1.452166e+06 -9107.5785781 1.1982210 0 7.426204e-20 8.911445e-19 2.43 2.43 1",
+              "2 1.618607e+06 3.070773e+06 -9107.5785781 1.1982321 0 7.423005e-20 8.912956e-19 2.43 2.43 1",
+              "3 9.030479e+05 3.973820e+06 -9107.5785781 1.1981843 0 7.436746e-20 8.912956e-19 2.43 2.43 1"
+            ],
+            "searches": 20,
+            "search_successes": 20,
+            "refinements": 36,
+            "refinement_successes": 36,
+            "force_calls": 29864
+          },
+          "kept": true
+        },
+        "2": {
+          "exact": true,
+          "first_barrier": 1.1982,
+          "record": {
+            "rows": [
+              "1 2.418059e+06 2.418059e+06 -9107.5785781 1.1982224 0 7.425798e-20 8.910957e-19 2.43 2.43 1",
+              "2 2.191643e+05 2.637223e+06 -9107.5785781 1.1981862 0 7.436191e-20 8.912468e-19 2.43 2.43 1",
+              "3 2.181876e+05 2.855411e+06 -9107.5785781 1.1981863 0 7.436155e-20 8.912463e-19 2.43 2.43 1"
+            ],
+            "searches": 20,
+            "search_successes": 19,
+            "refinements": 36,
+            "refinement_successes": 36,
+            "force_calls": 33625
+          },
+          "kept": true
+        },
+        "3": {
+          "exact": true,
+          "first_barrier": 1.1982,
+          "record": {
+            "rows": [
+              "1 1.003578e+06 1.003578e+06 -9107.5785781 1.1982224 0 7.425794e-20 8.910953e-19 2.43 2.43 1",
+              "2 3.534690e+04 1.038925e+06 -9107.5785781 1.1982345 0 7.422314e-20 8.912464e-19 2.43 2.43 1",
+              "3 7.181840e+05 1.757109e+06 -9107.5785781 1.1981865 0 7.436097e-20 8.912462e-19 2.43 2.43 1"
+            ],
+            "searches": 20,
+            "search_successes": 20,
+            "refinements": 36,
+            "refinement_successes": 36,
+            "force_calls": 24483
           },
           "kept": true
         }

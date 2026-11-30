@@ -39,6 +39,33 @@
         2,
         3
       ]
+    },
+    "Ni_fcc_2047at_monovacancy+dimer": {
+      "about": "The dimer search with pyKMC's Python ARTn refinement and a run seed. The active volume is on, as the dimer design record rules for gate runs (2026-11-17): atoms within rmov of the central atom move; ract and rmov are those of the shipped active-volume example. [Dimer] dav is set to True, its default when this variant was written, so the baseline does not move if that default changes. start_radius 3.0 as in the user guide.",
+      "base": "Ni_fcc_2047at_monovacancy",
+      "set": {
+        "Control": {
+          "active_volume": "True"
+        },
+        "EventSearch": {
+          "style": "dimer",
+          "refine_style": "artn",
+          "nsearch": 20
+        },
+        "Dimer": {
+          "start_radius": 3.0,
+          "dav": "True"
+        },
+        "ActiveVolume": {
+          "ract": 16.0,
+          "rmov": 9.0
+        }
+      },
+      "seeds": [
+        1,
+        2,
+        3
+      ]
     }
   }
 }
