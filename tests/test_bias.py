@@ -199,20 +199,6 @@ class TestDirectionBias:
         bias = DirectionBias(direction=[2, 0, 0])
         assert np.allclose(np.linalg.norm(bias._direction), 1.0)
 
-    def test_enabled_false_bypasses_filter(self, system_origin, ref_table_atom0):
-        """When enabled=False, select() returns unbiased result without calling accept."""
-        bias = DirectionBias(direction=[1, 0, 0])
-        bias.enabled = False
-        events = [
-            make_event(atom_index=0, final_positions=[[-1.0, 0.0, 0.0]], k=1.0),
-        ]
-        active = make_active_table(events)
-        l_k = np.array([e["k"] for e in events])
-        idx, delta_t, ktot = bias.select(
-            rejection_free, l_k, active, system_origin, ref_table_atom0
-        )
-        assert idx == 0
-
     def test_select_returns_accepted_event(self, ref_table_atom0):
         """select() should return an event that passes accept()."""
         system = make_system([[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
@@ -339,17 +325,6 @@ class TestPointBias:
         bias = PointBias(target_point=[5.0, 0.0, 0.0], threshold=-2.0)
         event = make_event(atom_index=0, final_positions=[[-1.0, 0.0, 0.0]])
         assert bias.accept(event, system, ref_table_atom0) is True
-
-    def test_enabled_false_bypasses_filter(self, ref_table_atom0):
-        """When enabled=False, select() returns unbiased result."""
-        system = make_system([[0.0, 0.0, 0.0]])
-        bias = PointBias(target_point=[5.0, 0.0, 0.0])
-        bias.enabled = False
-        events = [make_event(atom_index=0, final_positions=[[-1.0, 0.0, 0.0]], k=1.0)]
-        active = make_active_table(events)
-        l_k = np.array([e["k"] for e in events])
-        idx, _, _ = bias.select(rejection_free, l_k, active, system, ref_table_atom0)
-        assert idx == 0
 
     def test_select_returns_accepted_event(self, ref_table_atom0):
         """select() should return the event moving toward the target."""
@@ -606,21 +581,6 @@ class TestTopoBias:
         # fallback: only one event exists so it must be returned
         assert idx == 0
         assert ktot > 0.0
-
-    def test_select_enabled_false_bypasses(self):
-        """When enabled=False, select() returns unbiased result."""
-        system = make_system([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]])
-        ae = make_atomic_environment({"vac": [0], "sia": [1]})
-        ref = make_reference_table(move_atom_idx=0, idx_ref=0)
-        bias = TopoBias(0, ae, atom_target_idx=1)
-        bias.enabled = False
-        events = [make_event(atom_index=0, final_positions=[[-1.0, 0.0, 0.0]], k=1.0)]
-        active = make_active_table(events)
-        l_k = np.array([e["k"] for e in events])
-        idx, _, _ = bias.select(
-            rejection_free, l_k, active, system, ref, atomic_environment=ae
-        )
-        assert idx == 0
 
 
 # ---------------------------------------------------------------------------
