@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pandas as pd
+from ase.geometry import find_mic
 from .rate_constant import RateConstant, RateRequest
 from .config import Config
 import numpy as np
@@ -23,7 +24,7 @@ from .result import (
     EventRefinementOutput,
 )
 from .psr import PointSetRegistration
-from .utils.geometry import compute_delr, per_atom_displacement
+from .utils.geometry import compute_delr, per_atom_displacement, unwrap_relative_to
 
 if TYPE_CHECKING:
     from .event_recycling import Recycling
@@ -522,7 +523,9 @@ class ReferenceEventTable:
         min2_positions : np.ndarray
             event's positions of the second minimum.
         index_move : int
-            index of the atom that move the most during the event.
+            index of the atom that moves the most from the first minimum to the
+            saddle, the key of the forward event. The backward event is keyed on
+            the atom that moves the most from the second minimum to the saddle.
         dE_forward : float
             Energy barrier of the foward event.
         dE_backward : float
@@ -547,6 +550,12 @@ class ReferenceEventTable:
         # Only use element types for graph/symmetry computation in full coloring mode
         graph_types = types if full else None
 
+        # Key the backward event as a search started from the second minimum keys
+        # it, so that the same transition found later from that end has the same
+        # event_id and is known. Minimum image, as the positions are wrapped.
+        _, dist = find_mic(min2_positions - saddle_positions, cell, pbc=True)
+        index_move_backward = np.argmax(dist)
+
         # compute neighbors list for initial, saddle and final positions -> to compute graphs
         # Only the moving atom's rcut list and the rnei lists of the atoms in it are
         # needed, so only these are queried, on the same periodic cKDTree as in
@@ -559,29 +568,35 @@ class ReferenceEventTable:
         # Compute all needed topology ID :
         environments = []
         topology_ids = []
-        for positions in (min1_positions, saddle_positions, min2_positions):
+        for positions, keys in (
+            (min1_positions, [index_move]),
+            (saddle_positions, [index_move, index_move_backward]),
+            (min2_positions, [index_move_backward]),
+        ):
             tree = cKDTree(positions, boxsize=box)
-            environment = tree.query_ball_point(positions[index_move], rcut)
+            environment = {
+                key: tree.query_ball_point(positions[key], rcut) for key in keys
+            }
             first_neighbors = {}
-            for atom in environment:
-                neighbors = tree.query_ball_point(positions[atom], rnei)
-                neighbors.remove(atom)  # don't have self as neighbor
-                first_neighbors[atom] = neighbors
+            for key in keys:
+                for atom in environment[key]:
+                    if atom in first_neighbors:
+                        continue
+                    neighbors = tree.query_ball_point(positions[atom], rnei)
+                    neighbors.remove(atom)  # don't have self as neighbor
+                    first_neighbors[atom] = neighbors
             topology_ids.append(
-                graph(
-                    first_neighbors,
-                    {index_move: environment},
-                    atom_idx=[index_move],
-                    types=graph_types,
-                )[0]
+                graph(first_neighbors, environment, atom_idx=keys, types=graph_types)
             )
             environments.append(environment)
-        id_min1, id_saddle, id_min2 = topology_ids
+        (id_min1,), (id_saddle, id_saddle_backward), (id_min2,) = topology_ids
+        # id_min2 is the backward event_id, also the forward id_final that basin
+        # detection looks the backward event up by
 
         # query_ball_point can hand back Python lists; coerce to arrays so the
         # element-wise comparisons (np.where) and type indexing below behave.
-        neighbor_list_forward = np.asarray(environments[0])
-        neighbor_list_backward = np.asarray(environments[2])
+        neighbor_list_forward = np.asarray(environments[0][index_move])
+        neighbor_list_backward = np.asarray(environments[2][index_move_backward])
 
         # Element types of each neighbor. These are ALWAYS stored (both modes) so
         # the reference-table schema is mode-independent; colouring is only *applied*
@@ -596,6 +611,18 @@ class ReferenceEventTable:
         # Colour symmetry detection only in full coloring mode (usage gate).
         sym_types_forward = local_types_forward if full else None
         sym_types_backward = local_types_backward if full else None
+
+        initial_backward = min2_positions[neighbor_list_backward]
+        saddle_backward = saddle_positions[neighbor_list_backward]
+        final_backward = min1_positions[neighbor_list_backward]
+        if index_move_backward != index_move:
+            # the positions are centred on the forward key (see
+            # EventSearch._center_event_positions): unwrap the backward environment
+            # around its own key, so that the periodic boundary does not split it
+            center = min2_positions[index_move_backward]
+            initial_backward = unwrap_relative_to(initial_backward, center, cell)
+            saddle_backward = unwrap_relative_to(saddle_backward, center, cell)
+            final_backward = unwrap_relative_to(final_backward, center, cell)
 
         # Symmetries :
         sym_matrix, sym_perm = unique_symmetries(
@@ -612,10 +639,12 @@ class ReferenceEventTable:
             min1_positions[neighbor_list_forward][move_atom_idx_forward]
             - saddle_positions[neighbor_list_forward][move_atom_idx_forward]
         )
-        move_atom_idx_backward = np.where(neighbor_list_backward == index_move)[0][0]
+        move_atom_idx_backward = np.where(
+            neighbor_list_backward == index_move_backward
+        )[0][0]
         dra_backward = np.linalg.norm(
-            min2_positions[neighbor_list_backward][move_atom_idx_backward]
-            - saddle_positions[neighbor_list_backward][move_atom_idx_backward]
+            initial_backward[move_atom_idx_backward]
+            - saddle_backward[move_atom_idx_backward]
         )
 
         # k and k_pref are computed by add_events, for all new events at once
@@ -641,26 +670,26 @@ class ReferenceEventTable:
         )
 
         sym_matrix, sym_perm = unique_symmetries(
-            min2_positions[neighbor_list_backward],
-            min1_positions[neighbor_list_backward],
+            initial_backward,
+            final_backward,
             self.config.ira.sym_thr,
             types=sym_types_backward,
-            origin=min2_positions[index_move],  # central atom
+            origin=min2_positions[index_move_backward],  # central atom
         )
         dfevent_backward = pd.Series(
             {
                 "idx_ref": -1,  # unknown yet
                 "event_id": id_min2,
-                "initial_positions": min2_positions[neighbor_list_backward],
-                "saddle_positions": saddle_positions[neighbor_list_backward],
-                "final_positions": min1_positions[neighbor_list_backward],
+                "initial_positions": initial_backward,
+                "saddle_positions": saddle_backward,
+                "final_positions": final_backward,
                 "types": local_types_backward,
                 "energy_barrier": dE_backward,
                 "k": np.nan,
                 "k_pref": np.nan,
-                "id_saddle": id_saddle,
+                "id_saddle": id_saddle_backward,
                 "id_final": id_min1,
-                "move_atom_idx": np.where(neighbor_list_backward == index_move)[0][0],
+                "move_atom_idx": move_atom_idx_backward,
                 "sym_matrix": sym_matrix,
                 "sym_perm": sym_perm,
                 "idx_backward": -1,  # unknown yet
