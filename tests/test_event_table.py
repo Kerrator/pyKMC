@@ -388,23 +388,32 @@ class TestBackwardEventKey:
             assert list(table.table["idx_backward"]) == list(table.table["idx_ref"])
 
     @pytest.mark.parametrize(
-        ("barriers", "n_rows"), [((0.5, 0.2), 2), ((0.5, 0.5), 1), ((0.5, 0.4), 1)]
+        ("barriers", "thr", "n_rows"),
+        [
+            ((0.5, 0.2), None, 2),
+            ((0.5, 0.5), None, 1),
+            ((0.5, 0.4), None, 1),
+            ((0.5, 0.4), 0.05, 2),
+        ],
     )
     def test_same_topology_at_both_ends_keeps_the_backward_barrier(
         self,
         barriers: tuple[float, float],
+        thr: float | None,
         n_rows: int,
         system_binary_fcc: object,
         config_system_single_type: object,
     ) -> None:
         """An event with one event_id at both ends keeps a backward barrier that differs.
 
-        Within the 0.25 eV energy tolerance of is_new_event the event is its own
-        backward event, one row. Beyond it the backward row is stored too, and each
-        row is the backward event of the other.
+        With barriers less than self_reverse_energy_thr apart (default 0.25 eV) the
+        event is its own backward event, one row. Otherwise the backward row is
+        stored too, and each row is the backward event of the other.
         """
         config = config_system_single_type
         config.atomicenvironment.atom_coloring_mode = "full"
+        if thr is not None:
+            config.eventsearch.self_reverse_energy_thr = thr
         start, saddle, end, x, y, types = self._shift(system_binary_fcc)
         table = ReferenceEventTable(config)
 
