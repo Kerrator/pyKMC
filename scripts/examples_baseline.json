@@ -1,13 +1,15 @@
 {
   "notes": [
     "Counter tolerances are measured on the pooled runs of each entry; 'runs' inside a counter says how many. Step-1 state: largest deviation from the median, at least the printed precision. Force calls per search and refinement attempts: 3 sample standard deviations.",
-    "Wall times were recorded while other jobs loaded the machine heavily; they mean little, and the ratchet never checks them."
+    "Wall times were recorded while other jobs loaded the machine heavily; they mean little, and the ratchet never checks them.",
+    "A seeded variant stores each seed's record; 'exact' means two runs of that seed matched on every pykmc.out step row, every count and the total force calls. Its tolerances are measured across the seeds that agree on the first barrier ('runs' = number of seeds)."
   ],
   "default": [
     "Cu_fcc_2047at_monovacancy",
     "Fe_bcc_1999at_monovacancy",
     "Ni_fcc_2047at_monovacancy",
-    "cSi_511at_monovacancy"
+    "cSi_511at_monovacancy",
+    "Ni_fcc_2047at_monovacancy+artn"
   ],
   "examples": {
     "Cu_fcc_2047at_monovacancy": {
@@ -145,6 +147,102 @@
         }
       },
       "wall_seconds": 86.2
+    },
+    "Ni_fcc_2047at_monovacancy+artn": {
+      "steps": 3,
+      "runs": 3,
+      "first_barrier": 1.1881,
+      "searches": 60,
+      "search_successes": 13,
+      "refinements": 108,
+      "refinement_successes": 108,
+      "counters": {
+        "energy_1": {
+          "value": -9107.5785768,
+          "tolerance": 1e-06,
+          "runs": 3
+        },
+        "k_ratio_1": {
+          "value": 11.963762,
+          "tolerance": 0.066265,
+          "runs": 3
+        },
+        "nmoved_1": {
+          "value": 1,
+          "tolerance": 0,
+          "runs": 3
+        },
+        "drmax_1": {
+          "value": 2.43,
+          "tolerance": 0.01,
+          "runs": 3
+        },
+        "force_calls_per_search": {
+          "value": 362.65,
+          "tolerance": 67.539044,
+          "runs": 3
+        },
+        "refinement_attempts": {
+          "value": 36,
+          "tolerance": 0.0,
+          "runs": 3
+        }
+      },
+      "wall_seconds": 8.7,
+      "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 8 ranks",
+      "seeds": {
+        "1": {
+          "exact": true,
+          "first_barrier": 1.1881,
+          "record": {
+            "rows": [
+              "1 9.860965e+05 9.860965e+05 -9107.5785768 1.1881366 0 1.096925e-19 1.312335e-18 2.43 2.43 1",
+              "2 1.094829e+06 2.080926e+06 -9107.5785766 1.1881272 0 1.097324e-19 1.317701e-18 2.43 2.43 1",
+              "3 6.109448e+05 2.691871e+06 -9107.5785712 1.1881514 0 1.096296e-19 1.317439e-18 2.43 2.43 1"
+            ],
+            "searches": 20,
+            "search_successes": 4,
+            "refinements": 36,
+            "refinement_successes": 36,
+            "force_calls": 7532
+          },
+          "kept": true
+        },
+        "2": {
+          "exact": true,
+          "first_barrier": 1.1883,
+          "record": {
+            "rows": [
+              "1 1.641774e+06 1.641774e+06 -9107.5785759 1.1882774 0 1.090966e-19 1.312435e-18 2.43 2.43 1",
+              "2 1.488333e+05 1.790607e+06 -9107.5785764 1.1882431 0 1.092415e-19 1.312405e-18 2.43 2.43 1",
+              "3 1.480296e+05 1.938637e+06 -9107.5785771 1.1882247 0 1.093191e-19 1.313648e-18 2.43 2.43 1"
+            ],
+            "searches": 20,
+            "search_successes": 3,
+            "refinements": 36,
+            "refinement_successes": 36,
+            "force_calls": 6651
+          },
+          "kept": true
+        },
+        "3": {
+          "exact": true,
+          "first_barrier": 1.1881,
+          "record": {
+            "rows": [
+              "1 6.814994e+05 6.814994e+05 -9107.5785777 1.1881261 0 1.097371e-19 1.312230e-18 2.43 2.43 1",
+              "2 2.390190e+04 7.054013e+05 -9107.5785757 1.1881135 0 1.097904e-19 1.318004e-18 2.43 2.43 1",
+              "3 4.854994e+05 1.190901e+06 -9107.5785730 1.1881074 0 1.098165e-19 1.318392e-18 2.43 2.43 1"
+            ],
+            "searches": 20,
+            "search_successes": 6,
+            "refinements": 36,
+            "refinement_successes": 36,
+            "force_calls": 7253
+          },
+          "kept": true
+        }
+      }
     },
     "Ni_fcc_4001at_sia": {
       "steps": 3,

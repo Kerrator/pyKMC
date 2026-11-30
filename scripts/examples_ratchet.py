@@ -30,6 +30,18 @@ an example with some input keys set, such as another search style. The keys
 are set the way ``n_steps`` is, with section names matched case-insensitively
 and a missing section added.
 
+A variant that lists ``seeds`` sets ``[Control] seed`` and is recorded per
+seed: ``--update`` runs each seed twice and marks the seed exact only if the
+two runs agree on every step row of ``pykmc.out``, every count and the total
+force calls. A check runs one exact seed once, with no retry. If it is not an
+exact repeat, or the platform (OS, Python, LAMMPS, MPI, ranks) differs from
+the recording, the run is compared with the tolerances instead, measured
+across the seeds, and passes with a note if it is within them.
+
+A variant with ``[Frozen_Atoms] indices`` must leave those atoms where they
+are in ``initial_config.xyz``, in every frame of ``trajkmc.xyz``; this is a
+hard check, like a crash.
+
 Usage, from anywhere in the repository::
 
     python scripts/examples_ratchet.py                # the default examples
@@ -48,6 +60,7 @@ import argparse
 import configparser
 import json
 import math
+import platform
 import shutil
 import statistics
 import subprocess
@@ -69,6 +82,7 @@ COUNT_KEYS = ("searches", "search_successes", "refinements", "refinement_success
 BARRIER_TOLERANCE = 0.005  # eV
 SIGMAS = 3.0  # allowed drop of a success count, in standard deviations
 ERROR_MARKS = ("Traceback", "Reconstruction fails", "reconstuctions failed")
+FROZEN_TOLERANCE = 1e-6  # A, largest allowed displacement of a frozen atom
 # Counters compared with a tolerance, and how each tolerance is measured:
 # "spread" = largest deviation from the median, at least the printed precision;
 # "sigma" = SIGMAS sample standard deviations of the pooled runs.
@@ -119,8 +133,18 @@ def set_keys(parser: configparser.ConfigParser, keys: dict[str, dict]) -> None:
             parser[target][key] = str(value)
 
 
-def run_example(name: str, steps: int, folder: Path, mpirun: str, timeout: int) -> dict:
-    """Run one example or variant for ``steps`` steps in ``folder``; return what it did."""
+def run_example(
+    name: str,
+    steps: int,
+    folder: Path,
+    mpirun: str,
+    timeout: int,
+    seed: int | None = None,
+) -> dict:
+    """Run one example or variant for ``steps`` steps in ``folder``; return what it did.
+
+    ``seed``, if given, sets ``[Control] seed``.
+    """
     variant = load_variants().get(name, {})
     example = EXAMPLES / variant.get("base", name)
     source = input_file(example)
@@ -134,6 +158,8 @@ def run_example(name: str, steps: int, folder: Path, mpirun: str, timeout: int) 
     parser.read(source)
     set_keys(parser, variant.get("set", {}))
     set_keys(parser, {"Control": {"n_steps": steps}})
+    if seed is not None:
+        set_keys(parser, {"Control": {"seed": seed}})
     with (folder / "input.in").open("w") as handle:
         parser.write(handle)
     ranks = int(parser["Control"].get("n_sessions", "1")) + 1
@@ -163,9 +189,97 @@ def run_example(name: str, steps: int, folder: Path, mpirun: str, timeout: int) 
         problems += [f"'{mark}' in {file}" for mark in ERROR_MARKS if mark in text]
     if result["first_barrier"] is None:
         problems.append("no barrier read from pykmc.out")
+    frozen = frozen_indices(parser)
+    if frozen:
+        moved = frozen_displacement(folder, frozen)
+        result["frozen_displacement"] = moved
+        if moved is None:
+            problems.append("frozen atoms: no orthogonal trajectory to check")
+        elif moved > FROZEN_TOLERANCE:
+            problems.append(f"frozen atoms moved by up to {moved:.3g} A")
+    result["seed"] = seed
+    result["platform"] = platform_of(folder, mpirun, ranks)
     result["steps"] = steps
     result["problems"] = problems
     return result
+
+
+def frozen_indices(parser: configparser.ConfigParser) -> list[int]:
+    """Return the ``[Frozen_Atoms] indices`` of an input (other selectors are not read)."""
+    for section in parser.sections():
+        if section.strip().lower() == "frozen_atoms":
+            return [int(i) for i in parser[section].get("indices", "").split()]
+    return []
+
+
+def read_frames(path: Path) -> list[tuple[list[float], list[list[float]]]]:
+    """Read the cell and the positions of each frame of an extended XYZ file."""
+    frames = []
+    lines = path.read_text().splitlines() if path.is_file() else []
+    start = 0
+    while start < len(lines):
+        if not lines[start].strip():
+            start += 1
+            continue
+        count = int(lines[start])
+        cell = lines[start + 1].split('Lattice="')[1].split('"')[0]
+        rows = lines[start + 2 : start + 2 + count]
+        positions = [[float(v) for v in row.split()[1:4]] for row in rows]
+        frames.append(([float(v) for v in cell.split()], positions))
+        start += 2 + count
+    return frames
+
+
+def frozen_displacement(folder: Path, frozen: list[int]) -> float | None:
+    """Return how far the frozen atoms got from the initial configuration.
+
+    The largest minimum-image displacement over every frame of
+    ``trajkmc.xyz``, or None if a cell is not orthogonal or nothing was read.
+    """
+    initial = read_frames(folder / "initial_config.xyz")
+    frames = read_frames(folder / "trajkmc.xyz")
+    if not initial or not frames:
+        return None
+    largest = 0.0
+    for cell, positions in frames:
+        if any(cell[i] for i in (1, 2, 3, 5, 6, 7)):
+            return None
+        lengths = (cell[0], cell[4], cell[8])
+        for atom in frozen:
+            squared = 0.0
+            for axis, length in enumerate(lengths):
+                delta = positions[atom][axis] - initial[0][1][atom][axis]
+                delta -= length * round(delta / length)
+                squared += delta * delta
+            largest = max(largest, math.sqrt(squared))
+    return largest
+
+
+def platform_of(folder: Path, mpirun: str, ranks: int) -> str:
+    """Describe where a run ran: OS, Python, LAMMPS, MPI and the number of ranks."""
+    log = folder / "lammps.log.0"
+    lines = log.read_text().splitlines() if log.is_file() else []
+    lammps = lines[0].strip() if lines else "LAMMPS unknown"
+    try:
+        version = subprocess.run(
+            [mpirun, "--version"], capture_output=True, text=True, timeout=60
+        ).stdout.splitlines()
+    except (OSError, subprocess.TimeoutExpired):
+        version = []
+    mpi = version[0].strip() if version else "MPI unknown"
+    return (
+        f"{platform.system()} {platform.machine()}, "
+        f"Python {platform.python_version()}, {lammps}, {mpi}, {ranks} ranks"
+    )
+
+
+def record(result: dict) -> dict:
+    """Return what two runs of one seed must share to count as an exact repeat."""
+    return {
+        "rows": result["rows"],
+        **{key: result[key] for key in COUNT_KEYS},
+        "force_calls": result["force_calls"],
+    }
 
 
 def read_outputs(folder: Path) -> dict:
@@ -307,6 +421,12 @@ def summary(result: dict) -> str:
         f"searches {result['search_successes']}/{result['searches']}, "
         f"refinements {result['refinement_successes']}/{result['refinements']}, "
         f"{result['wall_seconds']} s"
+        + (f", seed {result['seed']}" if result.get("seed") is not None else "")
+        + (
+            f", frozen atoms moved {result['frozen_displacement']:.3g} A"
+            if result.get("frozen_displacement") is not None
+            else ""
+        )
     )
 
 
@@ -356,14 +476,94 @@ def baseline_entry(
     return pool(steps, results)
 
 
+def seeded_entry(
+    name: str, seeds: list[int], steps: int, scratch: Path, args: argparse.Namespace
+) -> dict:
+    """Run each seed twice and record it, exact or not, with tolerances across seeds.
+
+    The tolerances are measured on the first run of each seed, over the seeds
+    that agree on the first barrier (``pool``). A seed outside that majority
+    is kept with ``"kept": false`` and never checked.
+    """
+    results, seeded = [], {}
+    for seed in seeds:
+        pair = []
+        for number in (1, 2):
+            folder = scratch / f"{name}_seed{seed}_{number}"
+            result = run_example(name, steps, folder, args.mpirun, args.timeout, seed)
+            print(f"{name}, seed {seed}, run {number}: {summary(result)}")
+            if result["problems"]:
+                return {"problems": result["problems"]}
+            pair.append(result)
+        exact = record(pair[0]) == record(pair[1])
+        if not exact:
+            print(f"    seed {seed}: the two runs differ; it is checked by tolerance")
+        seeded[str(seed)] = {
+            "exact": exact,
+            "first_barrier": pair[0]["first_barrier"],
+            "record": record(pair[0]),
+        }
+        results.append(pair[0])
+    entry = pool(steps, results)
+    if "problems" in entry:
+        return entry
+    for item in seeded.values():
+        item["kept"] = (
+            abs(item["first_barrier"] - entry["first_barrier"]) <= BARRIER_TOLERANCE
+        )
+    entry["platform"] = results[0]["platform"]
+    entry["seeds"] = seeded
+    return entry
+
+
+def check_seeded(
+    name: str, baseline: dict, scratch: Path, args: argparse.Namespace
+) -> tuple[bool, bool]:
+    """Run one recorded seed once; return (failed, differs from baseline).
+
+    An exact repeat of the recording passes. Otherwise the run is compared
+    with the tolerances, and passes with a note if it is within them.
+    """
+    kept = {seed: item for seed, item in baseline["seeds"].items() if item["kept"]}
+    exact = [seed for seed, item in kept.items() if item["exact"]]
+    seed = (exact or list(kept))[0]
+    folder = scratch / f"{name}_seed{seed}"
+    result = run_example(
+        name, baseline["steps"], folder, args.mpirun, args.timeout, int(seed)
+    )
+    same_platform = result["platform"] == baseline["platform"]
+    if result["problems"]:
+        problems, note = result["problems"], ""
+    elif exact and same_platform and record(result) == kept[seed]["record"]:
+        problems, note = [], f"exact repeat of seed {seed}"
+    else:
+        problems = compare(result, baseline)
+        if not exact:
+            note = f"no seed repeated exactly when recorded; seed {seed} by tolerance"
+        elif not same_platform:
+            note = f"another platform than the recording; seed {seed} by tolerance"
+        else:
+            note = (
+                f"not an exact repeat of seed {seed}, within the tolerances: "
+                f"numerics changed, consider `{SELF} --update {name}`"
+            )
+    print(f"{name}: {'FAILED' if problems else 'ok'} ({summary(result)})")
+    for line in problems or [note]:
+        print(f"    {line}")
+    return bool(problems), bool(problems) and not result["problems"]
+
+
 def check(
     name: str, baseline: dict, scratch: Path, args: argparse.Namespace
 ) -> tuple[bool, bool]:
     """Run an example against its baseline; return (failed, differs from baseline).
 
     A run that completes but compares badly is repeated once, since the
-    searches are random. A run that crashes is not repeated.
+    searches are random. A run that crashes is not repeated. A seeded
+    variant is checked by ``check_seeded``.
     """
+    if "seeds" in baseline:
+        return check_seeded(name, baseline, scratch, args)
     for again in ("", "_again"):
         folder = scratch / (name + again)
         result = run_example(name, baseline["steps"], folder, args.mpirun, args.timeout)
@@ -412,7 +612,11 @@ def main() -> int:
             failed, differs = failed or bad, differs or different
             continue
         steps = args.steps or entries.get(name, {}).get("steps", DEFAULT_STEPS)
-        entry = baseline_entry(name, steps, scratch, args)
+        seeds = load_variants().get(name, {}).get("seeds")
+        if seeds:
+            entry = seeded_entry(name, seeds, steps, scratch, args)
+        else:
+            entry = baseline_entry(name, steps, scratch, args)
         if "problems" in entry:
             print(f"{name}: FAILED, baseline entry not changed")
             for problem in entry["problems"]:

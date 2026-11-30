@@ -2,7 +2,28 @@
   "about": [
     "Variants of the examples for scripts/examples_ratchet.py: an example ('base') with some input keys set ('set', by section; section names match case-insensitively, a missing section is added).",
     "A baseline entry in scripts/examples_baseline.json can name a variant in place of an example.",
+    "'seeds' makes a seeded variant: each seed sets [Control] seed and is recorded and checked on its own (see the ratchet's docstring).",
     "--update never rewrites this file."
   ],
-  "variants": {}
+  "variants": {
+    "Ni_fcc_2047at_monovacancy+artn": {
+      "about": "pyKMC's Python ARTn for the search and the refinement, a run seed, and one frozen atom (617, 9.6 A from the vacancy, outside the atoms an event moves in these 3 steps). nsearch 20: with 10, about 1 seeded run in 10 finds no event at step 1.",
+      "base": "Ni_fcc_2047at_monovacancy",
+      "set": {
+        "EventSearch": {
+          "style": "artn",
+          "refine_style": "artn",
+          "nsearch": 20
+        },
+        "Frozen_Atoms": {
+          "indices": "617"
+        }
+      },
+      "seeds": [
+        1,
+        2,
+        3
+      ]
+    }
+  }
 }
