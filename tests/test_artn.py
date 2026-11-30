@@ -641,8 +641,10 @@ def test_force_call_budget_ends_the_search() -> None:
     assert np.array_equal(result.saddle_positions, full.saddle_positions)
 
 
-# Seed whose search loses its negative curvature out of the basin.
-LOST_SEED = 166
+# Seed whose search loses its negative curvature out of the basin. Its Lanczos
+# new-vector norms stay above 1.6e-10, far from the 1e-12 breakdown threshold,
+# so its path does not depend on how the BLAS rounds a dot product.
+LOST_SEED = 206
 
 
 def test_lost_curvature_out_of_the_basin_is_a_failure() -> None:
