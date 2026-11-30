@@ -387,6 +387,26 @@ class TestBackwardEventKey:
         return start, saddle, end, x, x, types, (0.5, 0.5)
 
     @staticmethod
+    def _shift(system: object) -> tuple:
+        """Atoms x and y move one site each into a vacancy: same event_id at both ends."""
+        vacancy = int(
+            np.argmin(np.linalg.norm(system.positions - [7.04, 7.04, 7.04], axis=1))
+        )
+        site = system.positions[vacancy]
+        start = np.delete(system.positions, vacancy, axis=0)
+        types = list(np.delete(system.types, vacancy))
+        x = int(np.argmin(np.linalg.norm(start - [5.28, 5.28, 7.04], axis=1)))
+        y = int(np.argmin(np.linalg.norm(start - [3.52, 3.52, 7.04], axis=1)))
+        step = site - start[x]
+        saddle = start.copy()
+        saddle[x] += 0.7 * step
+        saddle[y] += 0.3 * step
+        end = start.copy()
+        end[x] += step
+        end[y] += step
+        return start, saddle, end, x, y, types
+
+    @staticmethod
     def _search(
         system: object,
         min1: np.ndarray,
@@ -447,6 +467,42 @@ class TestBackwardEventKey:
         assert len(table.table) == n_rows
         if n_rows == 1:  # its own backward event
             assert list(table.table["idx_backward"]) == list(table.table["idx_ref"])
+
+    @pytest.mark.parametrize(
+        ("barriers", "n_rows"), [((0.5, 0.2), 2), ((0.5, 0.5), 1), ((0.5, 0.4), 1)]
+    )
+    def test_same_topology_at_both_ends_keeps_the_backward_barrier(
+        self,
+        barriers: tuple[float, float],
+        n_rows: int,
+        system_binary_fcc: object,
+        config_system_single_type: object,
+    ) -> None:
+        """An event with one event_id at both ends keeps a backward barrier that differs.
+
+        Within the 0.25 eV energy tolerance of is_new_event the event is its own
+        backward event, one row. Beyond it the backward row is stored too, and each
+        row is the backward event of the other.
+        """
+        config = config_system_single_type
+        config.atomicenvironment.atom_coloring_mode = "full"
+        start, saddle, end, x, y, types = self._shift(system_binary_fcc)
+        table = ReferenceEventTable(config)
+
+        out = self._search(system_binary_fcc, start, saddle, end, x, barriers, types)
+        first = table.add_events([out])[0]
+
+        assert first.is_ok()
+        rows = table.table
+        assert len(rows) == n_rows
+        assert rows["event_id"].nunique() == 1
+        assert rows.at[0, "id_final"] == rows.at[0, "event_id"]
+        backward = dict(zip(rows["idx_ref"], rows["idx_backward"], strict=True))
+        barrier = dict(zip(rows["idx_ref"], rows["energy_barrier"], strict=True))
+        forward = rows.at[0, "idx_ref"]
+        assert barrier[forward] == barriers[0]
+        assert barrier[backward[forward]] == (barriers[1] if n_rows == 2 else 0.5)
+        assert backward[backward[forward]] == forward
 
     def test_backward_row_is_keyed_on_the_top_mover_from_the_second_minimum(
         self, system_binary_fcc: object, config_system_single_type: object
