@@ -1,0 +1,8 @@
+{
+  "about": [
+    "Variants of the examples for scripts/examples_ratchet.py: an example ('base') with some input keys set ('set', by section; section names match case-insensitively, a missing section is added).",
+    "A baseline entry in scripts/examples_baseline.json can name a variant in place of an example.",
+    "--update never rewrites this file."
+  ],
+  "variants": {}
+}

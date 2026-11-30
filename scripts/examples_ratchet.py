@@ -25,11 +25,16 @@ can give by chance. An example that fails is run a second time before the
 failure counts. A baseline entry pools several runs and keeps the ones that
 agree on the first barrier.
 
+A baseline entry can also name a variant from ``scripts/ratchet_variants.json``:
+an example with some input keys set, such as another search style. The keys
+are set the way ``n_steps`` is, with section names matched case-insensitively
+and a missing section added.
+
 Usage, from anywhere in the repository::
 
     python scripts/examples_ratchet.py                # the default examples
     python scripts/examples_ratchet.py --all          # every baseline example
-    python scripts/examples_ratchet.py NAME [NAME ...]
+    python scripts/examples_ratchet.py NAME [NAME ...]  # examples or variants
     python scripts/examples_ratchet.py --update       # rewrite their baseline
     python scripts/examples_ratchet.py --update --runs 1 NAME
 
@@ -55,6 +60,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = ROOT / "examples"
 BASELINE = Path(__file__).resolve().with_name("examples_baseline.json")
+VARIANTS = Path(__file__).resolve().with_name("ratchet_variants.json")
 SELF = "python scripts/examples_ratchet.py"
 
 DEFAULT_STEPS = 3
@@ -91,9 +97,32 @@ def input_file(example: Path) -> Path:
     return template if template.is_file() else example / "input.in"
 
 
+def load_variants() -> dict[str, dict]:
+    """Return the variants of ``scripts/ratchet_variants.json`` by name."""
+    return json.loads(VARIANTS.read_text())["variants"] if VARIANTS.is_file() else {}
+
+
+def is_known(name: str) -> bool:
+    """Whether ``name`` is an example folder or a variant of one."""
+    variant = load_variants().get(name)
+    return (EXAMPLES / (variant["base"] if variant else name)).is_dir()
+
+
+def set_keys(parser: configparser.ConfigParser, keys: dict[str, dict]) -> None:
+    """Set input keys, matching section names case-insensitively."""
+    for section, values in keys.items():
+        found = [s for s in parser.sections() if s.strip().lower() == section.lower()]
+        if not found:
+            parser.add_section(section)
+        target = found[0] if found else section
+        for key, value in values.items():
+            parser[target][key] = str(value)
+
+
 def run_example(name: str, steps: int, folder: Path, mpirun: str, timeout: int) -> dict:
-    """Run one example for ``steps`` steps in ``folder`` and return what it did."""
-    example = EXAMPLES / name
+    """Run one example or variant for ``steps`` steps in ``folder``; return what it did."""
+    variant = load_variants().get(name, {})
+    example = EXAMPLES / variant.get("base", name)
     source = input_file(example)
     folder.mkdir(parents=True)
     for path in example.iterdir():
@@ -103,7 +132,8 @@ def run_example(name: str, steps: int, folder: Path, mpirun: str, timeout: int) 
     parser = configparser.ConfigParser()
     parser.optionxform = str
     parser.read(source)
-    parser["Control"]["n_steps"] = str(steps)
+    set_keys(parser, variant.get("set", {}))
+    set_keys(parser, {"Control": {"n_steps": steps}})
     with (folder / "input.in").open("w") as handle:
         parser.write(handle)
     ranks = int(parser["Control"].get("n_sessions", "1")) + 1
@@ -366,10 +396,12 @@ def main() -> int:
     data = json.loads(BASELINE.read_text())
     entries: dict[str, dict] = data["examples"]
     names = args.examples or (sorted(entries) if args.all else data["default"])
-    unknown = [n for n in names if not (EXAMPLES / n).is_dir()]
+    unknown = [n for n in names if not is_known(n)]
     unknown += [n for n in names if n not in entries and not args.update]
     if unknown:
-        print(f"Not an example, or not in the baseline: {sorted(set(unknown))}")
+        print(
+            f"Not an example or variant, or not in the baseline: {sorted(set(unknown))}"
+        )
         return 2
 
     scratch = args.keep or Path(tempfile.mkdtemp(prefix="pykmc-examples-"))
