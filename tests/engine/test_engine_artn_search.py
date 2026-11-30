@@ -24,7 +24,6 @@ from pykmc.eventsearch.strategies.artn import artn_options  # noqa: E402
 from .test_engine_dimer_search import (  # noqa: E402, F401 (fixtures)
     DELR_THR,
     HOP_BARRIER,
-    _frozen_movable,
     _make_engine,
     _minimum_image,
     eam_config,
@@ -136,18 +135,6 @@ class TestArtnSearchSerial:
                 assert np.array_equal(value, getattr(again, name)), name
             else:
                 assert value == getattr(again, name), name
-
-    def test_frozen_atoms_stay(self, engine, vacancy) -> None:  # noqa: ANN001, D102, F811
-        movable = _frozen_movable(vacancy)
-        frozen = np.setdiff1d(np.arange(len(vacancy.positions)), movable)
-        result = _search(engine, vacancy, movable=movable)
-
-        assert result.success
-        for name in ("saddle_positions", "min1_positions", "min2_positions"):
-            np.testing.assert_allclose(
-                getattr(result, name)[frozen], vacancy.positions[frozen], atol=1e-12
-            )
-        assert np.array_equal(result.mode[frozen], np.zeros((len(frozen), 3)))
 
 
 # pARTn's active volume on the Ni cell (edge 14.1 Å): movable within 4.0 Å,

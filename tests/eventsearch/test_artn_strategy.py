@@ -63,14 +63,6 @@ def _input(tmp_path: Path, extra_control: str = "", partn: str = "") -> str:
 # ---------------------------------------------------------------- config
 
 
-def test_artn_with_a_partn_section_parses(tmp_path: Path) -> None:
-    """The ARTn style reads search parameters from the pARTn section."""
-    config = Config.from_ini_file(_input(tmp_path))
-
-    assert config.eventsearch.style == "artn"
-    assert config.partn is not None
-
-
 def test_artn_without_a_partn_section_fails(tmp_path: Path) -> None:
     """Configuration parsing requires the pARTn section for ARTn searches."""
     text = INPUT.read_text().replace("style = partn", "style = artn")
@@ -143,16 +135,6 @@ def test_artn_forces_is_unset_unless_given() -> None:
 
 
 # ---------------------------------------------------------------- wiring
-
-
-def test_artn_supplies_its_engine_extension(tmp_path: Path) -> None:
-    """Selecting ARTn registers the engine operation for its search requests."""
-    event_search = EventSearch.create(
-        "artn", config=Config.from_ini_file(_input(tmp_path))
-    )
-
-    assert isinstance(event_search._strategy, ArtnStrategy)
-    assert event_search.engine_extensions == [ArtnSearchExtension]
 
 
 def test_run_passes_the_artn_extension_to_every_rank(

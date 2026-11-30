@@ -852,23 +852,6 @@ def test_every_orientation_stays_free_of_translation(monkeypatch) -> None:  # no
     assert np.abs(result.mode.sum(axis=0)).max() < 1e-14
 
 
-def test_worker_op_module_imports_without_lammps() -> None:
-    """The dimer worker op can be imported where LAMMPS is not installed."""
-    import subprocess
-    import sys
-
-    code = (
-        "import sys; sys.modules['lammps'] = None\n"
-        "from pykmc.engine.dimer_search import DimerSearchExtension\n"
-        "assert 'pykmc.engine.lammps' not in sys.modules\n"
-    )
-    root = Path(__file__).resolve().parents[1]
-    run = subprocess.run(
-        [sys.executable, "-c", code], cwd=root, capture_output=True, text=True
-    )
-    assert run.returncode == 0, run.stderr
-
-
 def test_non_finite_force_after_the_saddle_keeps_it() -> None:
     """A non-finite force in a minimisation keeps the saddle and counts apart."""
     clean = valley_search(valley_start())

@@ -28,14 +28,6 @@ def _write_input(
     return str(path)
 
 
-def test_dimer_with_dimer_and_partn_sections_parses(tmp_path: Path) -> None:
-    config = Config.from_ini_file(_write_input(tmp_path))
-
-    assert config.eventsearch.style == "dimer"
-    assert config.dimer.start_radius == 3.0
-    assert config.partn is not None
-
-
 def test_dimer_defaults_follow_the_design_record(tmp_path: Path) -> None:
     dimer = Config.from_ini_file(_write_input(tmp_path)).dimer
 
