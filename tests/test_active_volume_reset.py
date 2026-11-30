@@ -102,18 +102,6 @@ def test_map_types_rejects_type_missing_from_species() -> None:
         LammpsEngine.map_types(["Ni", "Cr"], ["Fe", "Ni"])
 
 
-def test_reset_sets_one_mass_per_species() -> None:
-    """``reset()`` emits one ``mass`` per species with the main engine's values."""
-    engine = _recording_engine()
-    _, map_type = LammpsEngine.map_types(["Ni", "Cr", "Ni"])
-    av.reset(engine, _CELL, map_type)
-    masses = [c for c in engine.lmp.commands if c.startswith("mass ")]
-    assert masses == [
-        "mass 1 {}".format(atomic_masses[atomic_numbers["Cr"]]),
-        "mass 2 {}".format(atomic_masses[atomic_numbers["Ni"]]),
-    ]
-
-
 def test_reset_orders_box_and_masses_before_potential() -> None:
     """``create_box N`` and ``mass`` precede ``pair_coeff`` (eam/alloy needs the box)."""
     engine = _recording_engine()

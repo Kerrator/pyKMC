@@ -1,13 +1,11 @@
 import pytest
-from pykmc import System, Config, AtomicEnvironment, NeighborsList
+from pykmc import System, Config
 import numpy as np
 from pykmc.basins import (
-    StateData,
     ReferenceEventTable,
 )
 from copy import deepcopy
 import logging
-from unittest.mock import Mock
 import os
 import sys
 import pickle
@@ -79,21 +77,6 @@ def test_logger():
         logger.propagate = False
 
     return logger
-
-
-@pytest.fixture
-def mock_config():
-    """Fixture pour créer une configuration mock"""
-    config = Mock()
-    config.atomicenvironment.rnei = 3.01
-    config.atomicenvironment.rcut = 6.5
-    config.atomicenvironment.style = "cna/graph"
-    config.atomicenvironment.neighbors_add = 0
-    config.basin.energy_thr = 0.4
-    config.psr.style = "ira"
-    config.psr.matching_score_thr = 0.1
-    config.ira.kmax_factor = 1.8
-    return config
 
 
 @pytest.fixture
@@ -194,55 +177,11 @@ def system_single_type_fcc_vacancy(system_single_type_fcc: System) -> System:
 
 
 @pytest.fixture
-def mock_state_data(system_Ni_4000at_monovacancy_sia):
-    """Fixture returning a dummy StateData for testing basin exploration."""
-    system = system_Ni_4000at_monovacancy_sia
-    nl = NeighborsList(system=system, rnei=3.01, rcut=6.5)
-    ae = AtomicEnvironment(
-        style="cna/graph",
-        neighbors_list=nl.neighbors_list["rnei"],
-        environment_list=nl.neighbors_list["rcut"],
-    )
-    state = StateData(
-        system=system_Ni_4000at_monovacancy_sia,
-        environment=ae,
-        neighbors_list=nl,
-        transient=True,
-        visited=False,
-    )
-    return state
-
-
-@pytest.fixture
-def system_Ni_4000at_monovacancy_sia() -> System:
-    data_dir = os.path.join(os.path.dirname(__file__), "data")
-    filepath = os.path.join(
-        data_dir, "initial_config_Ni_fcc_4000at_monovacancy+sia.xyz"
-    )
-    system = System.create_from_file(filepath)
-    return system
-
-
-@pytest.fixture
 def system_Cu() -> System:
     data_dir = os.path.join(os.path.dirname(__file__), "data")
     filepath = os.path.join(data_dir, "initial_config_Cu.xyz")
     system = System.create_from_file(filepath)
     return system
-
-
-@pytest.fixture
-def reference_table_Ni_4000at_monovacancy_sia() -> System:
-    data_dir = os.path.join(os.path.dirname(__file__), "data")
-    filepath = os.path.join(data_dir, "input.in")
-    config = Config.from_ini_file(filepath)
-    data_dir = os.path.join(os.path.dirname(__file__), "data")
-    filepath = os.path.join(
-        data_dir, "reference_table_Ni_fcc_4000at_monovacancy+sia.pickle"
-    )
-    config.control.reference_table = filepath
-    reference_table = ReferenceEventTable(config)
-    return reference_table
 
 
 @pytest.fixture
@@ -258,18 +197,6 @@ def reference_table_Cu_fake() -> System:
 
 
 @pytest.fixture
-def visited_environments_Ni_4000at_monovacancy_sia() -> System:
-    data_dir = os.path.join(os.path.dirname(__file__), "data")
-    filepath = os.path.join(
-        data_dir, "visited_environments_Ni_fcc_4000at_monovacancy+sia.pickle"
-    )
-
-    with open(filepath, "rb") as file:
-        loaded_set_environments = pickle.load(file)
-    return loaded_set_environments
-
-
-@pytest.fixture
 def visited_environments_Cu() -> System:
     data_dir = os.path.join(os.path.dirname(__file__), "data")
     filepath = os.path.join(data_dir, "visited_environments_Cu.pickle")
@@ -277,14 +204,6 @@ def visited_environments_Cu() -> System:
     with open(filepath, "rb") as file:
         loaded_set_environments = pickle.load(file)
     return loaded_set_environments
-
-
-@pytest.fixture
-def config_Ni_4000at_monovacancy_sia():
-    data_dir = os.path.join(os.path.dirname(__file__), "data")
-    filepath = os.path.join(data_dir, "input.in")
-    config = Config.from_ini_file(filepath)
-    return config
 
 
 @pytest.fixture

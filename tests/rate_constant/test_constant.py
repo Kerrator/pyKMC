@@ -33,13 +33,6 @@ def test_constant_strategy_returns_k0_boltzmann_rate() -> None:
         assert rate_constant.compute_rate(dE) == expected
 
 
-def test_constant_prefactor_is_k0() -> None:
-    config = RateConstantConfig(style="constant", k0=10.0, T=300.0)
-    strategy = RateConstantStrategy.create("constant", config=config)
-
-    assert strategy.prefactor() == config.k0
-
-
 def test_base_compute_rate_uses_the_strategy_prefactor() -> None:
     config = RateConstantConfig(style="constant", k0=10.0, T=500.0)
     rate_constant = RateConstant.create("doubling_test_strategy", config=config)

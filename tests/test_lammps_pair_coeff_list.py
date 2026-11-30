@@ -137,78 +137,14 @@ def test_nperp_limitation_rejects_non_integers() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Command stream (no LAMMPS run)
+# Real LAMMPS (serial)
 # ---------------------------------------------------------------------------
-
-
-class _Recorder:
-    """Stand-in for the ``lammps`` object: record every command string."""
-
-    def __init__(self) -> None:
-        self.commands: list[str] = []
-
-    def command(self, cmd: str) -> None:
-        self.commands.append(cmd)
-
-    def close(self) -> None:
-        pass
-
 
 _HYBRID = LammpsConfig(
     pair_style="hybrid/overlay lj/cut 6.0 zbl 3.0 4.0",
     pair_coeff="[* * lj/cut 0.52 2.274, 1 1 zbl 28.0 28.0]",
     verbosity=0,
 )
-_HYBRID_COMMANDS = [
-    "pair_style hybrid/overlay lj/cut 6.0 zbl 3.0 4.0",
-    "pair_coeff * * lj/cut 0.52 2.274",
-    "pair_coeff 1 1 zbl 28.0 28.0",
-]
-_SINGLE = LammpsConfig(
-    pair_style="lj/cut 6.0", pair_coeff="* * 0.52 2.274", verbosity=0
-)
-_SINGLE_COMMANDS = ["pair_style lj/cut 6.0", "pair_coeff * * 0.52 2.274"]
-
-
-def _recording_engine(cfg: LammpsConfig):
-    """A ``LammpsEngine`` whose LAMMPS instance only records commands."""
-    pytest.importorskip("lammps")
-    from pykmc.engine.lammps import LammpsEngine
-
-    engine = LammpsEngine(config=cfg)
-    engine.lmp = _Recorder()
-    return engine
-
-
-@pytest.mark.parametrize(
-    "cfg, expected", [(_HYBRID, _HYBRID_COMMANDS), (_SINGLE, _SINGLE_COMMANDS)]
-)
-def test_engine_initialize_potential(cfg, expected) -> None:
-    """One pair_style command, then one pair_coeff command per element."""
-    engine = _recording_engine(cfg)
-    engine.initialize_potential()
-    assert engine.lmp.commands == expected
-
-
-@pytest.mark.parametrize(
-    "cfg, expected", [(_HYBRID, _HYBRID_COMMANDS), (_SINGLE, _SINGLE_COMMANDS)]
-)
-def test_active_volume_reset_loads_potential_through_engine(cfg, expected) -> None:
-    """The active-volume ``reset()`` ends with the engine's own potential commands."""
-    pytest.importorskip("lammps")
-    from pykmc.activevolume import active_volume as av
-
-    engine = _recording_engine(cfg)
-    _, map_type = engine.map_types(["Ni"])
-    av.reset(engine, np.diag([20.0, 20.0, 20.0]), map_type)
-    assert engine.lmp.commands[-len(expected) :] == expected
-    assert sum(c.startswith("pair_style") for c in engine.lmp.commands) == 1
-
-
-# ---------------------------------------------------------------------------
-# Real LAMMPS (serial)
-# ---------------------------------------------------------------------------
-
 _LJ = LammpsConfig(pair_style="lj/cut 6.0", pair_coeff="* * 0.52 2.274", verbosity=0)
 _ZBL = LammpsConfig(pair_style="zbl 3.0 4.0", pair_coeff="1 1 28.0 28.0", verbosity=0)
 

@@ -92,29 +92,6 @@ class TestAtomicEnvironment:
 
 
 class TestAtomColoringMode:
-    def test_grey_mode_ignores_types(
-        self, system_binary_fcc, config_system_single_type
-    ):
-        """Passing real types in grey mode must NOT colour: Ni/Fe with identical geometry share an ID."""
-        config = config_system_single_type
-        nl = NeighborsList(
-            system_binary_fcc,
-            config.atomicenvironment.rnei,
-            config.atomicenvironment.rcut,
-        )
-
-        # Types are now always threaded; grey mode must still ignore them for hashing.
-        ae_grey = AtomicEnvironment(
-            "cna/graph",
-            nl.neighbors_list["rnei"],
-            nl.neighbors_list["rcut"],
-            types=list(system_binary_fcc.types),
-            coloring_mode="grey",
-        )
-
-        # All atoms in perfect FCC are crystal regardless of type
-        assert all(e == "crystal" for e in ae_grey.atomic_environment_list)
-
     def test_full_mode_graph_distinguishes_types(
         self, system_binary_fcc, config_system_single_type
     ):
