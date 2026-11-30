@@ -4,10 +4,16 @@ pARTn returns wrapped coordinates, so an atom that hops across a periodic
 boundary shows a raw displacement of about one box length. Picking the move atom
 from raw displacements discarded that atom and stored the event around a
 relaxing neighbour, a second description of a hop already in the table.
+
+The displacements are measured from the initial minimum of the oriented event.
+pARTn's first minimum may be the final one; measuring from it keyed a concerted
+event on the atom that moves most into the final state, so the same transition
+was stored under two atoms.
 """
 
 from __future__ import annotations
 
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -16,25 +22,42 @@ import pytest
 pytest.importorskip("lammps")
 
 from pykmc.activevolume import active_volume as av  # noqa: E402
+from pykmc.config import PartnConfig  # noqa: E402
+from pykmc.engine.lammps import LammpsEngine  # noqa: E402
 
 _CELL = np.diag([10.0, 10.0, 10.0])
 _CONFIG = SimpleNamespace(atomicenvironment=SimpleNamespace(rcut=6.5))
 
 # Local (active-volume) indices
 _HOPPER, _NEIGHBOUR, _ON_PLANE, _STILL = 0, 1, 2, 3
+_START_MOVER, _FINAL_MOVER = 0, 1
 
 
 class _FakeArtn:
-    """Serve pARTn's ``tau_*`` arrays from a dict."""
+    """Serve pARTn's outputs from a dict; inputs are ignored."""
 
-    def __init__(self, arrays: dict[str, np.ndarray]) -> None:
+    lib = SimpleNamespace(_name="fake_artn")
+
+    def __init__(self, arrays: dict[str, np.ndarray | float]) -> None:
         self._arrays = arrays
 
-    def extract(self, name: str) -> np.ndarray:
+    def extract(self, name: str) -> np.ndarray | float:
         return self._arrays[name]
 
+    def reset_input(self) -> None:
+        pass
 
-def _boundary_hop() -> dict[str, np.ndarray]:
+    def set(self, name: str, value: object) -> None:
+        pass
+
+    def set_data(self, name: str, value: object) -> None:
+        self._arrays[name] = value
+
+    def get_error(self) -> tuple[int, str]:
+        return (0, "")
+
+
+def _boundary_hop() -> dict[str, np.ndarray | float]:
     """One atom hops 2 Angstrom along y, through the y = 0 face of the box."""
     min1 = np.array(
         [
@@ -50,7 +73,38 @@ def _boundary_hop() -> dict[str, np.ndarray]:
     saddle[_ON_PLANE] = [10.0, 5.0, 5.0]  # same site, written as x = L
     min2 = saddle.copy()
     min2[_HOPPER] = [5.0, 1.6, 5.0]
-    return {"tau_min1": min1, "tau_sad": saddle, "tau_min2": min2}
+    return {
+        "tau_min1": min1,
+        "tau_sad": saddle,
+        "tau_min2": min2,
+        "delr_min1": 0.0,  # pARTn's first minimum is the start
+        "delr_min2": 1.0,
+    }
+
+
+def _concerted_move_found_from_the_end() -> dict[str, np.ndarray | float]:
+    """Two atoms move together; pARTn's first minimum is the final state.
+
+    From the start to the saddle atom 0 moves most (0.6 against 0.25); from the
+    saddle to the final state atom 1 moves most (0.9 against 0.2).
+    """
+    start = np.array([[5.0, 5.0, 5.0], [7.0, 5.0, 5.0], [2.0, 2.0, 2.0]])
+    saddle = start.copy()
+    saddle[_START_MOVER, 0] += 0.6
+    saddle[_FINAL_MOVER, 0] += 0.25
+    final = saddle.copy()
+    final[_START_MOVER, 0] += 0.2
+    final[_FINAL_MOVER, 0] += 0.9
+    return {
+        "tau_min1": final,
+        "tau_sad": saddle,
+        "tau_min2": start,
+        "delr_min1": 1.0,
+        "delr_min2": 0.0,
+        "etot_min1": -0.17,
+        "etot_sad": 0.143,
+        "etot_min2": 0.0,
+    }
 
 
 def test_move_atom_is_the_atom_that_hops_across_the_boundary() -> None:
@@ -59,7 +113,7 @@ def test_move_atom_is_the_atom_that_hops_across_the_boundary() -> None:
     positions = np.zeros((8, 3))
 
     *_, index_move = av.position_results_AV(
-        _CONFIG, _FakeArtn(_boundary_hop()), atom_map, positions, _CELL
+        _CONFIG, _FakeArtn(_boundary_hop()), atom_map, positions, _CELL, True
     )
 
     assert index_move == atom_map[_HOPPER]
@@ -72,7 +126,68 @@ def test_move_atom_ignores_an_atom_rewrapped_onto_the_opposite_face() -> None:
     atom_map = np.array([7, 3, 5, 1])
 
     *_, index_move = av.position_results_AV(
-        _CONFIG, _FakeArtn(arrays), atom_map, np.zeros((8, 3)), _CELL
+        _CONFIG, _FakeArtn(arrays), atom_map, np.zeros((8, 3)), _CELL, True
     )
 
     assert index_move == atom_map[_NEIGHBOUR]
+
+
+def test_single_hop_found_from_the_end_keeps_its_move_atom() -> None:
+    """In a single-atom hop the same atom moves most on both sides of the saddle."""
+    arrays = _boundary_hop()
+    arrays.update(
+        tau_min1=arrays["tau_min2"],
+        tau_min2=arrays["tau_min1"],
+        delr_min1=1.0,
+        delr_min2=0.0,
+    )
+    atom_map = np.array([7, 3, 5, 1])
+
+    *_, index_move = av.position_results_AV(
+        _CONFIG, _FakeArtn(arrays), atom_map, np.zeros((8, 3)), _CELL, False
+    )
+
+    assert index_move == atom_map[_HOPPER]
+
+
+def test_active_volume_move_atom_is_picked_on_the_start_side() -> None:
+    """The atom that moves most into the final state is not the move atom."""
+    atom_map = np.array([7, 3, 5])
+
+    *_, index_move = av.position_results_AV(
+        _CONFIG,
+        _FakeArtn(_concerted_move_found_from_the_end()),
+        atom_map,
+        np.zeros((8, 3)),
+        _CELL,
+        False,
+    )
+
+    assert index_move == atom_map[_START_MOVER]
+
+
+def test_full_cell_move_atom_is_picked_on_the_start_side(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The full-cell search keys the event on the side it orients as the start."""
+    arrays = _concerted_move_found_from_the_end()
+    monkeypatch.setitem(
+        sys.modules, "pypARTn", SimpleNamespace(artn=lambda engine: _FakeArtn(arrays))
+    )
+    engine = LammpsEngine(config=None)
+    engine._is_orthorhombic = True
+    engine.lmp = SimpleNamespace(
+        command=lambda cmd: None,
+        extract_box=lambda: ([0.0] * 3, [10.0] * 3, 0.0, 0.0, 0.0, [1, 1, 1], 0),
+    )
+    config = SimpleNamespace(
+        control=SimpleNamespace(active_volume=False),
+        eventsearch=SimpleNamespace(delr_thr=0.5),
+        partn=PartnConfig(),
+        frozen_atoms=None,
+    )
+
+    event = engine.partn_search(config, _FINAL_MOVER).ok_value()
+
+    np.testing.assert_array_equal(event.min1_positions, arrays["tau_min2"])
+    assert event.move_atom_index == _START_MOVER

@@ -25,7 +25,7 @@ from pykmc.eventsearch.strategies.partn import PartnStrategy
 from pykmc.initializer import Initializer
 from pykmc.kmc import KMC
 from pykmc.result import SEARCH_DETAIL_FIELDS, ErrorType
-from pykmc.search_rules import artn_move_atom, move_atom
+from pykmc.search_rules import move_atom
 
 INPUT = Path(__file__).parents[1] / "data" / "input.in"
 CELL = np.diag([10.0, 10.0, 10.0])
@@ -425,8 +425,6 @@ def test_move_atom_picks_the_hopper_across_the_periodic_boundary() -> None:
 
     assert result.is_ok()
     assert result.ok_value().move_atom_index == 0
-    # ARTn's pick takes the minimum image too (PR #150) and agrees here.
-    assert artn_move_atom(start, saddle, CELL, PBC) == 0
 
 
 def test_move_atom_on_a_non_periodic_axis_takes_the_raw_displacement() -> None:

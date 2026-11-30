@@ -11,7 +11,9 @@ The recordings were made on ``develop`` 1f633fc, before PR #150 moved ARTn's
 move-atom pick to the minimum image. In the four boundary cases the recorded
 move atom is the old pick (a bystander); the replay expects the atom with the
 largest minimum-image displacement, which the manifest lists, and everything
-else as recorded.
+else as recorded. The recorded pick measured from pARTn's first minimum; the
+replay measures from the minimum the rules orient as initial, which in the
+swapped cases gives the same atom.
 """
 
 import json
@@ -25,8 +27,8 @@ import pytest
 from pykmc.result import Err, Ok
 from pykmc.search_rules import (
     SearchEndpoints,
-    artn_move_atom,
     map_to_full_system,
+    move_atom,
     search_result,
 )
 
@@ -68,8 +70,11 @@ def replay(archive: np.lib.npyio.NpzFile, meta: dict, artn: RecordedPartn) -> ob
     positions = archive["in_positions"]
     types = archive["in_types"]
 
+    delr: list[float] = []
+
     def read_distances() -> tuple[float, float]:
-        return artn.extract("delr_min1"), artn.extract("delr_min2")
+        delr[:] = artn.extract("delr_min1"), artn.extract("delr_min2")
+        return delr[0], delr[1]
 
     def read_endpoints() -> SearchEndpoints:
         e_saddle = artn.extract("etot_sad")
@@ -78,9 +83,12 @@ def replay(archive: np.lib.npyio.NpzFile, meta: dict, artn: RecordedPartn) -> ob
         min1 = artn.extract("tau_min1")
         min2 = artn.extract("tau_min2")
         saddle = artn.extract("tau_sad")
+        # the move atom is picked from the minimum the rules orient as initial
         if config["active_volume"]:
             atom_map = archive["atom_map"]
-            move_atom = atom_map[artn_move_atom(min1, saddle, archive["in_cell"], True)]
+            initial = min1 if delr[0] < delr[1] else min2
+            pbc = np.array([True, True, True])
+            mover = atom_map[move_atom(initial, saddle, archive["in_cell"], pbc)]
             min1 = map_to_full_system(min1, atom_map, positions)
             min2 = map_to_full_system(min2, atom_map, positions)
             saddle = map_to_full_system(saddle, atom_map, positions)
@@ -95,7 +103,8 @@ def replay(archive: np.lib.npyio.NpzFile, meta: dict, artn: RecordedPartn) -> ob
             box = np.array([[lx, 0, 0], [xy, ly, 0], [xz, yz, lz]])
             if not meta["in"]["is_orthorhombic"]:
                 box = box @ archive["Q"]
-            move_atom = artn_move_atom(min1, saddle, box, meta["in"]["periodicity"])
+            pbc = np.array(meta["in"]["periodicity"], dtype=bool)
+            mover = move_atom(min1 if delr[0] < delr[1] else min2, saddle, box, pbc)
         return SearchEndpoints(
             e_min1=e_min1,
             e_saddle=e_saddle,
@@ -103,7 +112,7 @@ def replay(archive: np.lib.npyio.NpzFile, meta: dict, artn: RecordedPartn) -> ob
             min1_positions=min1,
             saddle_positions=saddle,
             min2_positions=min2,
-            move_atom_index=move_atom,
+            move_atom_index=mover,
         )
 
     return search_result(

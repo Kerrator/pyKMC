@@ -12,20 +12,19 @@ pyKMC does with them is the same whichever backend found them, and lives here:
   minimum is the closer one.
 
 The module also holds the plain-array steps a backend applies before those
-rules: ARTn's move-atom pick, the corrected move-atom pick the dimer uses, and
-the mapping of active-volume results back to the full system. After the rules,
-:func:`add_search_details` attaches a search's optional details (backend,
-seed, force calls, curvature, mode, failure reason), which go to the log and
-the info file only; :func:`partn_search_details` reads pARTn's.
+rules: the move-atom pick, from the minimum that orientation makes the initial
+state, and the mapping of active-volume results back to the full system. After
+the rules, :func:`add_search_details` attaches a search's optional details
+(backend, seed, force calls, curvature, mode, failure reason), which go to the
+log and the info file only; :func:`partn_search_details` reads pARTn's.
 
 Nothing here needs LAMMPS or pARTn, so the rules can be tested on recorded
 search outputs.
 """
 
-from typing import Any, Callable, NamedTuple, Optional, Sequence, Union
+from typing import Any, Callable, NamedTuple, Optional
 
 import numpy as np
-from ase.geometry import find_mic
 
 from .dimer import _minimum_image
 from .result import EventSearchOutput, Err, ErrorInfo, ErrorType, Ok, Result
@@ -33,7 +32,6 @@ from .result import EventSearchOutput, Err, ErrorInfo, ErrorType, Ok, Result
 __all__ = [
     "SearchEndpoints",
     "search_result",
-    "artn_move_atom",
     "move_atom",
     "orient_mode",
     "map_to_full_system",
@@ -178,39 +176,6 @@ def search_result(
     )
 
 
-def artn_move_atom(
-    min1_positions: np.ndarray,
-    saddle_positions: np.ndarray,
-    cell: np.ndarray,
-    pbc: Union[bool, Sequence[bool]],
-) -> np.intp:
-    """Pick the atom that moves most from pARTn's first minimum to the saddle.
-
-    Displacements are taken with the minimum image (``ase.geometry.find_mic``),
-    as pARTn returns wrapped coordinates and the atom that hops may cross the
-    cell boundary.
-
-    Parameters
-    ----------
-    min1_positions : np.ndarray
-        Positions of pARTn's first minimum, before orientation.
-    saddle_positions : np.ndarray
-        Positions of the saddle, in the same atom order.
-    cell : np.ndarray
-        Cell vectors as rows, (3, 3).
-    pbc : bool or sequence of bool
-        Periodicity, as ``find_mic`` takes it.
-
-    Returns
-    -------
-    np.intp
-        Index of the picked atom in the arrays given.
-
-    """
-    _, dist = find_mic(min1_positions - saddle_positions, cell, pbc=pbc)
-    return np.argmax(dist)
-
-
 def move_atom(
     initial_positions: np.ndarray,
     saddle_positions: np.ndarray,
@@ -219,10 +184,11 @@ def move_atom(
 ) -> int:
     """Pick the atom that moves most from the initial minimum to the saddle.
 
-    The corrected rule: displacements are taken from the oriented initial
-    minimum (the minimum at the start, after orientation), with the minimum
-    image on the periodic axes, so a hop across the periodic boundary picks
-    the hopping atom.
+    Displacements are taken from the oriented initial minimum (the minimum at
+    the start, after orientation), with the minimum image on the periodic axes,
+    so a hop across the periodic boundary picks the hopping atom. A backend's
+    first minimum may be the final one; picking from it would key a concerted
+    event on the atom that moves most into the final state.
 
     Parameters
     ----------

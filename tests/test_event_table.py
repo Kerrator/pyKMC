@@ -11,6 +11,7 @@ from pykmc import Config, NeighborsList, System, constants
 from pykmc.dimer import _minimum_image
 from pykmc.environments.graph_nauty import graph
 from pykmc.event_table import ActiveEventTable, ReferenceEventTable
+from pykmc.eventsearch import EventSearch
 from pykmc.psr import PointSetRegistration
 from pykmc.rate_constant import RateConstantError, RateConstantOutput, RateRequest
 from pykmc.result import (
@@ -343,6 +344,207 @@ def test_rejected_registration_with_same_topology_is_a_new_event(
     assert centres == dict(
         candidate1=candidate.move_atom_idx, candidate2=recorded_saddle_row.move_atom_idx
     )
+
+
+class TestBackwardEventKey:
+    """Each row of a search is keyed on the top mover from its own initial minimum.
+
+    A search from state A stores the forward row A -> B and the backward row
+    B -> A. A later search from B keys the transition on the atom that moves most
+    from B to the saddle; the stored backward row must have that key too, or the
+    transition is stored again under another event_id and counted twice.
+    """
+
+    @staticmethod
+    def _concerted(system: object) -> tuple:
+        """Two atoms move together: x moves most from A, y moves most from B."""
+        start = system.positions.copy()
+        x = int(np.argmin(np.linalg.norm(start - [7.04, 7.04, 7.04], axis=1)))
+        y = int(np.argmin(np.linalg.norm(start - [8.80, 7.04, 8.80], axis=1)))
+        d = np.array([1.0, 0.0, 1.0]) / np.sqrt(2)
+        saddle = start.copy()
+        saddle[x] += 0.6 * d
+        saddle[y] += 0.25 * d
+        end = saddle.copy()
+        end[x] += 0.2 * d
+        end[y] += 0.9 * d
+        return start, saddle, end, x, y, list(system.types), (0.5, 0.4)
+
+    @staticmethod
+    def _hop(system: object) -> tuple:
+        """Atom x hops into the vacant site next to it: its own reverse event."""
+        vacancy = int(
+            np.argmin(np.linalg.norm(system.positions - [8.8, 8.8, 7.04], axis=1))
+        )
+        site = system.positions[vacancy]
+        start = np.delete(system.positions, vacancy, axis=0)
+        types = list(np.delete(system.types, vacancy))
+        x = int(np.argmin(np.linalg.norm(start - [7.04, 7.04, 7.04], axis=1)))
+        saddle = start.copy()
+        saddle[x] = (start[x] + site) / 2
+        end = start.copy()
+        end[x] = site
+        return start, saddle, end, x, x, types, (0.5, 0.5)
+
+    @staticmethod
+    def _shift(system: object) -> tuple:
+        """Atoms x and y move one site each into a vacancy: same event_id at both ends."""
+        vacancy = int(
+            np.argmin(np.linalg.norm(system.positions - [7.04, 7.04, 7.04], axis=1))
+        )
+        site = system.positions[vacancy]
+        start = np.delete(system.positions, vacancy, axis=0)
+        types = list(np.delete(system.types, vacancy))
+        x = int(np.argmin(np.linalg.norm(start - [5.28, 5.28, 7.04], axis=1)))
+        y = int(np.argmin(np.linalg.norm(start - [3.52, 3.52, 7.04], axis=1)))
+        step = site - start[x]
+        saddle = start.copy()
+        saddle[x] += 0.7 * step
+        saddle[y] += 0.3 * step
+        end = start.copy()
+        end[x] += step
+        end[y] += step
+        return start, saddle, end, x, y, types
+
+    @staticmethod
+    def _search(
+        system: object,
+        min1: np.ndarray,
+        saddle: np.ndarray,
+        min2: np.ndarray,
+        key: int,
+        barriers: tuple[float, float],
+        types: list[str],
+    ) -> EventSearchOutput:
+        """Return a search output, centred on its key as the event search does."""
+        output = EventSearchOutput(
+            central_atom_index=key,
+            min1_positions=min1.copy(),
+            saddle_positions=saddle.copy(),
+            min2_positions=min2.copy(),
+            dE_forward=barriers[0],
+            dE_backward=barriers[1],
+            move_atom_index=key,
+            types=types,
+        )
+        event_search = EventSearch(None)
+        event_search._cell = system.cell
+        return event_search._center_event_positions(output)
+
+    @pytest.mark.parametrize(("event", "n_rows"), [("_concerted", 2), ("_hop", 1)])
+    def test_transition_found_from_both_ends_is_stored_once(
+        self,
+        event: str,
+        n_rows: int,
+        system_binary_fcc: object,
+        config_system_single_type: object,
+    ) -> None:
+        """A search from B finds the transition stored by a search from A as known.
+
+        A hop that is its own reverse stays one row, its own backward event.
+        A vacancy hop has the same top mover from both ends, so only a concerted
+        event shows the second copy.
+        """
+        config = config_system_single_type
+        config.atomicenvironment.atom_coloring_mode = "full"
+        start, saddle, end, x, y, types, (dEf, dEb) = getattr(self, event)(
+            system_binary_fcc
+        )
+        table = ReferenceEventTable(config)
+
+        from_start = self._search(
+            system_binary_fcc, start, saddle, end, x, (dEf, dEb), types
+        )
+        from_end = self._search(
+            system_binary_fcc, end, saddle, start, y, (dEb, dEf), types
+        )
+        first = table.add_events([from_start])[0]
+        second = table.add_events([from_end])[0]
+
+        assert first.is_ok()
+        assert not second.is_ok()
+        assert second.err_value().type == ErrorType.EVENT_NOT_NEW
+        assert len(table.table) == n_rows
+        if n_rows == 1:  # its own backward event
+            assert list(table.table["idx_backward"]) == list(table.table["idx_ref"])
+
+    @pytest.mark.parametrize(
+        ("barriers", "thr", "n_rows"),
+        [
+            ((0.5, 0.2), None, 2),
+            ((0.5, 0.5), None, 1),
+            ((0.5, 0.4), None, 1),
+            ((0.5, 0.4), 0.05, 2),
+        ],
+    )
+    def test_same_topology_at_both_ends_keeps_the_backward_barrier(
+        self,
+        barriers: tuple[float, float],
+        thr: float | None,
+        n_rows: int,
+        system_binary_fcc: object,
+        config_system_single_type: object,
+    ) -> None:
+        """An event with one event_id at both ends keeps a backward barrier that differs.
+
+        With barriers less than self_reverse_energy_thr apart (default 0.25 eV) the
+        event is its own backward event, one row. Otherwise the backward row is
+        stored too, and each row is the backward event of the other.
+        """
+        config = config_system_single_type
+        config.atomicenvironment.atom_coloring_mode = "full"
+        if thr is not None:
+            config.eventsearch.self_reverse_energy_thr = thr
+        start, saddle, end, x, y, types = self._shift(system_binary_fcc)
+        table = ReferenceEventTable(config)
+
+        out = self._search(system_binary_fcc, start, saddle, end, x, barriers, types)
+        first = table.add_events([out])[0]
+
+        assert first.is_ok()
+        rows = table.table
+        assert len(rows) == n_rows
+        assert rows["event_id"].nunique() == 1
+        assert rows.at[0, "id_final"] == rows.at[0, "event_id"]
+        backward = dict(zip(rows["idx_ref"], rows["idx_backward"], strict=True))
+        barrier = dict(zip(rows["idx_ref"], rows["energy_barrier"], strict=True))
+        forward = rows.at[0, "idx_ref"]
+        assert barrier[forward] == barriers[0]
+        assert barrier[backward[forward]] == (barriers[1] if n_rows == 2 else 0.5)
+        assert backward[backward[forward]] == forward
+
+    def test_backward_row_is_keyed_on_the_top_mover_from_the_second_minimum(
+        self, system_binary_fcc: object, config_system_single_type: object
+    ) -> None:
+        """The backward row is keyed on y, whole, and its id is the forward id_final.
+
+        Basin detection finds a backward row by the forward row's id_final. In
+        this small cell the environment of y is split by the periodic boundary,
+        so it is whole only when it is unwrapped around y.
+        """
+        config = config_system_single_type
+        config.atomicenvironment.atom_coloring_mode = "full"
+        start, saddle, end, x, y, types, barriers = self._concerted(system_binary_fcc)
+        out = self._search(system_binary_fcc, start, saddle, end, x, barriers, types)
+
+        fwd, bwd = ReferenceEventTable(config)._build_event_series(
+            min1_positions=out.min1_positions,
+            saddle_positions=out.saddle_positions,
+            min2_positions=out.min2_positions,
+            index_move=x,
+            dE_forward=out.dE_forward,
+            dE_backward=out.dE_backward,
+            cell=out.cell,
+            types=types,
+        )
+
+        key = bwd["initial_positions"][bwd["move_atom_idx"]]
+        np.testing.assert_array_equal(key, out.min2_positions[y])
+        # the environment around y does not cross the cell boundary
+        distance = np.linalg.norm(bwd["initial_positions"] - key, axis=1)
+        assert distance.max() <= config.atomicenvironment.rcut
+        assert fwd["id_final"] == bwd["event_id"]
+        assert bwd["id_final"] == fwd["event_id"]
 
 
 class _SpyRateConstant:

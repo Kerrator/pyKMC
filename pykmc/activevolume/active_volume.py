@@ -4,7 +4,7 @@ from typing import Protocol
 from ase.cell import Cell
 from ase.geometry import find_mic
 from ase.geometry.geometry import naive_find_mic
-from ..search_rules import artn_move_atom, map_to_full_system
+from ..search_rules import map_to_full_system, move_atom
 
 
 def define_AV(config, central_atom_idx: int, positions, cell):
@@ -207,15 +207,22 @@ def partn_refine_AV(
 
 
 def position_results_AV(
-    config, artn, atom_map, positions, cell
+    config, artn, atom_map, positions, cell, min1_is_initial: bool
 ) -> [np.array, np.array, np.array, int]:
 
     min1positions = artn.extract("tau_min1")
     min2positions = artn.extract("tau_min2")
     saddlepositions = artn.extract("tau_sad")
 
-    # ARTn's pick runs on the active-volume arrays, then maps to the full system
-    index_move = artn_move_atom(min1positions, saddlepositions, cell, True)
+    # the move atom is picked from the initial minimum on the active-volume
+    # arrays, then mapped to the full system; pARTn's first minimum may be the
+    # final one
+    index_move = move_atom(
+        min1positions if min1_is_initial else min2positions,
+        saddlepositions,
+        cell,
+        np.array([True, True, True]),
+    )
     index_move_mapped = atom_map[index_move]
 
     return (
