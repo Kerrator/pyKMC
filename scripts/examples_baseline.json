@@ -1,20 +1,62 @@
 {
+  "notes": [
+    "Counter tolerances are measured on the pooled runs of each entry; 'runs' inside a counter says how many. Step-1 state: largest deviation from the median, at least the printed precision. Force calls per search and refinement attempts: 3 sample standard deviations.",
+    "Wall times were recorded while other jobs loaded the machine heavily; they mean little, and the ratchet never checks them.",
+    "The four single-vacancy pARTn entries pool every run of the unchanged code: two recordings (8 and 12 runs) and the check runs kept from a failed check. With 8 runs, a k_tot/k_evt spread and a refinement count from later runs fell outside the tolerances.",
+    "A seeded variant stores each seed's record; 'exact' means two runs of that seed matched on every pykmc.out step row, every count and the total force calls. Its tolerances are measured across the seeds that agree on the first barrier ('runs' = number of seeds).",
+    "Ni_fcc_4000at_monovacancy+sia pools 17 runs (two recordings and two check runs) because its step-1 energy is bimodal: near-degenerate events at the same 0.217 eV barrier end about 1e-3 eV apart. With 5 runs the tolerance was too narrow; one more check run (1.4e-3 eV off, 1 of 20 runs seen) was outside even this, and passed on its second run."
+  ],
   "default": [
     "Cu_fcc_2047at_monovacancy",
     "Fe_bcc_1999at_monovacancy",
     "Ni_fcc_2047at_monovacancy",
-    "cSi_511at_monovacancy"
+    "cSi_511at_monovacancy",
+    "Ni_fcc_2047at_monovacancy+artn",
+    "Ni_fcc_4000at_monovacancy+sia+artn",
+    "Ni_fcc_2047at_monovacancy+dimer"
   ],
   "examples": {
     "Cu_fcc_2047at_monovacancy": {
       "steps": 3,
-      "runs": 3,
+      "runs": 20,
       "first_barrier": 0.6751,
-      "searches": 30,
-      "search_successes": 7,
-      "refinements": 324,
-      "refinement_successes": 324,
-      "wall_seconds": 9.6
+      "searches": 200,
+      "search_successes": 87,
+      "refinements": 2340,
+      "refinement_successes": 2340,
+      "counters": {
+        "energy_1": {
+          "value": -7243.3734962,
+          "tolerance": 1e-06,
+          "runs": 20
+        },
+        "k_ratio_1": {
+          "value": 12.000007,
+          "tolerance": 0.0001,
+          "runs": 20
+        },
+        "nmoved_1": {
+          "value": 1.0,
+          "tolerance": 0.0,
+          "runs": 20
+        },
+        "drmax_1": {
+          "value": 2.51,
+          "tolerance": 0.01,
+          "runs": 20
+        },
+        "force_calls_per_search": {
+          "value": 422.8,
+          "tolerance": 252.32596,
+          "runs": 20
+        },
+        "refinement_attempts": {
+          "value": 108.0,
+          "tolerance": 191.520784,
+          "runs": 20
+        }
+      },
+      "wall_seconds": 16.3
     },
     "Cu_fcc_2049at_sia": {
       "steps": 3,
@@ -28,23 +70,417 @@
     },
     "Fe_bcc_1999at_monovacancy": {
       "steps": 3,
-      "runs": 4,
+      "runs": 22,
       "first_barrier": 0.6494,
-      "searches": 280,
-      "search_successes": 216,
-      "refinements": 406,
-      "refinement_successes": 406,
-      "wall_seconds": 36.7
+      "searches": 1540,
+      "search_successes": 1213,
+      "refinements": 1530,
+      "refinement_successes": 1530,
+      "counters": {
+        "energy_1": {
+          "value": -8019.2334895,
+          "tolerance": 1e-06,
+          "runs": 22
+        },
+        "k_ratio_1": {
+          "value": 8.000008,
+          "tolerance": 0.000353,
+          "runs": 22
+        },
+        "nmoved_1": {
+          "value": 10.0,
+          "tolerance": 0.0,
+          "runs": 22
+        },
+        "drmax_1": {
+          "value": 1.17,
+          "tolerance": 0.01,
+          "runs": 22
+        },
+        "force_calls_per_search": {
+          "value": 475.05,
+          "tolerance": 63.419586,
+          "runs": 22
+        },
+        "refinement_attempts": {
+          "value": 62.0,
+          "tolerance": 109.746698,
+          "runs": 22
+        }
+      },
+      "wall_seconds": 65.9
     },
     "Ni_fcc_2047at_monovacancy": {
       "steps": 3,
-      "runs": 4,
+      "runs": 21,
       "first_barrier": 1.1881,
-      "searches": 40,
-      "search_successes": 14,
-      "refinements": 144,
-      "refinement_successes": 144,
-      "wall_seconds": 12.8
+      "searches": 210,
+      "search_successes": 79,
+      "refinements": 756,
+      "refinement_successes": 756,
+      "counters": {
+        "energy_1": {
+          "value": -9107.5785785,
+          "tolerance": 1e-06,
+          "runs": 21
+        },
+        "k_ratio_1": {
+          "value": 12.0,
+          "tolerance": 0.0001,
+          "runs": 21
+        },
+        "nmoved_1": {
+          "value": 1,
+          "tolerance": 0,
+          "runs": 21
+        },
+        "drmax_1": {
+          "value": 2.43,
+          "tolerance": 0.01,
+          "runs": 21
+        },
+        "force_calls_per_search": {
+          "value": 332.9,
+          "tolerance": 141.87134,
+          "runs": 21
+        },
+        "refinement_attempts": {
+          "value": 36,
+          "tolerance": 0.0,
+          "runs": 21
+        }
+      },
+      "wall_seconds": 38.7
+    },
+    "Ni_fcc_2047at_monovacancy+artn": {
+      "steps": 3,
+      "runs": 3,
+      "first_barrier": 1.1881,
+      "searches": 60,
+      "search_successes": 13,
+      "refinements": 108,
+      "refinement_successes": 108,
+      "counters": {
+        "energy_1": {
+          "value": -9107.5785768,
+          "tolerance": 1e-06,
+          "runs": 3
+        },
+        "k_ratio_1": {
+          "value": 11.963762,
+          "tolerance": 0.066265,
+          "runs": 3
+        },
+        "nmoved_1": {
+          "value": 1,
+          "tolerance": 0,
+          "runs": 3
+        },
+        "drmax_1": {
+          "value": 2.43,
+          "tolerance": 0.01,
+          "runs": 3
+        },
+        "force_calls_per_search": {
+          "value": 362.65,
+          "tolerance": 67.539044,
+          "runs": 3
+        },
+        "refinement_attempts": {
+          "value": 36,
+          "tolerance": 0.0,
+          "runs": 3
+        }
+      },
+      "wall_seconds": 8.7,
+      "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 8 ranks",
+      "seeds": {
+        "1": {
+          "exact": true,
+          "first_barrier": 1.1881,
+          "record": {
+            "rows": [
+              "1 9.860965e+05 9.860965e+05 -9107.5785768 1.1881366 0 1.096925e-19 1.312335e-18 2.43 2.43 1",
+              "2 1.094829e+06 2.080926e+06 -9107.5785766 1.1881272 0 1.097324e-19 1.317701e-18 2.43 2.43 1",
+              "3 6.109448e+05 2.691871e+06 -9107.5785712 1.1881514 0 1.096296e-19 1.317439e-18 2.43 2.43 1"
+            ],
+            "searches": 20,
+            "search_successes": 4,
+            "refinements": 36,
+            "refinement_successes": 36,
+            "force_calls": 7532
+          },
+          "kept": true
+        },
+        "2": {
+          "exact": true,
+          "first_barrier": 1.1883,
+          "record": {
+            "rows": [
+              "1 1.641774e+06 1.641774e+06 -9107.5785759 1.1882774 0 1.090966e-19 1.312435e-18 2.43 2.43 1",
+              "2 1.488333e+05 1.790607e+06 -9107.5785764 1.1882431 0 1.092415e-19 1.312405e-18 2.43 2.43 1",
+              "3 1.480296e+05 1.938637e+06 -9107.5785771 1.1882247 0 1.093191e-19 1.313648e-18 2.43 2.43 1"
+            ],
+            "searches": 20,
+            "search_successes": 3,
+            "refinements": 36,
+            "refinement_successes": 36,
+            "force_calls": 6651
+          },
+          "kept": true
+        },
+        "3": {
+          "exact": true,
+          "first_barrier": 1.1881,
+          "record": {
+            "rows": [
+              "1 6.814994e+05 6.814994e+05 -9107.5785777 1.1881261 0 1.097371e-19 1.312230e-18 2.43 2.43 1",
+              "2 2.390190e+04 7.054013e+05 -9107.5785757 1.1881135 0 1.097904e-19 1.318004e-18 2.43 2.43 1",
+              "3 4.854994e+05 1.190901e+06 -9107.5785730 1.1881074 0 1.098165e-19 1.318392e-18 2.43 2.43 1"
+            ],
+            "searches": 20,
+            "search_successes": 6,
+            "refinements": 36,
+            "refinement_successes": 36,
+            "force_calls": 7253
+          },
+          "kept": true
+        }
+      }
+    },
+    "Ni_fcc_2047at_monovacancy+dimer": {
+      "steps": 3,
+      "runs": 3,
+      "first_barrier": 1.1982,
+      "searches": 60,
+      "search_successes": 59,
+      "refinements": 108,
+      "refinement_successes": 108,
+      "counters": {
+        "energy_1": {
+          "value": -9107.5785781,
+          "tolerance": 1e-06,
+          "runs": 3
+        },
+        "k_ratio_1": {
+          "value": 12.0,
+          "tolerance": 0.0001,
+          "runs": 3
+        },
+        "nmoved_1": {
+          "value": 1,
+          "tolerance": 0,
+          "runs": 3
+        },
+        "drmax_1": {
+          "value": 2.43,
+          "tolerance": 0.01,
+          "runs": 3
+        },
+        "force_calls_per_search": {
+          "value": 1493.2,
+          "tolerance": 689.229042,
+          "runs": 3
+        },
+        "refinement_attempts": {
+          "value": 36,
+          "tolerance": 0.0,
+          "runs": 3
+        }
+      },
+      "wall_seconds": 24.5,
+      "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 8 ranks",
+      "seeds": {
+        "1": {
+          "exact": true,
+          "first_barrier": 1.1982,
+          "record": {
+            "rows": [
+              "1 1.452166e+06 1.452166e+06 -9107.5785781 1.1982210 0 7.426204e-20 8.911445e-19 2.43 2.43 1",
+              "2 1.618607e+06 3.070773e+06 -9107.5785781 1.1982321 0 7.423005e-20 8.912956e-19 2.43 2.43 1",
+              "3 9.030479e+05 3.973820e+06 -9107.5785781 1.1981843 0 7.436746e-20 8.912956e-19 2.43 2.43 1"
+            ],
+            "searches": 20,
+            "search_successes": 20,
+            "refinements": 36,
+            "refinement_successes": 36,
+            "force_calls": 29864
+          },
+          "kept": true
+        },
+        "2": {
+          "exact": true,
+          "first_barrier": 1.1982,
+          "record": {
+            "rows": [
+              "1 2.418059e+06 2.418059e+06 -9107.5785781 1.1982224 0 7.425798e-20 8.910957e-19 2.43 2.43 1",
+              "2 2.191643e+05 2.637223e+06 -9107.5785781 1.1981862 0 7.436191e-20 8.912468e-19 2.43 2.43 1",
+              "3 2.181876e+05 2.855411e+06 -9107.5785781 1.1981863 0 7.436155e-20 8.912463e-19 2.43 2.43 1"
+            ],
+            "searches": 20,
+            "search_successes": 19,
+            "refinements": 36,
+            "refinement_successes": 36,
+            "force_calls": 33625
+          },
+          "kept": true
+        },
+        "3": {
+          "exact": true,
+          "first_barrier": 1.1982,
+          "record": {
+            "rows": [
+              "1 1.003578e+06 1.003578e+06 -9107.5785781 1.1982224 0 7.425794e-20 8.910953e-19 2.43 2.43 1",
+              "2 3.534690e+04 1.038925e+06 -9107.5785781 1.1982345 0 7.422314e-20 8.912464e-19 2.43 2.43 1",
+              "3 7.181840e+05 1.757109e+06 -9107.5785781 1.1981865 0 7.436097e-20 8.912462e-19 2.43 2.43 1"
+            ],
+            "searches": 20,
+            "search_successes": 20,
+            "refinements": 36,
+            "refinement_successes": 36,
+            "force_calls": 24483
+          },
+          "kept": true
+        }
+      }
+    },
+    "Ni_fcc_4000at_monovacancy+sia": {
+      "steps": 3,
+      "runs": 17,
+      "first_barrier": 0.2174,
+      "searches": 1700,
+      "search_successes": 338,
+      "refinements": 1692,
+      "refinement_successes": 1689,
+      "counters": {
+        "energy_1": {
+          "value": -17794.4755205,
+          "tolerance": 0.001076,
+          "runs": 17
+        },
+        "k_ratio_1": {
+          "value": 8.003761,
+          "tolerance": 0.056437,
+          "runs": 17
+        },
+        "nmoved_1": {
+          "value": 43,
+          "tolerance": 4,
+          "runs": 17
+        },
+        "drmax_1": {
+          "value": 1.08,
+          "tolerance": 0.01,
+          "runs": 17
+        },
+        "force_calls_per_search": {
+          "value": 425.06,
+          "tolerance": 49.198349,
+          "runs": 17
+        },
+        "refinement_attempts": {
+          "value": 108,
+          "tolerance": 43.656413,
+          "runs": 17
+        }
+      },
+      "wall_seconds": 35.6
+    },
+    "Ni_fcc_4000at_monovacancy+sia+artn": {
+      "steps": 3,
+      "runs": 3,
+      "first_barrier": 0.2173,
+      "searches": 300,
+      "search_successes": 53,
+      "refinements": 306,
+      "refinement_successes": 300,
+      "counters": {
+        "energy_1": {
+          "value": -17794.4755463,
+          "tolerance": 0.000204,
+          "runs": 3
+        },
+        "k_ratio_1": {
+          "value": 8.001113,
+          "tolerance": 0.007827,
+          "runs": 3
+        },
+        "nmoved_1": {
+          "value": 43,
+          "tolerance": 0,
+          "runs": 3
+        },
+        "drmax_1": {
+          "value": 1.08,
+          "tolerance": 0.01,
+          "runs": 3
+        },
+        "force_calls_per_search": {
+          "value": 432.41,
+          "tolerance": 70.335896,
+          "runs": 3
+        },
+        "refinement_attempts": {
+          "value": 108,
+          "tolerance": 31.176915,
+          "runs": 3
+        }
+      },
+      "wall_seconds": 130.8,
+      "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 8 ranks",
+      "seeds": {
+        "1": {
+          "exact": true,
+          "first_barrier": 0.2173,
+          "record": {
+            "rows": [
+              "1 3.303033e-11 3.303033e-11 -17794.4756370 0.2173438 2 2.232457e-03 1.786214e-02 1.08 7.68 43",
+              "2 3.110255e-11 6.413287e-11 -17794.4756279 0.2172709 2 2.238767e-03 1.788552e-02 1.08 7.68 43",
+              "3 2.104125e-10 2.745454e-10 -17794.4755822 0.2170785 2 2.255486e-03 1.792301e-02 1.07 7.67 43"
+            ],
+            "searches": 100,
+            "search_successes": 18,
+            "refinements": 108,
+            "refinement_successes": 108,
+            "force_calls": 44110
+          },
+          "kept": true
+        },
+        "2": {
+          "exact": true,
+          "first_barrier": 0.2173,
+          "record": {
+            "rows": [
+              "1 2.295893e-10 2.295893e-10 -17794.4753425 0.2173338 0 2.233323e-03 1.786818e-02 1.07 7.67 43",
+              "2 2.892669e-10 5.188562e-10 -17794.4756074 0.2168632 0 2.274351e-03 1.800277e-02 1.07 7.62 42",
+              "3 3.277150e-11 5.516277e-10 -17794.4757573 0.2175415 0 2.215453e-03 1.794981e-02 1.08 7.58 41"
+            ],
+            "searches": 100,
+            "search_successes": 18,
+            "refinements": 108,
+            "refinement_successes": 108,
+            "force_calls": 43241
+          },
+          "kept": true
+        },
+        "3": {
+          "exact": true,
+          "first_barrier": 0.2172,
+          "record": {
+            "rows": [
+              "1 1.517334e-11 1.517334e-11 -17794.4755463 0.2172081 2 2.244207e-03 1.797372e-02 1.08 7.68 43",
+              "2 3.178776e-11 4.696110e-11 -17794.4756875 0.2172081 2 2.244207e-03 1.797372e-02 1.08 7.57 41",
+              "3 5.975887e-12 5.293699e-11 -17794.4756165 0.2172081 2 2.244207e-03 1.797372e-02 1.08 7.48 39"
+            ],
+            "searches": 100,
+            "search_successes": 17,
+            "refinements": 90,
+            "refinement_successes": 84,
+            "force_calls": 39685
+          },
+          "kept": true
+        }
+      }
     },
     "Ni_fcc_4001at_sia": {
       "steps": 3,
@@ -58,13 +494,45 @@
     },
     "cSi_511at_monovacancy": {
       "steps": 3,
-      "runs": 3,
+      "runs": 19,
       "first_barrier": 0.5096,
-      "searches": 60,
-      "search_successes": 10,
-      "refinements": 180,
-      "refinement_successes": 180,
-      "wall_seconds": 1.1
+      "searches": 380,
+      "search_successes": 102,
+      "refinements": 1740,
+      "refinement_successes": 1740,
+      "counters": {
+        "energy_1": {
+          "value": -2213.3483597,
+          "tolerance": 1e-06,
+          "runs": 19
+        },
+        "k_ratio_1": {
+          "value": 4.000013,
+          "tolerance": 0.000723,
+          "runs": 19
+        },
+        "nmoved_1": {
+          "value": 37,
+          "tolerance": 0,
+          "runs": 19
+        },
+        "drmax_1": {
+          "value": 1.22,
+          "tolerance": 0.01,
+          "runs": 19
+        },
+        "force_calls_per_search": {
+          "value": 209.05,
+          "tolerance": 74.516761,
+          "runs": 19
+        },
+        "refinement_attempts": {
+          "value": 84,
+          "tolerance": 122.500269,
+          "runs": 19
+        }
+      },
+      "wall_seconds": 4.3
     }
   }
 }

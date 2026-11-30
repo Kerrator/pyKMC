@@ -6,7 +6,17 @@ run for a few KMC steps under ``mpirun``. The run passes if
 - it completes every step and logs no error,
 - the barrier of the first selected event is the baseline one,
 - the event searches and the refinements succeed about as often as in the
-  baseline (``scripts/examples_baseline.json``).
+  baseline (``scripts/examples_baseline.json``),
+- the state after step 1 (energy, k_tot/k_evt, Nmoved, drmax), the mean force
+  calls per event search and the refinement attempts per run are within the
+  tolerances stored in the baseline entry.
+
+Each tolerance is measured when the entry is written: the largest deviation
+from the median over the pooled runs (at least the precision ``pykmc.out``
+prints) for the step-1 state, and ``SIGMAS`` standard deviations of the
+pooled runs for the force calls and refinement attempts. An entry records
+how many runs its tolerances came from. Wall time is recorded but never
+checked.
 
 Event searches are random, so two runs of the same code differ, and now and
 then a run never finds the event the others select first. The script allows
@@ -15,13 +25,34 @@ can give by chance. An example that fails is run a second time before the
 failure counts. A baseline entry pools several runs and keeps the ones that
 agree on the first barrier.
 
+A baseline entry can also name a variant from ``scripts/ratchet_variants.json``:
+an example with some input keys set, such as another search style. The keys
+are set the way ``n_steps`` is, with section names matched case-insensitively
+and a missing section added.
+
+A variant that lists ``seeds`` sets ``[Control] seed`` and is recorded per
+seed: ``--update`` runs each seed twice and marks the seed exact only if the
+two runs agree on every step row of ``pykmc.out``, every count and the total
+force calls. A check runs one exact seed once, with no retry. If it is not an
+exact repeat, or the platform (OS, Python, LAMMPS, MPI, ranks) differs from
+the recording, the run is compared with the tolerances instead, measured
+across the seeds, and passes with a note if it is within them. With
+``--strict``, a run on the recording platform that does not repeat an exact
+seed fails instead: use it to check a change that should not touch the
+numerics.
+
+A variant with ``[Frozen_Atoms] indices`` must leave those atoms where they
+are in ``initial_config.xyz``, in every frame of ``trajkmc.xyz``; this is a
+hard check, like a crash.
+
 Usage, from anywhere in the repository::
 
     python scripts/examples_ratchet.py                # the default examples
     python scripts/examples_ratchet.py --all          # every baseline example
-    python scripts/examples_ratchet.py NAME [NAME ...]
+    python scripts/examples_ratchet.py NAME [NAME ...]  # examples or variants
     python scripts/examples_ratchet.py --update       # rewrite their baseline
     python scripts/examples_ratchet.py --update --runs 1 NAME
+    python scripts/examples_ratchet.py --strict       # exact seeds must repeat
 
 The runs need LAMMPS, pARTn and as many MPI ranks as the input asks for
 (``n_sessions`` + 1).
@@ -33,7 +64,9 @@ import argparse
 import configparser
 import json
 import math
+import platform
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -44,6 +77,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = ROOT / "examples"
 BASELINE = Path(__file__).resolve().with_name("examples_baseline.json")
+VARIANTS = Path(__file__).resolve().with_name("ratchet_variants.json")
 SELF = "python scripts/examples_ratchet.py"
 
 DEFAULT_STEPS = 3
@@ -52,6 +86,20 @@ COUNT_KEYS = ("searches", "search_successes", "refinements", "refinement_success
 BARRIER_TOLERANCE = 0.005  # eV
 SIGMAS = 3.0  # allowed drop of a success count, in standard deviations
 ERROR_MARKS = ("Traceback", "Reconstruction fails", "reconstuctions failed")
+# pyKMC stops when no search of the first step found an event: random, so retried.
+NO_EVENTS = "No events have been found"
+FROZEN_TOLERANCE = 1e-6  # A, largest allowed displacement of a frozen atom
+# Counters compared with a tolerance, and how each tolerance is measured:
+# "spread" = largest deviation from the median, at least the printed precision;
+# "sigma" = SIGMAS sample standard deviations of the pooled runs.
+COUNTERS = {
+    "energy_1": ("spread", 1e-6),  # E(eV) after step 1, printed to 1e-7
+    "k_ratio_1": ("spread", 1e-4),  # k_tot/k_evt at step 1, 7 digits each
+    "nmoved_1": ("spread", 0),  # Nmoved at step 1
+    "drmax_1": ("spread", 0.01),  # drmax(A) at step 1, printed to 0.01
+    "force_calls_per_search": ("sigma", 0.0),  # mean over every event search
+    "refinement_attempts": ("sigma", 0.0),  # summed over the steps of a run
+}
 
 # Runs pyKMC from this checkout, whatever pykmc is installed in the environment.
 BOOTSTRAP = """
@@ -69,9 +117,42 @@ def input_file(example: Path) -> Path:
     return template if template.is_file() else example / "input.in"
 
 
-def run_example(name: str, steps: int, folder: Path, mpirun: str, timeout: int) -> dict:
-    """Run one example for ``steps`` steps in ``folder`` and return what it did."""
-    example = EXAMPLES / name
+def load_variants() -> dict[str, dict]:
+    """Return the variants of ``scripts/ratchet_variants.json`` by name."""
+    return json.loads(VARIANTS.read_text())["variants"] if VARIANTS.is_file() else {}
+
+
+def is_known(name: str) -> bool:
+    """Whether ``name`` is an example folder or a variant of one."""
+    variant = load_variants().get(name)
+    return (EXAMPLES / (variant["base"] if variant else name)).is_dir()
+
+
+def set_keys(parser: configparser.ConfigParser, keys: dict[str, dict]) -> None:
+    """Set input keys, matching section names case-insensitively."""
+    for section, values in keys.items():
+        found = [s for s in parser.sections() if s.strip().lower() == section.lower()]
+        if not found:
+            parser.add_section(section)
+        target = found[0] if found else section
+        for key, value in values.items():
+            parser[target][key] = str(value)
+
+
+def run_example(
+    name: str,
+    steps: int,
+    folder: Path,
+    mpirun: str,
+    timeout: int,
+    seed: int | None = None,
+) -> dict:
+    """Run one example or variant for ``steps`` steps in ``folder``; return what it did.
+
+    ``seed``, if given, sets ``[Control] seed``.
+    """
+    variant = load_variants().get(name, {})
+    example = EXAMPLES / variant.get("base", name)
     source = input_file(example)
     folder.mkdir(parents=True)
     for path in example.iterdir():
@@ -81,7 +162,10 @@ def run_example(name: str, steps: int, folder: Path, mpirun: str, timeout: int) 
     parser = configparser.ConfigParser()
     parser.optionxform = str
     parser.read(source)
-    parser["Control"]["n_steps"] = str(steps)
+    set_keys(parser, variant.get("set", {}))
+    set_keys(parser, {"Control": {"n_steps": steps}})
+    if seed is not None:
+        set_keys(parser, {"Control": {"seed": seed}})
     with (folder / "input.in").open("w") as handle:
         parser.write(handle)
     ranks = int(parser["Control"].get("n_sessions", "1")) + 1
@@ -109,16 +193,109 @@ def run_example(name: str, steps: int, folder: Path, mpirun: str, timeout: int) 
     for file in ("pykmc.log", "run.stderr"):
         text = (folder / file).read_text() if (folder / file).is_file() else ""
         problems += [f"'{mark}' in {file}" for mark in ERROR_MARKS if mark in text]
+        if file == "pykmc.log" and NO_EVENTS in text:
+            problems.append(f"'{NO_EVENTS}' in {file}")
+            result["no_events"] = True
     if result["first_barrier"] is None:
         problems.append("no barrier read from pykmc.out")
+    frozen = frozen_indices(parser)
+    if frozen:
+        moved = frozen_displacement(folder, frozen)
+        result["frozen_displacement"] = moved
+        if moved is None:
+            problems.append("frozen atoms: no orthogonal trajectory to check")
+        elif moved > FROZEN_TOLERANCE:
+            problems.append(f"frozen atoms moved by up to {moved:.3g} A")
+    result["seed"] = seed
+    result["platform"] = platform_of(folder, mpirun, ranks)
     result["steps"] = steps
     result["problems"] = problems
     return result
 
 
+def frozen_indices(parser: configparser.ConfigParser) -> list[int]:
+    """Return the ``[Frozen_Atoms] indices`` of an input (other selectors are not read)."""
+    for section in parser.sections():
+        if section.strip().lower() == "frozen_atoms":
+            return [int(i) for i in parser[section].get("indices", "").split()]
+    return []
+
+
+def read_frames(path: Path) -> list[tuple[list[float], list[list[float]]]]:
+    """Read the cell and the positions of each frame of an extended XYZ file."""
+    frames = []
+    lines = path.read_text().splitlines() if path.is_file() else []
+    start = 0
+    while start < len(lines):
+        if not lines[start].strip():
+            start += 1
+            continue
+        count = int(lines[start])
+        cell = lines[start + 1].split('Lattice="')[1].split('"')[0]
+        rows = lines[start + 2 : start + 2 + count]
+        positions = [[float(v) for v in row.split()[1:4]] for row in rows]
+        frames.append(([float(v) for v in cell.split()], positions))
+        start += 2 + count
+    return frames
+
+
+def frozen_displacement(folder: Path, frozen: list[int]) -> float | None:
+    """Return how far the frozen atoms got from the initial configuration.
+
+    The largest minimum-image displacement over every frame of
+    ``trajkmc.xyz``, or None if a cell is not orthogonal or nothing was read.
+    """
+    initial = read_frames(folder / "initial_config.xyz")
+    frames = read_frames(folder / "trajkmc.xyz")
+    if not initial or not frames:
+        return None
+    largest = 0.0
+    for cell, positions in frames:
+        if any(cell[i] for i in (1, 2, 3, 5, 6, 7)):
+            return None
+        lengths = (cell[0], cell[4], cell[8])
+        for atom in frozen:
+            squared = 0.0
+            for axis, length in enumerate(lengths):
+                delta = positions[atom][axis] - initial[0][1][atom][axis]
+                delta -= length * round(delta / length)
+                squared += delta * delta
+            largest = max(largest, math.sqrt(squared))
+    return largest
+
+
+def platform_of(folder: Path, mpirun: str, ranks: int) -> str:
+    """Describe where a run ran: OS, Python, LAMMPS, MPI and the number of ranks."""
+    log = folder / "lammps.log.0"
+    lines = log.read_text().splitlines() if log.is_file() else []
+    lammps = lines[0].strip() if lines else "LAMMPS unknown"
+    try:
+        version = subprocess.run(
+            [mpirun, "--version"], capture_output=True, text=True, timeout=60
+        ).stdout.splitlines()
+    except (OSError, subprocess.TimeoutExpired):
+        version = []
+    mpi = version[0].strip() if version else "MPI unknown"
+    return (
+        f"{platform.system()} {platform.machine()}, "
+        f"Python {platform.python_version()}, {lammps}, {mpi}, {ranks} ranks"
+    )
+
+
+def record(result: dict) -> dict:
+    """Return what two runs of one seed must share to count as an exact repeat."""
+    return {
+        "rows": result["rows"],
+        **{key: result[key] for key in COUNT_KEYS},
+        "force_calls": result["force_calls"],
+    }
+
+
 def read_outputs(folder: Path) -> dict:
-    """Read the barriers, the wall time and the success counts of a run."""
+    """Read the barriers, the step-1 state, the counts and the wall time of a run."""
     barriers: list[float] = []
+    rows: list[str] = []
+    first: list[str] = []
     steps_done = 0
     wall = 0.0
     out = folder / "pykmc.out"
@@ -130,8 +307,12 @@ def read_outputs(folder: Path) -> dict:
         wall = float(fields[-2])
         if len(fields) == 14:
             barriers.append(float(fields[4]))
+            # Step, dT, T, E, Ea, Ref, k_evt, k_tot, drmax, drtot, Nmoved
+            rows.append(" ".join(fields[:11]))
+            first = first or fields
 
     counts = dict.fromkeys(COUNT_KEYS, 0)
+    force_calls = force_call_searches = 0
     info = folder / "pykmc.info"
     for step in yaml.safe_load_all(info.read_text()) if info.is_file() else []:
         if not step:
@@ -145,11 +326,28 @@ def read_outputs(folder: Path) -> dict:
         counts["refinement_successes"] += refinements.get(
             "n_sucesses", refinements.get("n_successes", 0)
         )
+        for record in step.get("reference_event_searches") or []:
+            if "force_calls" in record:
+                force_calls += record["force_calls"]
+                force_call_searches += 1
+
+    counters = {}
+    if first:
+        counters["energy_1"] = float(first[3])
+        counters["k_ratio_1"] = round(float(first[7]) / float(first[6]), 6)
+        counters["nmoved_1"] = int(first[10])
+        counters["drmax_1"] = float(first[8])
+    if force_call_searches:
+        counters["force_calls_per_search"] = round(force_calls / force_call_searches, 2)
+    counters["refinement_attempts"] = counts["refinements"]
     return {
         "steps_done": steps_done,
         "first_barrier": round(barriers[0], 4) if barriers else None,
         "barriers": [round(b, 4) for b in barriers],
         **counts,
+        "counters": counters,
+        "force_calls": force_calls,
+        "rows": rows,
         "wall_seconds": round(wall, 1),
     }
 
@@ -186,7 +384,43 @@ def compare(result: dict, baseline: dict) -> list[str]:
                 f"{kind}: {ok} of {total} succeeded, baseline "
                 f"{baseline[ok_key]} of {baseline[total_key]}, lowest allowed {floor}"
             )
+    problems += compare_counters(result["counters"], baseline.get("counters", {}))
     return problems
+
+
+def compare_counters(counters: dict, expected: dict) -> list[str]:
+    """List the counters that are outside their baseline tolerance."""
+    problems = []
+    for name, entry in expected.items():
+        value = counters.get(name)
+        if value is None:
+            problems.append(f"{name}: not read from the run")
+        elif abs(value - entry["value"]) > entry["tolerance"] + 1e-9:
+            problems.append(
+                f"{name}: {value}, baseline {entry['value']} "
+                f"± {entry['tolerance']} (from {entry['runs']} runs)"
+            )
+    return problems
+
+
+def measure_tolerances(results: list[dict]) -> dict:
+    """Return each counter's median and its tolerance, measured on ``results``."""
+    measured = {}
+    for name, (rule, precision) in COUNTERS.items():
+        values = [r["counters"][name] for r in results if name in r["counters"]]
+        if not values or len(values) < len(results):
+            continue
+        centre = statistics.median(values)
+        if rule == "spread":
+            spread = max(abs(v - centre) for v in values)
+        else:
+            spread = SIGMAS * statistics.stdev(values) if len(values) > 1 else 0.0
+        measured[name] = {
+            "value": round(centre, 7),
+            "tolerance": round(max(spread, precision), 6),
+            "runs": len(values),
+        }
+    return measured
 
 
 def summary(result: dict) -> str:
@@ -196,6 +430,12 @@ def summary(result: dict) -> str:
         f"searches {result['search_successes']}/{result['searches']}, "
         f"refinements {result['refinement_successes']}/{result['refinements']}, "
         f"{result['wall_seconds']} s"
+        + (f", seed {result['seed']}" if result.get("seed") is not None else "")
+        + (
+            f", frozen atoms moved {result['frozen_displacement']:.3g} A"
+            if result.get("frozen_displacement") is not None
+            else ""
+        )
     )
 
 
@@ -225,6 +465,7 @@ def pool(steps: int, results: list[dict]) -> dict:
         "first_barrier": kept[0]["first_barrier"],
     }
     entry.update({key: sum(r[key] for r in kept) for key in COUNT_KEYS})
+    entry["counters"] = measure_tolerances(kept)
     entry["wall_seconds"] = round(sum(r["wall_seconds"] for r in kept) / len(kept), 1)
     return entry
 
@@ -244,18 +485,103 @@ def baseline_entry(
     return pool(steps, results)
 
 
+def seeded_entry(
+    name: str, seeds: list[int], steps: int, scratch: Path, args: argparse.Namespace
+) -> dict:
+    """Run each seed twice and record it, exact or not, with tolerances across seeds.
+
+    The tolerances are measured on the first run of each seed, over the seeds
+    that agree on the first barrier (``pool``). A seed outside that majority
+    is kept with ``"kept": false`` and never checked.
+    """
+    results, seeded = [], {}
+    for seed in seeds:
+        pair = []
+        for number in (1, 2):
+            folder = scratch / f"{name}_seed{seed}_{number}"
+            result = run_example(name, steps, folder, args.mpirun, args.timeout, seed)
+            print(f"{name}, seed {seed}, run {number}: {summary(result)}")
+            if result["problems"]:
+                return {"problems": result["problems"]}
+            pair.append(result)
+        exact = record(pair[0]) == record(pair[1])
+        if not exact:
+            print(f"    seed {seed}: the two runs differ; it is checked by tolerance")
+        seeded[str(seed)] = {
+            "exact": exact,
+            "first_barrier": pair[0]["first_barrier"],
+            "record": record(pair[0]),
+        }
+        results.append(pair[0])
+    entry = pool(steps, results)
+    if "problems" in entry:
+        return entry
+    for item in seeded.values():
+        item["kept"] = (
+            abs(item["first_barrier"] - entry["first_barrier"]) <= BARRIER_TOLERANCE
+        )
+    entry["platform"] = results[0]["platform"]
+    entry["seeds"] = seeded
+    return entry
+
+
+def check_seeded(
+    name: str, baseline: dict, scratch: Path, args: argparse.Namespace
+) -> tuple[bool, bool]:
+    """Run one recorded seed once; return (failed, differs from baseline).
+
+    An exact repeat of the recording passes. Otherwise the run is compared
+    with the tolerances, and passes with a note if it is within them. With
+    ``--strict``, a run on the recording platform that does not repeat an
+    exact seed fails.
+    """
+    kept = {seed: item for seed, item in baseline["seeds"].items() if item["kept"]}
+    exact = [seed for seed, item in kept.items() if item["exact"]]
+    seed = (exact or list(kept))[0]
+    folder = scratch / f"{name}_seed{seed}"
+    result = run_example(
+        name, baseline["steps"], folder, args.mpirun, args.timeout, int(seed)
+    )
+    same_platform = result["platform"] == baseline["platform"]
+    if result["problems"]:
+        problems, note = result["problems"], ""
+    elif exact and same_platform and record(result) == kept[seed]["record"]:
+        problems, note = [], f"exact repeat of seed {seed}"
+    else:
+        problems = compare(result, baseline)
+        if not exact:
+            note = f"no seed repeated exactly when recorded; seed {seed} by tolerance"
+        elif not same_platform:
+            note = f"another platform than the recording; seed {seed} by tolerance"
+        elif args.strict:
+            problems.append(f"not an exact repeat of seed {seed} (--strict)")
+        else:
+            note = (
+                f"not an exact repeat of seed {seed}, within the tolerances: "
+                f"numerics changed, consider `{SELF} --update {name}`"
+            )
+    print(f"{name}: {'FAILED' if problems else 'ok'} ({summary(result)})")
+    for line in problems or [note]:
+        print(f"    {line}")
+    return bool(problems), bool(problems) and not result["problems"]
+
+
 def check(
     name: str, baseline: dict, scratch: Path, args: argparse.Namespace
 ) -> tuple[bool, bool]:
     """Run an example against its baseline; return (failed, differs from baseline).
 
     A run that completes but compares badly is repeated once, since the
-    searches are random. A run that crashes is not repeated.
+    searches are random, and so is one that stops because no search of the
+    first step found an event. A run that crashes is not repeated. A seeded
+    variant is checked by ``check_seeded``.
     """
+    if "seeds" in baseline:
+        return check_seeded(name, baseline, scratch, args)
     for again in ("", "_again"):
         folder = scratch / (name + again)
         result = run_example(name, baseline["steps"], folder, args.mpirun, args.timeout)
-        crashed = bool(result["problems"])
+        crashed = bool(result["problems"]) and not result.get("no_events")
         problems = result["problems"] or compare(result, baseline)
         print(f"{name}: {'FAILED' if problems else 'ok'} ({summary(result)})")
         for problem in problems:
@@ -279,15 +605,22 @@ def main() -> int:
     parser.add_argument("--mpirun", default="mpirun", help="MPI launcher")
     parser.add_argument("--timeout", type=int, default=1800, help="seconds per run")
     parser.add_argument("--keep", type=Path, help="folder to keep the runs in")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="fail a seeded variant that does not repeat its recording exactly",
+    )
     args = parser.parse_args()
 
     data = json.loads(BASELINE.read_text())
     entries: dict[str, dict] = data["examples"]
     names = args.examples or (sorted(entries) if args.all else data["default"])
-    unknown = [n for n in names if not (EXAMPLES / n).is_dir()]
+    unknown = [n for n in names if not is_known(n)]
     unknown += [n for n in names if n not in entries and not args.update]
     if unknown:
-        print(f"Not an example, or not in the baseline: {sorted(set(unknown))}")
+        print(
+            f"Not an example or variant, or not in the baseline: {sorted(set(unknown))}"
+        )
         return 2
 
     scratch = args.keep or Path(tempfile.mkdtemp(prefix="pykmc-examples-"))
@@ -298,7 +631,11 @@ def main() -> int:
             failed, differs = failed or bad, differs or different
             continue
         steps = args.steps or entries.get(name, {}).get("steps", DEFAULT_STEPS)
-        entry = baseline_entry(name, steps, scratch, args)
+        seeds = load_variants().get(name, {}).get("seeds")
+        if seeds:
+            entry = seeded_entry(name, seeds, steps, scratch, args)
+        else:
+            entry = baseline_entry(name, steps, scratch, args)
         if "problems" in entry:
             print(f"{name}: FAILED, baseline entry not changed")
             for problem in entry["problems"]:
