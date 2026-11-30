@@ -23,11 +23,18 @@ from .result import (
     EventRefinementOutput,
 )
 from .psr import PointSetRegistration
-from .utils.geometry import compute_delr
+from .utils.geometry import compute_delr, per_atom_displacement
 
 if TYPE_CHECKING:
     from .event_recycling import Recycling
     from .log import LogKMC
+
+
+def _concat_ranges(starts: np.ndarray, sizes: np.ndarray) -> np.ndarray:
+    """Concatenate ``np.arange(s, s + n)`` for each pair (s, n), without a Python loop."""
+    sizes = np.asarray(sizes)
+    offsets = np.repeat(np.asarray(starts) - np.cumsum(sizes) + sizes, sizes)
+    return offsets + np.arange(sizes.sum())
 
 
 def _set_rate_constants(
@@ -1023,6 +1030,85 @@ class ActiveEventTable:
         atom = self.table.at[label, "atom_index"]
         return np.asarray(neighbors_list.get_neighbors("rcut", atom), dtype=int)
 
+    def _symmetric_duplicates(
+        self,
+        subset: pd.DataFrame,
+        neighbors_list: NeighborsList,
+        cell: np.ndarray | None,
+    ) -> list:
+        """Labels of the rows of `subset` (one reference event) that repeat an earlier row.
+
+        Row j repeats an earlier row i (earlier in table order) when their central
+        atoms differ, i's central atom is in j's environment, and the saddle
+        positions of the atoms both environments hold are within
+        ``matching_score_thr`` (`compute_delr`). Row j goes even if row i itself
+        goes.
+
+        Only the rows centred on an atom of j's environment can pass the second
+        test, so j is compared with those alone, all at once, instead of with
+        every earlier row.
+        """
+        labels = subset.index.to_numpy()
+        centers = subset["atom_index"].to_numpy()
+
+        # Each row's environment: its atoms (unique, sorted) and their saddle
+        # positions, all rows end to end. An atom listed twice takes its last
+        # position, as a dict {atom: index} would.
+        env_atoms, env_positions = [], []
+        for label in labels:
+            env = np.asarray(self._saddle_atom_ids(label, neighbors_list))
+            atoms, first_from_end = np.unique(env[::-1], return_index=True)
+            last = len(env) - 1 - first_from_end
+            env_atoms.append(atoms)
+            env_positions.append(np.asarray(subset.at[label, "saddle_positions"])[last])
+        sizes = np.array([len(atoms) for atoms in env_atoms])
+        if sizes.sum() == 0:
+            return []
+        starts = np.cumsum(sizes) - sizes
+        flat_atoms = np.concatenate(env_atoms)
+        flat_positions = np.concatenate(env_positions)
+
+        # rows sorted by central atom, to find the rows centred on given atoms
+        by_center = np.argsort(centers, kind="stable")
+        sorted_centers = centers[by_center]
+
+        # slot[a]: where atom a sits in flat_* for the row j being checked, else -1
+        slot = np.full(max(flat_atoms.max(), centers.max()) + 1, -1)
+        thr = self.config.psr.matching_score_thr
+
+        duplicates = []
+        for j in range(len(labels)):
+            atoms_j = env_atoms[j]
+            lo = np.searchsorted(sorted_centers, atoms_j, side="left")
+            hi = np.searchsorted(sorted_centers, atoms_j, side="right")
+            rows = by_center[_concat_ranges(lo, hi - lo)]
+            rows = rows[(rows < j) & (centers[rows] != centers[j])]
+            if len(rows) == 0:
+                continue
+
+            slot[atoms_j] = starts[j] + np.arange(sizes[j])
+            # every environment atom of every candidate row i, and where it is in j
+            in_i = _concat_ranges(starts[rows], sizes[rows])
+            in_j = slot[flat_atoms[in_i]]
+            slot[atoms_j] = -1
+            shared = in_j >= 0
+            pair = np.repeat(np.arange(len(rows)), sizes[rows])[shared]
+            if len(pair) == 0:
+                continue  # no shared atoms: not a duplicate
+
+            pos_i = flat_positions[in_i[shared]]
+            pos_j = flat_positions[in_j[shared]]
+            if cell is None:
+                dist = np.linalg.norm(pos_j - pos_i, axis=1)
+            else:
+                dist = per_atom_displacement(pos_i, pos_j, cell)
+            # delr of each pair: max over its shared atoms (pair is sorted)
+            first = np.flatnonzero(np.r_[True, pair[1:] != pair[:-1]])
+            delr = np.maximum.reduceat(dist, first)
+            if np.any(delr < thr):
+                duplicates.append(labels[j])
+        return duplicates
+
     def remove_duplicates(self, cell, neighbors_list: NeighborsList = None) -> None:
         """Loop over all active events in the DataFrame, check if there are duplicates by computing delr."""
 
@@ -1075,55 +1161,11 @@ class ActiveEventTable:
             counts = self.table.groupby(["atom_index", "num_reference_event"]).size()
             symmetric_num_ref = counts[counts > 1].index.get_level_values(1).unique()
 
-            # Loop on all num_ref symmetric event
             for num_ref in symmetric_num_ref:
                 subset = self.table[self.table["num_reference_event"] == num_ref]
-                indices = subset.index.to_list()
-
-                for i, idx in enumerate(indices):  # Loop over indice of subset
-                    central_atom1 = subset.loc[idx, "atom_index"]
-                    # atoms of env1, in the order of the row's saddle positions
-                    env1 = self._saddle_atom_ids(idx, neighbors_list)
-
-                    for jdx in indices[i + 1 :]:  # to not compare two times
-                        central_atom2 = subset.loc[jdx, "atom_index"]
-                        if (
-                            central_atom1 != central_atom2
-                        ):  # if yes already done in part 1.
-                            env2 = self._saddle_atom_ids(jdx, neighbors_list)
-                            # intersection of atoms in atomic environments
-                            common = set(env1) & set(env2)
-
-                            if not common:  # it's not a duplicate since they don't share atoms in their atomic environments
-                                continue
-
-                            if (
-                                central_atom1 not in env2
-                            ):  # TODO : To check, but should not be a duplicate
-                                continue
-
-                            # extract saddle positions
-                            sad_pos1 = subset.loc[idx, "saddle_positions"]
-                            sad_pos2 = subset.loc[jdx, "saddle_positions"]
-
-                            # know we want to compare positions of share atoms, need to map.
-                            map1 = {
-                                a: k for k, a in enumerate(env1)
-                            }  # so we know that the first position is atom xxx, ect, eg {345:0, 439:1, ....}
-                            map2 = {a: k for k, a in enumerate(env2)}  # same for env2
-
-                            # map atom when they are in common
-                            index1 = [map1[a] for a in common]
-                            index2 = [map2[a] for a in common]
-
-                            # get subarray of sad_pos
-                            sad_pos1 = sad_pos1[index1]
-                            sad_pos2 = sad_pos2[index2]
-
-                            # now we can compare
-                            delr = compute_delr(sad_pos1, sad_pos2, cell)
-                            if delr < self.config.psr.matching_score_thr:
-                                duplicates.append(jdx)
+                duplicates.extend(
+                    self._symmetric_duplicates(subset, neighbors_list, cell)
+                )
 
         self.remove(duplicates)
 
