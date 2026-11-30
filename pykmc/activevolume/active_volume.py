@@ -218,9 +218,16 @@ def position_results_AV(
     min2positions = artn.extract("tau_min2")
     saddlepositions = artn.extract("tau_sad")
 
-    # find atom that moves the most; minimum image, as pARTn returns wrapped
-    # coordinates and the atom that hops may cross the cell boundary
-    _, dist = find_mic(min1positions - saddlepositions, cell, pbc=True)
+    # find atom that moves the most from the initial minimum, the one closer to
+    # the starting configuration, as the event is oriented that way after the
+    # search; pARTn's first minimum may be the final one
+    if artn.extract("delr_min1") < artn.extract("delr_min2"):
+        initialpositions = min1positions
+    else:
+        initialpositions = min2positions
+    # minimum image, as pARTn returns wrapped coordinates and the atom that hops
+    # may cross the cell boundary
+    _, dist = find_mic(initialpositions - saddlepositions, cell, pbc=True)
     index_move = np.argmax(dist)
 
     index_move_mapped = atom_map[index_move]
