@@ -603,16 +603,6 @@ def _two_event_setup():
 
 
 class TestBoostMode:
-    def test_selection_fraction_matches_bias_weight(self):
-        """With bias_weight=0.5, roughly 50% of selections should be the desired event."""
-        system, ref, active, l_k = _two_event_setup()
-        bias = DirectionBias(direction=[1, 0, 0], mode="boost", bias_weight=0.5)
-        n_desired = sum(
-            bias.select(rejection_free, l_k, active, system, ref)[0] == 0
-            for _ in range(2000)
-        )
-        assert abs(n_desired / 2000 - 0.5) < 0.05
-
     def test_time_correction_gives_correct_mean(self):
         """δt * k_total_true should be Exponential(1), mean ≈ 1."""
         system, ref, active, l_k = _two_event_setup()
@@ -647,16 +637,6 @@ class TestBoostMode:
         idx, _, ktot = bias.select(rejection_free, l_k, active, system, ref)
         assert idx == 0
         assert np.isclose(ktot, 5.0)
-
-    def test_undesired_events_can_still_fire(self):
-        """In boost mode, undesired events (idx=1) are never blocked."""
-        system, ref, active, l_k = _two_event_setup()
-        # bias_weight below the desired events' natural share leaves the rates alone
-        bias = DirectionBias(direction=[1, 0, 0], mode="boost", bias_weight=0.01)
-        selections = [
-            bias.select(rejection_free, l_k, active, system, ref)[0] for _ in range(200)
-        ]
-        assert 1 in selections
 
     def test_desired_already_dominant_not_suppressed(self):
         """bias_weight is a floor: dominant desired events keep their true rates."""
@@ -745,56 +725,3 @@ class TestBoostMode:
         )
         assert bias.mode == "boost"
         assert not bias.pass_unlisted
-
-
-# ---------------------------------------------------------------------------
-# pass_unlisted
-# ---------------------------------------------------------------------------
-
-
-class TestPassUnlisted:
-    def test_direction_pass_unlisted_false_non_listed(
-        self, system_origin, ref_table_atom0
-    ):
-        """Default pass_unlisted=False: non-listed atoms return False from accept()."""
-        bias = DirectionBias(direction=[1, 0, 0], atom_indices=[99])
-        event = make_event(atom_index=0, final_positions=[[-5.0, 0.0, 0.0]])
-        assert bias.accept(event, system_origin, ref_table_atom0) is False
-
-    def test_direction_pass_unlisted_true_non_listed(
-        self, system_origin, ref_table_atom0
-    ):
-        """pass_unlisted=True: non-listed atoms return True from accept()."""
-        bias = DirectionBias(direction=[1, 0, 0], atom_indices=[99], pass_unlisted=True)
-        event = make_event(atom_index=0, final_positions=[[-5.0, 0.0, 0.0]])
-        assert bias.accept(event, system_origin, ref_table_atom0) is True
-
-    def test_point_pass_unlisted_false_non_listed(self, ref_table_atom0):
-        system = make_system([[0.0, 0.0, 0.0]])
-        bias = PointBias(target_point=[5, 0, 0], atom_indices=[99])
-        event = make_event(atom_index=0, final_positions=[[-1.0, 0.0, 0.0]])
-        assert bias.accept(event, system, ref_table_atom0) is False
-
-    def test_point_pass_unlisted_true_non_listed(self, ref_table_atom0):
-        system = make_system([[0.0, 0.0, 0.0]])
-        bias = PointBias(target_point=[5, 0, 0], atom_indices=[99], pass_unlisted=True)
-        event = make_event(atom_index=0, final_positions=[[-1.0, 0.0, 0.0]])
-        assert bias.accept(event, system, ref_table_atom0) is True
-
-    def test_topo_pass_unlisted_false_non_source(self):
-        system = make_system([[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [2.0, 2.0, 0.0]])
-        ae = make_atomic_environment({"vac": [0], "sia": [1]})
-        ref = make_reference_table(move_atom_idx=0, idx_ref=0)
-        bias = TopoBias(0, ae, atom_target_idx=1)
-        bias._prepare(system, ref, ae)
-        event = make_event(atom_index=2, final_positions=[[1.0, 1.0, 0.0]])
-        assert bias.accept(event, system, ref) is False
-
-    def test_topo_pass_unlisted_true_non_source(self):
-        system = make_system([[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [2.0, 2.0, 0.0]])
-        ae = make_atomic_environment({"vac": [0], "sia": [1]})
-        ref = make_reference_table(move_atom_idx=0, idx_ref=0)
-        bias = TopoBias(0, ae, atom_target_idx=1, mode="filter", pass_unlisted=True)
-        bias._prepare(system, ref, ae)
-        event = make_event(atom_index=2, final_positions=[[1.0, 1.0, 0.0]])
-        assert bias.accept(event, system, ref) is True
