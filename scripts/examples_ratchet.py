@@ -45,6 +45,14 @@ A variant with ``[Frozen_Atoms] indices`` must leave those atoms where they
 are in ``initial_config.xyz``, in every frame of ``trajkmc.xyz``; this is a
 hard check, like a crash.
 
+With ``[EventCache] enabled``, the run's cache counts (``event_cache_info``
+in ``pykmc.info``) are read: hits, misses, refinements run, and the worst
+audited barrier error. They join the counters and a seed's record. A variant's
+``require`` adds hard checks on them: ``min`` and ``max`` bound a count,
+``below`` names another baseline entry whose counter (its median) the run must
+stay under, and ``same_rows`` names another seeded entry whose ``pykmc.out``
+step rows for the same seed the run must repeat.
+
 Usage, from anywhere in the repository::
 
     python scripts/examples_ratchet.py                # the default examples
@@ -89,6 +97,22 @@ ERROR_MARKS = ("Traceback", "Reconstruction fails", "reconstuctions failed")
 # pyKMC stops when no search of the first step found an event: random, so retried.
 NO_EVENTS = "No events have been found"
 FROZEN_TOLERANCE = 1e-6  # A, largest allowed displacement of a frozen atom
+AUDIT_LINE = (
+    0.0025  # eV, a cache hit further than this from a fresh refinement is listed
+)
+CACHE_KEYS = (
+    "hits",
+    "misses",
+    "stored",
+    "stored_outer_dropped",
+    "not_stored_outside",
+    "not_stored_duplicate",
+    "not_stored_full",
+    "failed_cached",
+    "purged",
+    "audited",
+    "audit_failed",
+)
 # Counters compared with a tolerance, and how each tolerance is measured:
 # "spread" = largest deviation from the median, at least the printed precision;
 # "sigma" = SIGMAS sample standard deviations of the pooled runs.
@@ -99,6 +123,10 @@ COUNTERS = {
     "drmax_1": ("spread", 0.01),  # drmax(A) at step 1, printed to 0.01
     "force_calls_per_search": ("sigma", 0.0),  # mean over every event search
     "refinement_attempts": ("sigma", 0.0),  # summed over the steps of a run
+    "refinements_run": ("sigma", 0.0),  # submitted to the engine, summed
+    "cache_hits": ("sigma", 0.0),  # event cache hits, summed
+    "cache_misses": ("sigma", 0.0),  # event cache misses, summed
+    "cache_worst_audit_error": ("spread", 1e-4),  # eV, over every audited hit
 }
 
 # Runs pyKMC from this checkout, whatever pykmc is installed in the environment.
@@ -208,9 +236,52 @@ def run_example(
             problems.append(f"frozen atoms moved by up to {moved:.3g} A")
     result["seed"] = seed
     result["platform"] = platform_of(folder, mpirun, ranks)
+    problems += requirement_problems(variant.get("require", {}), result, seed)
     result["steps"] = steps
     result["problems"] = problems
     return result
+
+
+def value_of(result: dict, key: str) -> float | None:
+    """Return a run's cache count (``cache_<key>``) or counter, None if absent."""
+    cache = result.get("cache") or {}
+    if key.startswith("cache_") and key[len("cache_") :] in cache:
+        return cache[key[len("cache_") :]]
+    return result["counters"].get(key)
+
+
+def requirement_problems(require: dict, result: dict, seed: int | None) -> list[str]:
+    """List the hard checks of a variant's ``require`` that a run fails."""
+    problems = []
+    for key, bound in require.get("min", {}).items():
+        value = value_of(result, key)
+        if value is None or value < bound:
+            problems.append(f"{key}: {value}, at least {bound} required")
+    for key, bound in require.get("max", {}).items():
+        value = value_of(result, key)
+        if value is not None and value > bound:
+            problems.append(f"{key}: {value}, at most {bound} allowed")
+    entries = json.loads(BASELINE.read_text())["examples"]
+    for key, other in require.get("below", {}).items():
+        value = value_of(result, key)
+        limit = entries.get(other, {}).get("counters", {}).get(key, {}).get("value")
+        if limit is None:
+            problems.append(f"{key}: no baseline value of {other} to compare with")
+        elif value is None or value >= limit:
+            problems.append(f"{key}: {value}, must be below {limit} ({other})")
+    other = require.get("same_rows")
+    if other:
+        recorded = entries.get(other, {}).get("seeds", {}).get(str(seed))
+        if recorded is None:
+            problems.append(f"same rows: {other} has no record of seed {seed}")
+        elif not recorded["exact"] or entries[other]["platform"] != result["platform"]:
+            print(
+                f"    same rows as {other} not checked: its seed {seed} is not an "
+                "exact repeat, or this is another platform than its recording"
+            )
+        elif recorded["record"]["rows"] != result["rows"]:
+            problems.append(f"the step rows differ from {other}, seed {seed}")
+    return problems
 
 
 def frozen_indices(parser: configparser.ConfigParser) -> list[int]:
@@ -284,11 +355,17 @@ def platform_of(folder: Path, mpirun: str, ranks: int) -> str:
 
 def record(result: dict) -> dict:
     """Return what two runs of one seed must share to count as an exact repeat."""
-    return {
+    shared = {
         "rows": result["rows"],
         **{key: result[key] for key in COUNT_KEYS},
         "force_calls": result["force_calls"],
     }
+    if result.get("cache"):
+        shared["cache"] = {
+            key: value for key, value in result["cache"].items() if key != "over_line"
+        }
+        shared["refinements_run"] = result["counters"].get("refinements_run")
+    return shared
 
 
 def read_outputs(folder: Path) -> dict:
@@ -313,6 +390,8 @@ def read_outputs(folder: Path) -> dict:
 
     counts = dict.fromkeys(COUNT_KEYS, 0)
     force_calls = force_call_searches = 0
+    refinements_run = None
+    cache: dict = {}
     info = folder / "pykmc.info"
     for step in yaml.safe_load_all(info.read_text()) if info.is_file() else []:
         if not step:
@@ -326,6 +405,32 @@ def read_outputs(folder: Path) -> dict:
         counts["refinement_successes"] += refinements.get(
             "n_sucesses", refinements.get("n_successes", 0)
         )
+        if "n_run" in refinements:
+            refinements_run = (refinements_run or 0) + refinements["n_run"]
+        info_cache = step.get("event_cache_info")
+        if info_cache is not None:
+            if not cache:
+                cache = dict.fromkeys(CACHE_KEYS, 0)
+                cache.update(hits_after_step_1=0, worst_audit_error=None)
+                cache["over_line"] = []
+            for key in CACHE_KEYS:
+                cache[key] += info_cache.get(key, 0)
+            if step["step"] > 1:
+                cache["hits_after_step_1"] += info_cache.get("hits", 0)
+            cache["entries"] = info_cache.get("entries", 0)
+            cache["largest_outside_displacement"] = max(
+                cache.get("largest_outside_displacement", 0.0),
+                info_cache.get("largest_outside_displacement", 0.0),
+            )
+            worst = info_cache.get("worst_audit_error")
+            if worst is not None:
+                cache["worst_audit_error"] = max(cache["worst_audit_error"] or 0, worst)
+            # [step, atom, reference event, |cached - refined| eV]
+            cache["over_line"] += [
+                [step["step"], *audit]
+                for audit in info_cache.get("audit_errors", [])
+                if audit[2] > AUDIT_LINE
+            ]
         for record in step.get("reference_event_searches") or []:
             if "force_calls" in record:
                 force_calls += record["force_calls"]
@@ -340,6 +445,13 @@ def read_outputs(folder: Path) -> dict:
     if force_call_searches:
         counters["force_calls_per_search"] = round(force_calls / force_call_searches, 2)
     counters["refinement_attempts"] = counts["refinements"]
+    if refinements_run is not None:
+        counters["refinements_run"] = refinements_run
+    if cache:
+        counters["cache_hits"] = cache["hits"]
+        counters["cache_misses"] = cache["misses"]
+        if cache["worst_audit_error"] is not None:
+            counters["cache_worst_audit_error"] = round(cache["worst_audit_error"], 7)
     return {
         "steps_done": steps_done,
         "first_barrier": round(barriers[0], 4) if barriers else None,
@@ -349,6 +461,7 @@ def read_outputs(folder: Path) -> dict:
         "force_calls": force_calls,
         "rows": rows,
         "wall_seconds": round(wall, 1),
+        "cache": cache,
     }
 
 
@@ -436,7 +549,34 @@ def summary(result: dict) -> str:
             if result.get("frozen_displacement") is not None
             else ""
         )
+        + (cache_summary(result) if result.get("cache") else "")
     )
+
+
+def cache_summary(result: dict) -> str:
+    """Describe a run's event cache counts."""
+    cache = result["cache"]
+    worst = cache["worst_audit_error"]
+    text = (
+        f", cache hits {cache['hits']} ({cache['hits_after_step_1']} after step 1), "
+        f"misses {cache['misses']}, refinements run "
+        f"{result['counters'].get('refinements_run')}, stored {cache['stored']} "
+        f"({cache['stored_outer_dropped']} left out atoms beyond the radius, "
+        f"largest {cache['largest_outside_displacement']} A), "
+        f"not stored (outside/duplicate/full) {cache['not_stored_outside']}/"
+        f"{cache['not_stored_duplicate']}/{cache['not_stored_full']}, "
+        f"failed cached {cache['failed_cached']}, purged {cache['purged']}"
+    )
+    if cache["audited"] or cache["audit_failed"]:
+        text += f", audited {cache['audited']} (failed {cache['audit_failed']})"
+        if worst is not None:
+            text += f", worst {1000 * worst:.3f} meV"
+        for step, atom, reference, error in cache["over_line"]:
+            text += (
+                f"\n    over {1000 * AUDIT_LINE} meV: step {step}, atom {atom}, "
+                f"reference event {reference}, {1000 * error:.3f} meV"
+            )
+    return text
 
 
 def pool(steps: int, results: list[dict]) -> dict:

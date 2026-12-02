@@ -996,6 +996,48 @@ class EventRecyclingConfig(BaseModel):
     )
 
 
+class EventCacheConfig(BaseModel):
+    """Event cache parameters (`pykmc.event_cache`)."""
+
+    enabled: bool = Field(
+        default=False,
+        description="Store each refined event with the atoms around it, and put it "
+        "into the active table with no refinement when the same reference event "
+        "meets the same atoms at another site.",
+    )
+    radius: float = Field(
+        default=10.0,
+        gt=0.0,
+        description="Angstroms. The atoms within this distance of the event's centre "
+        "are stored and compared. Every atom the event moves must lie inside.",
+    )
+    position_tol: float = Field(
+        default=0.02,
+        gt=0.0,
+        description="Angstroms. A hit pairs every stored atom with a current atom of "
+        "the same species within this distance, and leaves no current atom unpaired.",
+    )
+    centre: Literal["move_atom"] = Field(
+        default="move_atom",
+        description="Centre of the compared sphere: the move atom at the initial "
+        "minimum.",
+    )
+    orientation: Literal["same"] = Field(
+        default="same",
+        description="Copies that match: 'same' = translation and periodic wrap only.",
+    )
+    audit: bool = Field(
+        default=False,
+        description="Refine every hit anyway and record the difference between the "
+        "cached and the refined barrier. The run still uses the cached event.",
+    )
+    max_entries: int = Field(
+        default=10000,
+        gt=0,
+        description="Stored events at most; later events are not stored.",
+    )
+
+
 class RegionConfig(BaseModel):
     """Selects atoms by type, index, or geometric region (union semantics).
 
@@ -1301,6 +1343,11 @@ class Config(BaseModel):
         description="Event recycling parameters. Required when control.recycle = True.",
     )
 
+    eventcache: EventCacheConfig = Field(
+        default_factory=EventCacheConfig,
+        description="Event cache parameters. Off unless enabled = True.",
+    )
+
     inactive_atoms: Optional[RegionConfig] = Field(
         default=None,
         description="Atoms on which no event search can be centered. "
@@ -1472,6 +1519,12 @@ class Config(BaseModel):
                 "[EventSearch] refine_style = py_artn on the active volume minimizes on "
                 "the KOKKOS search instance: set [Lammps] min_style = cg with -sf kk "
                 "in search_cmdargs, or [EventSearch] py_artn_forces = full"
+            )
+        if self.eventcache.enabled and self.frozen_atoms is not None:
+            # A refinement never moves a frozen atom, and the cache does not
+            # know which atoms are frozen: a hit could move one.
+            raise ValueError(
+                "[EventCache] enabled = True does not support [frozen_atoms] yet"
             )
         if (
             self.eventsearch.style == "dimer"
