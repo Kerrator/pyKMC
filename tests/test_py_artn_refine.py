@@ -790,11 +790,16 @@ def test_gpu_default_and_explicit_force_regions_reach_the_worker(
     assert sent["relax_radius"] == (None if refine_radii else 6)
 
 
-@pytest.mark.parametrize("py_artn_forces", ["av", "full"])
-def test_av_refinement_carries_the_frozen_atoms(py_artn_forces: str) -> None:
-    """[frozen_atoms] leave the movable set, and go with the active volume."""
+@pytest.mark.parametrize(
+    ("py_artn_forces", "hold"), [("av", False), ("av", True), ("full", True)]
+)
+def test_av_refinement_carries_the_frozen_atoms(
+    py_artn_forces: str, hold: bool
+) -> None:
+    """[frozen_atoms] and a held buffer leave the movable set, and go with the active volume."""
     config = _config("py_artn", active_volume=True, py_artn_forces=py_artn_forces)
     config.frozen_atoms = RegionConfig(indices=[1, 4])
+    config.eventsearch.py_artn_hold_buffer = hold
     manager = RecordingManager()
     submit_py_artn_refine(
         manager,
@@ -815,6 +820,9 @@ def test_av_refinement_carries_the_frozen_atoms(py_artn_forces: str) -> None:
         np.testing.assert_array_equal(sent["options"]["av_frozen"], [1, 4])
     else:
         assert "av_frozen" not in sent["options"]
+    assert sent["options"].get("av_hold_buffer", False) == (
+        hold and py_artn_forces == "av"
+    )
 
 
 def test_the_py_artn_extension_is_loaded_for_any_search_style() -> None:
@@ -932,6 +940,7 @@ def _config(
             active_volume=active_volume,
             rmov=3.0,
             rbuff=3.0,
+            py_artn_hold_buffer=False,
         ),
         psr=SimpleNamespace(style="ira", matching_score_thr=0.1),
         ira=None,

@@ -86,7 +86,9 @@ largest velocity component before the kick stays within ``dmax``. On a
 restart FIRE reuses the earlier force scaled by (dt0/dt)², as pARTn's fix
 does, instead of evaluating at the half-stepped positions. The time step dt0
 is LAMMPS's 0.001 ps after pARTn's round trip through its time unit,
-0.0010000000000000002 ps. A displacement move (push, Lanczos probe and the
+0.0010000000000000002 ps. ``fire_step_scale`` multiplies FIRE's step per unit
+force, dt0²/m, for every FIRE step, by dividing the masses FIRE uses; 1 is
+LAMMPS's step, about 52 is pARTn's own FIRE for Fe (mass 1 amu, dt0 20 a.u.). A displacement move (push, Lanczos probe and the
 move back, eigenvector push, push off the saddle) moves the atoms by the vector
 times 0.9999999432296087, scaled by s² where s = min(1, dmax / largest
 component), as one FIRE step from rest does. The factor is where pARTn's
@@ -448,6 +450,7 @@ def py_artn_search(
     push_over: float = 1.0,
     nevalf_max: int = 9999,
     dmax: float = 6.0,
+    fire_step_scale: float = 1.0,
     vectors: Optional[NumpyVectorSpace] = None,
     initial_push: Optional[np.ndarray] = None,
     first_lanczos_vector: Optional[np.ndarray] = None,
@@ -541,6 +544,11 @@ def py_artn_search(
         component, and the largest component of a displacement move, stay
         within it. Raised to ``push_step_size`` if smaller, as pARTn's fix
         does.
+    fire_step_scale : float
+        Factor on FIRE's step per unit force (dt0²/m) in the perpendicular
+        relaxation and the relaxation to the minima: FIRE's masses are divided
+        by it. 1 is LAMMPS FIRE as pARTn's fix runs it. Displacement moves do
+        not depend on it.
     vectors : Optional[NumpyVectorSpace]
         Whole-system reductions; one rank by default.
     initial_push : Optional[np.ndarray]
@@ -631,6 +639,8 @@ def py_artn_search(
     masses = np.ones(n_atoms) if masses is None else np.asarray(masses, dtype=float)
     if not vec.all_true(masses.shape == (n_atoms,) and not np.any(masses <= 0)):
         raise ValueError("masses must be (N,) and positive")
+    if not fire_step_scale > 0:
+        raise ValueError("fire_step_scale must be > 0")
     for given in (initial_push, first_lanczos_vector, *(new_chance_pushes or ())):
         if given is not None and np.shape(given) != (n_atoms, 3):
             raise ValueError(
@@ -642,7 +652,7 @@ def py_artn_search(
         )
 
     weight = mask[:, None].astype(float)
-    inv_mass = 1.0 / masses[:, None]
+    inv_mass = fire_step_scale / masses[:, None]
     dmax = max(dmax, push_step_size)
     limits = perp_limits(nperp, nperp_limitation)
     nlanc = min(lanczos_max_size, 3 * vec.count(int(mask.sum())))

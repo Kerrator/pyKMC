@@ -107,20 +107,28 @@ def test_options_are_the_core_keywords_from_the_partn_section(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize(
-    ("active_volume", "py_artn_forces", "radii"),
-    [(True, "av", (3.0, 9.0)), (True, "full", None), (False, "av", None)],
+    ("active_volume", "py_artn_forces", "hold", "radii"),
+    [
+        (True, "av", False, (3.0, 9.0)),
+        (True, "av", True, (3.0, 9.0)),
+        (True, "full", True, None),
+        (False, "av", True, None),
+    ],
 )
 def test_the_av_switch_sends_the_active_volume_radii(
-    active_volume: bool, py_artn_forces: str, radii: tuple | None
+    active_volume: bool, py_artn_forces: str, hold: bool, radii: tuple | None
 ) -> None:
     config = _av_config(rmov=3.0 if active_volume else None)
     config.partn = PartnConfig()
     config.eventsearch.py_artn_forces = py_artn_forces
+    config.eventsearch.py_artn_hold_buffer = hold
     config.py_artn_force_region = py_artn_forces
     options = PyArtnStrategy(config).options
 
     assert options.get("av_radii") == radii
-    assert {k: v for k, v in options.items() if k != "av_radii"} == py_artn_options(
+    assert options.get("av_hold_buffer", False) == (hold and radii is not None)
+    worker = {"av_radii", "av_hold_buffer"}
+    assert {k: v for k, v in options.items() if k not in worker} == py_artn_options(
         config.partn
     )
 

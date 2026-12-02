@@ -58,6 +58,7 @@ _CORE_PARAMETERS = (
     "push_over",
     "nevalf_max",
     "dmax",
+    "fire_step_scale",
 )
 
 
@@ -183,7 +184,8 @@ class PyArtnStrategy(EventSearchStrategy):
     py_artn_forces = av` (the default on a KOKKOS GPU search instance, see
     `Config.gpu_av_default`), the search runs on pARTn's active volume instead of the full
     system (the worker option ``av_radii``), and the request's `[frozen_atoms]`
-    go with it (``av_frozen``) so the core does not move those in the buffer.
+    go with it (``av_frozen``) so the core does not move those in the buffer;
+    `[ActiveVolume] py_artn_hold_buffer` holds the whole buffer (``av_hold_buffer``).
     The `[pARTn]` settings the core does not follow are logged once, at the
     first submit.
     """
@@ -198,6 +200,8 @@ class PyArtnStrategy(EventSearchStrategy):
         if config.eventsearch.active_volume and config.py_artn_force_region == "av":
             av = config.eventsearch
             self.options["av_radii"] = (av.rmov, av.rbuff)
+            if av.py_artn_hold_buffer:
+                self.options["av_hold_buffer"] = True
         self._ignored_logged = False
 
     # The same movable set as the dimer's, from the same config sections.

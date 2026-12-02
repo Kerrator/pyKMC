@@ -249,6 +249,7 @@ def _av_config(rmov: float, frozen: list[int] | None = None) -> SimpleNamespace:
             rmov=rmov,
             rbuff=None if rmov is None else 12.0 - rmov,
             py_artn_forces="full",
+            py_artn_hold_buffer=False,
         ),
         dimer=SimpleNamespace(model_dump=lambda: {"start_radius": 3.0}),
         frozen_atoms=frozen_atoms,

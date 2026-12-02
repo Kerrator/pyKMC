@@ -180,12 +180,14 @@ class TestPyArtnSearchAVSerial:
         yield engine
         _close(engine)
 
+    @pytest.mark.parametrize("hold_buffer", [False, True])
     def test_the_core_gets_partns_active_volume_and_forces(  # noqa: D102
         self,
         engine,  # noqa: ANN001
         eam_config,  # noqa: ANN001, F811
         vacancy,  # noqa: ANN001, F811
         monkeypatch,  # noqa: ANN001
+        hold_buffer: bool,
     ) -> None:
         av_idx, buffer = _av_sets(vacancy)
         # The strategy's movable set, the atoms within rmov, less one neighbour
@@ -210,14 +212,18 @@ class TestPyArtnSearchAVSerial:
             return DimerResult(**fields)
 
         monkeypatch.setattr("pykmc.engine.py_artn_search.run_py_artn", fake)
-        result = _search(engine, vacancy, movable=movable, options=AV_OPTIONS)
+        options = {**AV_OPTIONS, "av_hold_buffer": hold_buffer}
+        result = _search(engine, vacancy, movable=movable, options=options)
 
         assert result.reason == "stub" and result.saddle_positions is None
         np.testing.assert_array_equal(seen["positions"], vacancy.positions[av_idx])
         assert av_idx[seen["central"]] == vacancy.central
         assert seen["pbc"].all()
-        # The core moves the buffer, as pARTn does, but not the held atom.
-        np.testing.assert_array_equal(seen["mask"], av_idx != held)
+        # The core moves the buffer, as pARTn's fix does, but not the held atom;
+        # with av_hold_buffer it moves neither.
+        np.testing.assert_array_equal(
+            seen["mask"], (av_idx != held) & ~(buffer & hold_buffer)
+        )
         assert 0 < buffer.sum() < len(av_idx) < len(vacancy.positions)
         # The forces of the active volume alone, built independently: zero on the buffer
         # and on the held atom.

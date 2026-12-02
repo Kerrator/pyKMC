@@ -98,6 +98,7 @@ def test_defaults_are_pykmc_partn_defaults() -> None:
         "push_over",
         "nevalf_max",
         "dmax",
+        "fire_step_scale",
     ):
         default = params[name].default
         if isinstance(default, tuple):
@@ -896,8 +897,9 @@ def test_other_failures_return_a_reason() -> None:
     assert_no_nan(result)
 
 
-def test_fire_uses_each_atoms_mass() -> None:
-    """The first PERP kick under equal forces gives each atom its own acceleration."""
+@pytest.mark.parametrize("scale", [1.0, 8.0])
+def test_fire_uses_each_atoms_mass(scale: float) -> None:
+    """The first PERP kick under equal forces is each atom's acceleration times fire_step_scale."""
     positions = []
     velocities = []
     masses = np.array([1.0, 4.0])
@@ -925,9 +927,10 @@ def test_fire_uses_each_atoms_mass() -> None:
         nperp=1,
         nevalf_max=3,
         observe=observe,
+        fire_step_scale=scale,
         **PUSH,
     )
-    kick = py_artn._DT0 * py_artn._FTM2V * force / masses[:, None]
+    kick = scale * py_artn._DT0 * py_artn._FTM2V * force / masses[:, None]
     np.testing.assert_allclose(velocities, [kick], rtol=1e-13, atol=0)
     np.testing.assert_allclose(
         positions[2] - positions[1], py_artn._DT0 * kick, rtol=1e-13, atol=0

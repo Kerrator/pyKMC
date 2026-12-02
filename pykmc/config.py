@@ -290,6 +290,15 @@ class EventSearchConfig(BaseModel):
         "x, y and z.",
     )
 
+    py_artn_hold_buffer: bool = Field(
+        default=False,
+        description="With Python ARTn on the active volume (`py_artn_forces = av`): keep the buffer "
+        "(beyond `rmov`) out of the atoms the search moves, as pARTn's own buffer is with if_pos = 0. "
+        "False moves it as pARTn's fix artn does: the random first Lanczos vector and the eigenvector "
+        "pushes then displace buffer atoms that no force moves back, which can shift the start, saddle "
+        "and minima together. Searches and refinements; no effect on the full force region.",
+    )
+
     @model_validator(mode="after")
     def check_active_volume_radii(self) -> "EventSearchConfig":
         """Ensure ``rmov`` and ``rbuff`` are set when ``active_volume`` is True."""
@@ -359,17 +368,26 @@ class DimerConfig(BaseModel):
         "steps, 'staircase' to decrease them every decay_steps, or 'exponential' "
         "to decrease them at every translation.",
     )
-    decay_steps: int = Field(default=20, gt=0, description="Translation steps per decay period.")
+    decay_steps: int = Field(
+        default=20, gt=0, description="Translation steps per decay period."
+    )
     decay_rate: float = Field(
-        default=0.71, gt=0, le=1, description="Step-size multiplier per decay period.",
+        default=0.71,
+        gt=0,
+        le=1,
+        description="Step-size multiplier per decay period.",
     )
     min_trial_step: float = Field(
-        default=0.003, gt=0, allow_inf_nan=False,
+        default=0.003,
+        gt=0,
+        allow_inf_nan=False,
         description="Trial-step floor (in Angstrom) added to the decaying trial step. "
         "The maximum-step floor has the same maximum-to-trial ratio.",
     )
     perpendicular_relaxation: float = Field(
-        default=0.0, ge=0, allow_inf_nan=False,
+        default=0.0,
+        ge=0,
+        allow_inf_nan=False,
         description="SEAKMC PerpRelax4posDC. For positive curvature, multiply the "
         "trial-point force perpendicular to the dimer by this coefficient (Angstrom²/eV) "
         "and add that displacement after the secant step, capped in the full movable space.",
@@ -399,7 +417,9 @@ class DimerConfig(BaseModel):
         "Use it to follow SEAKMC's search path.",
     )
     negative_curvature_step: Optional[float] = Field(
-        default=None, gt=0, allow_inf_nan=False,
+        default=None,
+        gt=0,
+        allow_inf_nan=False,
         description="SEAKMC Stepsize4negDC. At negative curvature use this maximum step "
         "(in Angstrom) and scale the trial step in the original ratio. Omit to use the "
         "original trial and maximum steps in this stage.",
@@ -595,6 +615,15 @@ class PartnConfig(BaseModel):
     dmax: float = Field(
         default=6.0,
         description="dmax parameter used in fix ID all artn dmax value lammps command. should be higher than push_step_size.",
+    )
+
+    # Python ARTn only
+    fire_step_scale: float = Field(
+        default=1.0,
+        gt=0,
+        description="Python ARTn searches only: factor on FIRE's step per unit force (dt0^2/m) in the "
+        "perpendicular relaxation and the relaxation to the minima. 1 is LAMMPS FIRE as pARTn's fix runs it; "
+        "pARTn's own FIRE (next_displ) is about 52 for Fe. pARTn searches and refinements ignore it.",
     )
 
     #################

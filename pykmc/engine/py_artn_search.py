@@ -88,7 +88,8 @@ class PyArtnSearchExtension(DimerSearchExtension):
         (:meth:`_av_search`) instead of the full system, on the leader rank
         whatever the worker's size; with it, ``av_frozen`` (full-system
         indices, default none) names the `[frozen_atoms]`, which the core
-        does not move even in the buffer. FIRE gets the masses the force instance
+        does not move even in the buffer, and ``av_hold_buffer`` (default
+        False) keeps the whole buffer out of the core's movable atoms. FIRE gets the masses the force instance
         uses: pyKMC sets them from ASE's table, and an EAM file read by
         ``pair_coeff`` replaces them with its own.
 
@@ -105,6 +106,7 @@ class PyArtnSearchExtension(DimerSearchExtension):
         )
         av_radii = search_options.pop("av_radii", None)
         av_frozen = search_options.pop("av_frozen", None)
+        hold_buffer = bool(search_options.pop("av_hold_buffer", False))
         if av_radii is not None:
             return self._av_search(
                 av_radii,
@@ -116,6 +118,7 @@ class PyArtnSearchExtension(DimerSearchExtension):
                 central_atom,
                 seed,
                 search_options,
+                hold_buffer=hold_buffer,
             )
         comm = self.engine.comm
         if comm is not None and comm.Get_size() > 1:
@@ -201,8 +204,8 @@ class PyArtnSearchExtension(DimerSearchExtension):
         options : Optional[Mapping[str, Any]]
             Keyword options of :func:`pykmc.py_artn.py_artn_refine` and the worker
             options of :meth:`py_artn_search`. ``av_radii = (rmov, rbuff)`` selects
-            pARTn's active volume, and ``av_frozen`` holds the `[frozen_atoms]`
-            in its buffer.
+            pARTn's active volume, ``av_frozen`` holds the `[frozen_atoms]`
+            in its buffer and ``av_hold_buffer`` the whole buffer.
 
         Returns
         -------
@@ -224,6 +227,7 @@ class PyArtnSearchExtension(DimerSearchExtension):
         )
         av_radii = refine_options.pop("av_radii", None)
         av_frozen = refine_options.pop("av_frozen", None)
+        hold_buffer = bool(refine_options.pop("av_hold_buffer", False))
         if av_radii is not None:
             return self._av_refine(
                 av_radii,
@@ -238,6 +242,7 @@ class PyArtnSearchExtension(DimerSearchExtension):
                 seeds,
                 delr_sad_thr,
                 refine_options,
+                hold_buffer=hold_buffer,
             )
         comm = self.engine.comm
         multi_rank = comm is not None and comm.Get_size() > 1
@@ -339,6 +344,8 @@ class PyArtnSearchExtension(DimerSearchExtension):
         central_atom: int,
         seed: int,
         options: dict[str, Any],
+        *,
+        hold_buffer: bool = False,
     ) -> Optional[DimerResult]:
         """Run one Python ARTn search on pARTn's active volume, on the leader rank.
 
@@ -354,9 +361,9 @@ class PyArtnSearchExtension(DimerSearchExtension):
         rebuilds its neighbor list only when its own check asks.
 
         As under pARTn, the core sees zero force on the buffer but moves it:
-        the buffer is movable to the core. Atoms within ``rmov`` that are not
-        in ``movable`` (``[frozen_atoms]``) also see zero force and never move,
-        nor do the buffer atoms in ``frozen``.
+        the buffer is movable to the core, unless ``hold_buffer``. Atoms within
+        ``rmov`` that are not in ``movable`` (``[frozen_atoms]``) also see zero
+        force and never move, nor do the buffer atoms in ``frozen``.
         The result is mapped back to the full system: atoms beyond ``rmov + rbuff``
         keep their positions and get zero mode; energies are the active volume's.
 
@@ -392,6 +399,7 @@ class PyArtnSearchExtension(DimerSearchExtension):
                 mask,
                 frozen,
                 reuse,
+                hold_buffer,
             )
             result = run_py_artn(
                 positions[atom_map],
@@ -432,6 +440,8 @@ class PyArtnSearchExtension(DimerSearchExtension):
         seeds: list[int],
         delr_sad_thr: float,
         options: dict[str, Any],
+        *,
+        hold_buffer: bool = False,
     ) -> Optional[RefineResult]:
         """Refine one saddle on pARTn's active volume, on the leader rank.
 
@@ -499,6 +509,7 @@ class PyArtnSearchExtension(DimerSearchExtension):
                 mask,
                 frozen,
                 reuse,
+                hold_buffer,
             )
             result = run_refine(
                 start,
@@ -581,13 +592,17 @@ def _av_force_path(
     mask: np.ndarray,
     frozen: Optional[list[int] | np.ndarray],
     reuse: bool,
+    hold_buffer: bool = False,
 ) -> tuple[np.ndarray, EnergyAndForces]:
     """Return the core's movable mask on the active volume and its force query.
 
     The buffer is found by the active volume's rule: beyond ``rmov`` of the
     central atom, minimum image. It sees zero force, as do atoms outside
-    ``mask``. As under pARTn, the core still moves the buffer, but not its
-    atoms in ``frozen`` (full-system indices). When reuse is
+    ``mask``. As under pARTn's fix, the core still moves the buffer, but not
+    its atoms in ``frozen`` (full-system indices); its random first Lanczos
+    vector and so its eigenvector pushes carry buffer components that no
+    force undoes. With ``hold_buffer`` the buffer is not movable to the core,
+    as pARTn's own buffer is with ``if_pos = 0`` on it. When reuse is
     enabled, LAMMPS updates its neighbor list on short steps.
     """
     _, distance = minimum_image(positions[atom_map] - positions[central_atom], cell)
@@ -628,7 +643,7 @@ def _av_force_path(
         return energy, forces
 
     held = np.isin(atom_map, [] if frozen is None else frozen)
-    return in_movable | (buffer & ~held), query
+    return (in_movable if hold_buffer else in_movable | (buffer & ~held)), query
 
 
 def _refine_core(
