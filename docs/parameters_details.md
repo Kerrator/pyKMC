@@ -546,7 +546,7 @@
   </details>
 - **`reuse_neighbor_list`** : `bool`, default = `True`
   <details><summary>Description</summary>
-  Reuse the LAMMPS neighbor list between dimer force evaluations. Supported for the eam/alloy, eam/fs, mtp and mtp/small pair styles and their KOKKOS (/kk) variants. With another pair style the default is off, and setting `True` is an error.
+  Reuse the LAMMPS neighbor list between dimer force evaluations. Supported for the eam/alloy, eam/fs, mtp, mtp/small and sw pair styles and their KOKKOS (/kk) variants. With another pair style the default is off, and setting `True` is an error.
   </details>
 - **`eam_force_crop`** : `bool`, default = `False`
   <details><summary>Description</summary>

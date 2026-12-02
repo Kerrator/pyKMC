@@ -362,7 +362,7 @@ class DimerConfig(BaseModel):
     reuse_neighbor_list: bool = Field(
         default=True,
         description="Reuse the LAMMPS neighbor list between dimer force evaluations. "
-        "Supported for the eam/alloy, eam/fs, mtp and mtp/small pair styles and their "
+        "Supported for the eam/alloy, eam/fs, mtp, mtp/small and sw pair styles and their "
         "KOKKOS (/kk) variants. With another pair style the default is off, and "
         "setting `True` is an error.",
     )
@@ -807,6 +807,7 @@ def supports_neighbor_reuse(pair_style: str) -> bool:
         "eam/fs",
         "mtp",
         "mtp/small",
+        "sw",
     }
 
 
@@ -820,7 +821,7 @@ def validate_dimer_neighbor_reuse(pair_style: str) -> None:
     """Check that the dimer can reuse neighbor lists for this potential."""
     if not supports_neighbor_reuse(pair_style):
         raise ValueError(
-            "reuse_neighbor_list requires pair_style eam/alloy, eam/fs, mtp or mtp/small"
+            "reuse_neighbor_list requires pair_style eam/alloy, eam/fs, mtp, mtp/small or sw"
         )
 
 
