@@ -234,9 +234,9 @@ def run_example(
             problems.append("frozen atoms: no orthogonal trajectory to check")
         elif moved > FROZEN_TOLERANCE:
             problems.append(f"frozen atoms moved by up to {moved:.3g} A")
-    problems += requirement_problems(variant.get("require", {}), result, seed)
     result["seed"] = seed
     result["platform"] = platform_of(folder, mpirun, ranks)
+    problems += requirement_problems(variant.get("require", {}), result, seed)
     result["steps"] = steps
     result["problems"] = problems
     return result
@@ -274,6 +274,11 @@ def requirement_problems(require: dict, result: dict, seed: int | None) -> list[
         recorded = entries.get(other, {}).get("seeds", {}).get(str(seed))
         if recorded is None:
             problems.append(f"same rows: {other} has no record of seed {seed}")
+        elif not recorded["exact"] or entries[other]["platform"] != result["platform"]:
+            print(
+                f"    same rows as {other} not checked: its seed {seed} is not an "
+                "exact repeat, or this is another platform than its recording"
+            )
         elif recorded["record"]["rows"] != result["rows"]:
             problems.append(f"the step rows differ from {other}, seed {seed}")
     return problems

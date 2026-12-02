@@ -1412,6 +1412,12 @@ class Config(BaseModel):
                 "the KOKKOS search instance: set [Lammps] min_style = cg with -sf kk "
                 "in search_cmdargs, or [ActiveVolume] py_artn_forces = full"
             )
+        if self.eventcache.enabled and self.frozen_atoms is not None:
+            # A refinement never moves a frozen atom, and the cache does not
+            # know which atoms are frozen: a hit could move one.
+            raise ValueError(
+                "[EventCache] enabled = True does not support [frozen_atoms] yet"
+            )
         if (
             self.eventsearch.style == "dimer"
             and self.dimer is not None

@@ -26,6 +26,11 @@ from scipy.spatial import cKDTree
 
 from .config import EventCacheConfig
 
+# Two copies of one reference event are the same copy when no component of
+# their final displacements differs by more than this, in A: the tolerance
+# `pykmc.symmetries.unique_symmetries` tells copies apart with.
+COPY_ATOL = 1e-2
+
 
 @dataclass
 class Sphere:
@@ -225,8 +230,8 @@ class EventCache:
 
         A pairing exists when every stored atom has a current atom of the same
         species within `position_tol` (after the translation that brings the
-        centres together), no current atom is left unpaired, and the final
-        displacements agree within `position_tol` on every atom.
+        centres together), no current atom is left unpaired, and no component
+        of the final displacements differs by more than `COPY_ATOL`.
         """
         if self.orientation != "same":
             raise NotImplementedError(f"[EventCache] orientation = {self.orientation}")
@@ -241,8 +246,7 @@ class EventCache:
             return None
         if np.any(sphere.species[pairing] != entry.species):
             return None
-        mismatch = np.linalg.norm(entry.final_displacements - field[pairing], axis=1)
-        if np.any(mismatch > self.position_tol):
+        if np.any(np.abs(entry.final_displacements - field[pairing]) > COPY_ATOL):
             return None
         return pairing
 
@@ -384,7 +388,9 @@ class EventCache:
             self.counts["audit_failed"] += 1
             return
         self.counts["audited"] += 1
-        self.audit_errors.append((int(atom), int(reference), abs(cached - refined)))
+        self.audit_errors.append(
+            (int(atom), int(reference), float(abs(cached - refined)))
+        )
 
     def take_step_info(self) -> dict:
         """Return this step's counts, and reset them."""
