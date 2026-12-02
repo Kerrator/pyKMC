@@ -423,6 +423,13 @@ If the lowest eigenvalue becomes positive after leaving the basin, `nnewchance` 
 with the initial push mixed with a random direction. The log names, once, each `[pARTn]` setting that the Python ARTn
 search ignores.
 
+`fire_step_scale` in `[pARTn]` multiplies the step per unit force of the search's FIRE relaxations (perpendicular
+and to the minima). The default, 1, is LAMMPS FIRE as pARTn's `fix artn` runs it; pARTn's own FIRE takes a step about
+52 times longer for Fe. Longer steps need fewer force calls. On 320 Fe vacancy searches (FeP_mm, active volume
+10.7/14.2 Å, buffer held as below), `fire_step_scale = 50` took 0.53 of the default's force calls per vacancy hop
+and found 243 hops against 213, with the same hop barriers. On eight Zr interstitial searches (MTP, buffer held) it took 0.54
+of the calls. 50 is the recommended value with `py_artn_hold_buffer = True`. pARTn searches and refinements ignore it.
+
 With the active volume on, `py_artn_forces` in `[EventSearch]` chooses where the Python ARTn search evaluates forces:
 
 - `full` (the default, except on a KOKKOS GPU as below) uses the full system, as for the dimer. Atoms beyond `rmov` stay fixed and see zero force.
@@ -436,12 +443,21 @@ With the active volume on, `py_artn_forces` in `[EventSearch]` chooses where the
   each instead. For `eam/alloy`, `eam/fs`, `mtp`, `mtp/small` and `sw` it reuses neighbor lists between force calls too,
   which changes the cost of a force call and not the search.
 
+On the active volume the search moves the buffer by default, as pARTn's `fix artn` does: the random first Lanczos
+vector covers the buffer, so the eigenvector and the pushes along it move buffer atoms, and no force moves them back.
+The strain shifts the start, the saddle and both minima together. On the Fe vacancy above the shift was 2 to 13 meV
+in 12 of 320 searches at a step scale of 52, and up to 0.5 eV in 87 of 320 with `eigval_thr = -0.25` at the default
+step. `py_artn_hold_buffer = True`
+keeps the buffer still in Python ARTn searches and refinements on the active volume. Set it whenever
+`fire_step_scale` is above 1. The full force region has no buffer to move.
+
 ```ini
 [EventSearch]
 active_volume = True
 rmov = 10.7
 rbuff = 3.5
 py_artn_forces = av
+py_artn_hold_buffer = True
 ```
 
 ### Refinement with Python ARTn

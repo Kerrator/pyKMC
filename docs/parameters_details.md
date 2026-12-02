@@ -191,6 +191,10 @@
   <details><summary>Description</summary>
   Force region for Python ARTn searches and refinements when the active volume is enabled. 'full' uses the full system with atoms beyond `rmov` held fixed. 'av' uses pARTn's active volume, which contains the atoms within `rmov + rbuff` and applies zero force to the buffer beyond `rmov`. When omitted (None), both use 'av' on a Kokkos GPU search instance that can minimize under KOKKOS ([Lammps] min_style = cg with -sf kk) and 'full' otherwise. 'av' needs an orthogonal cell with its edges along x, y and z.
   </details>
+- **`py_artn_hold_buffer`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  With Python ARTn on the active volume (`py_artn_forces = av`): keep the buffer (beyond `rmov`) out of the atoms the search moves, as pARTn's own buffer is with if_pos = 0. False moves it as pARTn's fix artn does: the random first Lanczos vector and the eigenvector pushes then displace buffer atoms that no force moves back, which can shift the start, saddle and minima together. Searches and refinements; no effect on the full force region.
+  </details>
 
 ---
 
@@ -411,6 +415,10 @@
 - **`dmax`** : `float`, default = `6.0`
   <details><summary>Description</summary>
   dmax parameter used in fix ID all artn dmax value lammps command. should be higher than push_step_size.
+  </details>
+- **`fire_step_scale`** : `float`, default = `1.0`
+  <details><summary>Description</summary>
+  Python ARTn searches only: factor on FIRE's step per unit force (dt0^2/m) in the perpendicular relaxation and the relaxation to the minima. 1 is LAMMPS FIRE as pARTn's fix runs it; pARTn's own FIRE (next_displ) is about 52 for Fe. pARTn searches and refinements ignore it.
   </details>
 - **`r_nevalf_max`** : `int`, default = `300`
   <details><summary>Description</summary>
@@ -679,6 +687,59 @@
 - **`distance_thr`** : `float`, default = `10.0`
   <details><summary>Description</summary>
   Angstroms. Candidate events whose central atom is farther than this (PBC-aware minimum-image) from the executed event's central atom pass the distance check.
+  </details>
+
+---
+
+## `Eventcache` Section (mandatory)
+
+<details><summary>Section Overview</summary>
+  Event cache parameters (`pykmc.event_cache`).
+</details>
+
+- **`enabled`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  Store each refined event with the atoms around it, and put it into the active table with no refinement when the same reference event meets the same atoms at another site.
+  </details>
+- **`radius`** : `float`, default = `10.0`
+  <details><summary>Description</summary>
+  Angstroms. The atoms within this distance of the event's centre are stored and compared. An event's own radius is raised to [AtomicEnvironment] rcut plus the distance of its centre from the move atom when that is larger, so no rcut atom is outside its sphere.
+  </details>
+- **`position_tol`** : `float`, default = `0.02`
+  <details><summary>Description</summary>
+  Angstroms. A hit pairs every stored atom with a current atom of the same species within this distance, and leaves no current atom unpaired (with lookup_centre = stored; 'mapped' lets atoms near a sphere's surface go unpaired).
+  </details>
+- **`centre`** : `Literal['move_atom', 'midpoint']`, default = `'move_atom'`
+  <details><summary>Description</summary>
+  Centre of the compared sphere: 'move_atom' = the move atom at the initial minimum; 'midpoint' = the mean, weighted by displacement, of the initial and final positions of the atoms the reference event moves, as mapped onto the site.
+  </details>
+- **`lookup_centre`** : `Literal['stored', 'mapped']`, default = `'stored'`
+  <details><summary>Description</summary>
+  Where a lookup centres the site's sphere: 'stored' = on each stored event's own centre, and every atom must pair; 'mapped' = on the site's own centre, from the reference event mapped onto it. The two centres differ a little, so an atom within position_tol, plus the distance between the two centres, plus the difference of the two radii, of its own sphere's surface may go unpaired, if the event's final positions do not move it and its saddle does not move it by more than position_tol. Centres over 0.1 A apart do not pair.
+  </details>
+- **`orientation`** : `Literal['same', 'any']`, default = `'same'`
+  <details><summary>Description</summary>
+  Copies that match: 'same' = translation and periodic wrap only; 'any' = rotated and mirrored copies as well. 'any' needs centre = move_atom and lookup_centre = stored.
+  </details>
+- **`audit`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  Refine every hit anyway and record the difference between the cached and the refined barrier. The run still uses the cached event.
+  </details>
+- **`max_entries`** : `int`, default = `10000`
+  <details><summary>Description</summary>
+  Stored events at most; later events are not stored.
+  </details>
+- **`search`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  Also store each event search of the step at its own move atom, under the reference row and copy it is, so the refinement of that row at that atom in the same step is a hit: the search's saddle and barrier are used as they are. Needs [EventSearch] style = py_artn and refine_style = py_artn with [pARTn] forc_thr <= r_forc_thr, so the search is converged as a refinement would be. With the active volume on, only a search centred on its move atom is stored: another search moved other atoms than the refinement of that atom would.
+  </details>
+- **`reverse`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  Also store the reverse of each executed event, at the state it leads to: the same saddle, and the forward barrier less the energy difference of the two minima. Only an event refined in the step it is executed in gives one, unless `reverse_from_hits` is set. The step's `reverse_not_stored_hit`, `reverse_not_stored_recycled` and `reverse_not_stored_unrefined` count refused cache hits (C), recycled refinements (RT) and unrefined rows (F), respectively. With the active volume on, the barrier is an active-volume one and the energy difference a full-system one, so the stored barrier is off by the difference of the active volume's error on the two barriers. No bound on it is known: on Fe with two vacancies and `py_artn_forces = av` it measured 2.84 to 2.87 meV, over the 2.5 meV audit tolerance of the examples ratchet (a test tolerance, not a pyKMC setting). `audit` gives the error of every hit.
+  </details>
+- **`reverse_from_hits`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  With `reverse`: an executed event that was itself a cache hit gives a reverse too. Its barrier is the cached barrier less the energy difference of the two minima, so the error of the hit goes into it. No effect without `reverse`.
   </details>
 
 ---
