@@ -1,11 +1,11 @@
-"""Step replay of pARTn v1.1.0 refinement recordings through the ARTn core (no LAMMPS).
+"""Step replay of pARTn v1.1.0 refinement recordings through the Python ARTn core (no LAMMPS).
 
 Issue R03 recorded pyKMC's ``partn_refine`` on the Fe vacancy cell's active
-volume, one file per attempt. ``tests/data/artn_refine_replay`` holds one of
+volume, one file per attempt. ``tests/data/py_artn_refine_replay`` holds one of
 them, cut to pARTn's steps (see its README): a retry (``ffail-r00_a2``), which
 stops at the saddle and starts from the eigenvector pARTn carried from attempt
 1, with ``nperp = -1`` and ``old_lanczos_vec`` zeroed.
-``PYKMC_ARTN_REFINE_RECORDINGS`` names a folder of all eighteen full
+``PYKMC_PY_ARTN_REFINE_RECORDINGS`` names a folder of all eighteen full
 recordings to read instead (154 MB, outside git); the tests that need other
 attempts skip without it.
 """
@@ -18,18 +18,18 @@ import pytest
 
 from pykmc.dimer import _minimum_image
 
-from .artn_replay import check_refine, load_refine_recording, replay_refinement
+from .py_artn_replay import check_refine, load_refine_recording, replay_refinement
 
-RECORDINGS_ENV = "PYKMC_ARTN_REFINE_RECORDINGS"
+RECORDINGS_ENV = "PYKMC_PY_ARTN_REFINE_RECORDINGS"
 RECORDINGS = Path(
     os.environ.get(RECORDINGS_ENV)
-    or Path(__file__).parent / "data" / "artn_refine_replay"
+    or Path(__file__).parent / "data" / "py_artn_refine_replay"
 )
 ATTEMPTS = sorted(p.stem for p in RECORDINGS.glob("*_a[0-9]*.npz")) or ["ffail-r00_a2"]
 
 
 def recorded(name: str) -> dict:
-    """One attempt, from the fixture or ``PYKMC_ARTN_REFINE_RECORDINGS``."""
+    """One attempt, from the fixture or ``PYKMC_PY_ARTN_REFINE_RECORDINGS``."""
     path = RECORDINGS / f"{name}.npz"
     if not path.exists():
         pytest.skip(f"{path.name} is not in {RECORDINGS}")
@@ -69,8 +69,8 @@ def test_retry_needs_partns_carried_state() -> None:
         assert report.first_mismatch is not None and report.first_mismatch.step == step
 
 
-def test_retry_through_artn_refine() -> None:
-    """artn_refine with pARTn's carried state in attempt_options replays the retry.
+def test_retry_through_py_py_artn_refine() -> None:
+    """py_artn_refine with pARTn's carried state in attempt_options replays the retry.
 
     With ``r_delr_sad_thr`` 0 its saddle is rejected, as pARTn's was; with
     pyKMC's default 0.4 it is accepted, the saddle pARTn found.
@@ -91,7 +91,7 @@ def test_retry_through_artn_refine() -> None:
     assert seen[0][1] <= 1e-10
 
 
-def test_first_two_attempts_through_artn_refine() -> None:
+def test_first_two_attempts_through_py_py_artn_refine() -> None:
     """ffail-r00's first two attempts in one refinement (full recordings only).
 
     With ``r_delr_sad_thr`` 0 both saddles are rejected, as pARTn's were;
@@ -123,7 +123,9 @@ def test_first_two_attempts_through_artn_refine() -> None:
         ("fretry-r00", "max_force_calls", [75] * 5),
     ),
 )
-def test_five_attempts_through_artn_refine(run: str, reason: str, calls: list) -> None:
+def test_five_attempts_through_py_py_artn_refine(
+    run: str, reason: str, calls: list
+) -> None:
     """The forced retry and failure, all five attempts (full recordings only)."""
     recs = [recorded(f"{run}_a{k}") for k in range(1, 6)]
     result, seen = replay_refinement(recs)

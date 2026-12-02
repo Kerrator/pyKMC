@@ -922,7 +922,7 @@ def load_refine_recording(path: Path) -> dict:
     # pARTn's list holds -1 in slot 1 once an attempt with nperp = -1 has
     # ended its first relaxation out of the basin; the core writes the same -1
     # there at that point, and reads slot 1 earlier only in the basin.
-    limits = artn.perp_limits(params["nperp"], params["nperp_limitation"])
+    limits = py_artn.perp_limits(params["nperp"], params["nperp_limitation"])
     held = [int(n) for n in z["nperp_limitation_start"]]
     if held[1:] != limits[1:] or held[0] not in (limits[0], params["nperp_start"]):
         raise ValueError(f"nperp list {limits} against pARTn's {held}")
@@ -1040,7 +1040,7 @@ class RefineCheck:
             and d.distance_from_geometry <= report.tolerance
         ):
             found.append(f"saddle: {d}")
-        bound = 5e-10 * max(abs(partn["eigval_sad"]), artn._CURVATURE_FLOOR)
+        bound = 5e-10 * max(abs(partn["eigval_sad"]), py_artn._CURVATURE_FLOOR)
         if r.curvature is None or not abs(r.curvature - partn["eigval_sad"]) <= bound:
             found.append(
                 f"saddle eigenvalue {r.curvature} against {partn['eigval_sad']}"
@@ -1057,8 +1057,8 @@ def replay_refinement(
     recs: Sequence[dict],
     tolerance: float = TOLERANCE,
     delr_sad_thr: Optional[float] = None,
-) -> tuple[artn.RefineResult, list]:
-    """Run :func:`pykmc.artn.artn_refine` on a refinement's recorded attempts.
+) -> tuple[py_artn.RefineResult, list]:
+    """Run :func:`pykmc.py_artn.py_artn_refine` on a refinement's recorded attempts.
 
     Each attempt gets its recorded draws, first Lanczos vector and ``nperp``
     through ``attempt_options``, and the callback returns the attempt's
@@ -1109,7 +1109,7 @@ def replay_refinement(
             return math.nan, np.zeros_like(x)
 
     rec = recs[0]
-    result = artn.artn_refine(
+    result = py_artn.py_artn_refine(
         rec["x"][np.flatnonzero(rec["partn_step"] >= 0)[0]],
         rec["cell"],
         rec["pbc"],

@@ -3,7 +3,7 @@
 One attempt of pyKMC's `partn_refine`, recorded at every force evaluation by
 issue R03 of the Python ARTn plan with pARTn v1.1.0 (`9b753517`), pyKMC
 `072f9b8` and LAMMPS 22Jul2025 on one rank. The default LAMMPS-free tests
-(`tests/test_artn_refine_replay.py`) replay every pARTn step of it to the
+(`tests/test_py_py_artn_refine_replay.py`) replay every pARTn step of it to the
 saddle, with the core stopping there (`lpush_final = .false.`).
 
 `ffail-r00_a2.npz` is attempt 2 of a refinement of central atom 1311 with
@@ -28,11 +28,11 @@ R03's eighteen full recordings (154 MB: eight refinements, all accepted on
 attempt 1, and five attempts each of the forced failure `ffail-r00` and the
 forced retry `fretry-r00`) are kept outside git in the
 `2026-11-25-partn-refine-recordings` benchmark archive. Set
-`PYKMC_ARTN_REFINE_RECORDINGS` to its `recordings` folder to replay all of
+`PYKMC_PY_ARTN_REFINE_RECORDINGS` to its `recordings` folder to replay all of
 them. To rebuild this file (byte for byte) from that archive's folder BENCH:
 
 ```sh
-python -I tests/data/artn_refine_replay/make_refine_replay_set.py BENCH DST
+python -I tests/data/py_artn_refine_replay/make_refine_replay_set.py BENCH DST
 ```
 
 | File | Full recording (BENCH/recordings) | Committed fixture | Bytes |
