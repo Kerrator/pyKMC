@@ -161,6 +161,16 @@ def partn_refine_AV(
     The pre-relaxation holds the rcut atoms ``saddle_idx``, the buffer, and
     the atoms of ``held_idx`` (full-system indices, such as `[frozen_atoms]`)
     that lie in the active volume.
+
+    ``E_init`` is the potential energy of the AV relaxed at the minimum, the
+    buffer and the atoms of ``held_idx`` in the AV held (``[lammps] min_style``
+    and ``minimize``), so it is measured with the atoms the saddle keeps fixed. Atoms near ``rmov``
+    miss their neighbours beyond ``ract``, so the minimum of the full system is
+    not a minimum of the AV; the saddle is relaxed on the AV, and so is the
+    minimum an AV search measures its barrier from. The step count is reset
+    after this relaxation, so it counts only the pre-relaxation. The start
+    sent to the refiner is unchanged: the caller's minimum with the rcut atoms
+    at the saddle, then pre-relaxed.
     """
 
     atom_map, central_lammps_id = partn_search_AV(
@@ -168,15 +178,26 @@ def partn_refine_AV(
     )
     av_positions = positions[atom_map]
 
+    # LAMMPS ids of the held atoms in the AV, held at the minimum and the saddle.
+    held_ids = (
+        []
+        if held_idx is None
+        else (np.flatnonzero(np.isin(atom_map, held_idx)) + 1).tolist()
+    )
     if config.activevolume.AV_debug:
         E_before = get_potential_energy(engine)
-        engine.command("min_style {}".format(config.lammps.min_style))
-        engine.command("minimize 1.0e-6 1.0e-8 10 10")
-        E_init = get_potential_energy(engine)
+    if held_ids:
+        engine.command(f"group held id {' '.join(map(str, held_ids))}")
+        engine.command("fix f_held held setforce 0.0 0.0 0.0")
+    engine.command("min_style {}".format(config.lammps.min_style))
+    engine.command("minimize {}".format(config.lammps.minimize))
+    if held_ids:
+        engine.command("unfix f_held")
+    E_init = get_potential_energy(engine)
+    engine.command("reset_timestep 0")
+    if config.activevolume.AV_debug:
         print("Before minimization: ", E_before, "After minimization: ", E_init)
         print("% Difference:", abs((E_before - E_init) / E_init * 100), "%")
-    else:
-        E_init = get_potential_energy(engine)
 
     core_idx = []
     core_ids = []
@@ -187,8 +208,7 @@ def partn_refine_AV(
         av_positions[index] = saddle_positions[i]
         core_idx.append(index)  # Atom id
         core_ids.append(index + 1)
-    if held_idx is not None:
-        held_ids = np.flatnonzero(np.isin(atom_map, held_idx)) + 1
+    if held_ids:
         core_ids = np.union1d(core_ids, held_ids).astype(int).tolist()
     set_positions(engine, av_positions)
 
