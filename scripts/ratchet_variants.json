@@ -134,7 +134,7 @@
       }
     },
     "Fe_bcc_1999at_monovacancy+py_artn+event_cache+audit": {
-      "about": "One vacancy, where a hit is a lattice translation of a stored event: the event cache on with audit, Python ARTn search and refinement, a run seed, 5 workers. Every audited hit must be within 2.5 meV of its fresh refinement.",
+      "about": "One vacancy: the event cache on with audit, Python ARTn search and refinement, a run seed, 5 workers. Seeds 2 and 3 hop the vacancy at step 2, so step 3's hits are lattice translations of the events stored at step 1; seed 1 steps back to the start, so its hits are the same sites. Seed 2 is first so that a check runs a translation. Every audited hit must be within 2.5 meV of its fresh refinement.",
       "base": "Fe_bcc_1999at_monovacancy",
       "set": {
         "Control": {
@@ -150,9 +150,9 @@
         }
       },
       "seeds": [
-        1,
         2,
-        3
+        3,
+        1
       ],
       "require": {
         "max": {
