@@ -50,6 +50,7 @@ import copy
 from .basins.detection import DetectorThreshold
 from .basins import BasinsGenericEvents
 from .event_recycling import DistanceRecycling, Recycling
+from .event_cache import EventCache
 from .bias import Bias
 
 
@@ -110,6 +111,8 @@ class KMC:
         self.active_table: ActiveEventTable | None = None
         self._pre_exec_positions: np.ndarray | None = None
         self.bias: Bias | None = None
+        # Built in run() once the cell is known, if [EventCache] enabled.
+        self.event_cache: EventCache | None = None
         # The recycler decides what to carry over between KMC steps at
         # end-of-step; with no recycler the active table is cleared each
         # step (same observable behavior as prior releases).
@@ -160,6 +163,13 @@ class KMC:
             if self.config.frozen_atoms is not None
             else None
         )
+        if self.config.eventcache.enabled:
+            self.event_cache = EventCache(
+                self.config.eventcache,
+                self.config.reconstruction.saddle_disp_thr,
+                self.system.cell,
+                self.system.pbc,
+            )
         # Set new positions to all sessions/engine :
         self.manager.broadcast("set_positions", positions=self.system.positions)
 
@@ -301,6 +311,8 @@ class KMC:
                     "\t :=> Removing reference event from which reconstruction failed.",
                 )
                 removed_refs = self.reference_table.remove(list(set(err_reference)))
+                if self.event_cache is not None:
+                    self.event_cache.purge(removed_refs)
                 self.loggers.info(
                     "log",
                     "\t :=> Removing topology from known environments from which reconstruction failed.",
@@ -454,12 +466,18 @@ class KMC:
                 results_is_valid_events
             )
             refinements_info = self.get_info_refinements(refinement.results)
+            refinements_info.n_run = refinement.n_run
             kmc_loop_info = KMCLoopInfo(
                 step=step,
                 atomic_environment_info=atomic_environment_info,
                 reference_event_searches_info=reference_event_searches_info,
                 valid_event_info=is_valid_events_info,
                 refinements_info=refinements_info,
+                event_cache_info=(
+                    self.event_cache.take_step_info()
+                    if self.event_cache is not None
+                    else None
+                ),
                 reference_event_searches=event_search_records,
             )
             self.loggers.info("info", kmc_loop_info.output_msg())
@@ -761,6 +779,7 @@ class KMC:
             self.atomic_environment,
             self.manager,
             refine_seeds=self.refine_seeds,
+            event_cache=self.event_cache,
         )
         # refinement.execute(df_reference_events, self.potential_energy)
         refinement.execute(
@@ -850,6 +869,11 @@ class KMC:
                 num_ref_event = active_table.table.loc[idx_selected_event].at[
                     "num_reference_event"
                 ]
+                if (
+                    self.event_cache is not None
+                    and active_table.table.loc[idx_selected_event].at["refined"] == "C"
+                ):
+                    self.event_cache.execution_failed(num_ref_event)
                 self.loggers.info(
                     "log",
                     "\t :=> Reconstruction fails (reference event {}) :  {}".format(

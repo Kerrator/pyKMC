@@ -17,6 +17,7 @@ from .manager import Manager
 from .py_artn import RefineResult
 from .eventsearch.strategies.py_artn import py_artn_refine_options
 from .eventsearch.strategies.dimer import _then, movable_atom_indices
+from .event_cache import EventCache, Hit, Sphere
 from types import SimpleNamespace
 from typing import Any, Optional
 import ase.geometry
@@ -39,6 +40,14 @@ def refine_seed_stream(seed: Optional[int]) -> np.random.Generator:
     return np.random.default_rng(
         np.random.SeedSequence(seed, spawn_key=(_REFINE_SPAWN_KEY,))
     )
+
+
+def draw_refine_seeds(seed_stream: np.random.Generator, config: Config) -> list[int]:
+    """Draw the ``r_max_attempts`` seeds of one Python ARTn refinement."""
+    return [
+        int(seed)
+        for seed in seed_stream.integers(0, 2**32, size=config.partn.r_max_attempts)
+    ]
 
 
 def submit_py_artn_refine(
@@ -93,10 +102,7 @@ def submit_py_artn_refine(
     pbc = np.broadcast_to(np.asarray(pbc, dtype=bool), (3,)).copy()
     system = SimpleNamespace(positions=positions, cell=cell, pbc=pbc, types=types)
     movable = movable_atom_indices(config, central_atom_idx, system)
-    seeds = [
-        int(seed)
-        for seed in seed_stream.integers(0, 2**32, size=config.partn.r_max_attempts)
-    ]
+    seeds = draw_refine_seeds(seed_stream, config)
     options = py_artn_refine_options(config.partn)
     relax_radius = None
     if config.control.active_volume:
@@ -196,6 +202,9 @@ class Refinement:
     refine_seeds : Optional[np.random.Generator]
         The run's refinement seed stream (:func:`refine_seed_stream`), needed
         with `refine_style = py_artn`.
+    event_cache : Optional[EventCache]
+        The run's event cache, if `[EventCache] enabled`. It is asked before
+        each refinement is submitted, and stores each refined event.
 
     """
 
@@ -208,6 +217,7 @@ class Refinement:
         atomic_environment: AtomicEnvironment,
         manager: Manager,
         refine_seeds: Optional[np.random.Generator] = None,
+        event_cache: Optional[EventCache] = None,
     ) -> None:
         self.config = config
         self.loggers = loggers
@@ -216,7 +226,11 @@ class Refinement:
         self.atomic_environment = atomic_environment
         self.manager = manager
         self.refine_seeds = refine_seeds
+        self.event_cache = event_cache
         self.results = None
+        # Refinements submitted to the engine, audits of cache hits excluded
+        self.n_run = 0
+        self._spheres: dict[int, Sphere] = {}
         if config.eventsearch.refine_style == "py_artn" and refine_seeds is None:
             raise ValueError("refine_style = py_artn needs the run's refinement seeds")
 
@@ -284,8 +298,14 @@ class Refinement:
                 "progress", total_refinements - len(future_context), total_refinements
             )
 
+            if "hit" in ctx:
+                # An audited cache hit: record the fresh refinement, use the hit.
+                self._record_audit(res, ctx, total_energy)
+                res = Ok(ctx["hit"])
+
             # update result
             if res.is_ok():
+                full_saddle = res.ok_value().saddle_positions
                 res.ok_value().min2_positions = ctx["min2_positions"]
                 res.ok_value().num_reference_event = ctx["num_reference_event"]
                 # The saddle covers the whole system. Outside rcut, keep the
@@ -315,6 +335,23 @@ class Refinement:
                     abs(refined_barrier - ctx["reference_energy_barrier"]),
                     self.config.eventsearch.refined_energy_thr,
                 )
+                if (
+                    res.is_ok()
+                    and self.event_cache is not None
+                    and res.ok_value().refined == "T"
+                ):
+                    self.event_cache.store(
+                        int(ctx["num_reference_event"]),
+                        self._sphere(central_atom, self.system.positions),
+                        ctx["neighbors"],
+                        ctx["final_displacements"],
+                        ase.geometry.find_mic(
+                            full_saddle - self.system.positions,
+                            self.system.cell,
+                            pbc=True,
+                        )[0],
+                        refined_barrier,
+                    )
                 if not res.is_ok():
                     self.loggers.info(
                         "log",
@@ -375,6 +412,51 @@ class Refinement:
         displaced[neighbors] = False
         outer_atoms = np.flatnonzero(displaced)
         return outer_atoms, displacements[outer_atoms]
+
+    def _sphere(self, atom: int, positions: np.ndarray) -> Sphere:
+        """Return the cache sphere of `atom` at the current minimum, once per step."""
+        if atom not in self._spheres:
+            self._spheres[atom] = self.event_cache.sphere(
+                positions, self.system.types, atom
+            )
+        return self._spheres[atom]
+
+    def _hit_output(
+        self, at_idx: int, hit: Hit, positions: np.ndarray, total_energy: float
+    ) -> EventRefinementOutput:
+        """Build the completed refinement of a cache hit, marked ``C``.
+
+        ``saddle_positions`` cover the whole system, like a refiner's.
+        """
+        saddle = positions.copy()
+        saddle[hit.atoms] += hit.displacements
+        return EventRefinementOutput(
+            central_atom_index=at_idx,
+            saddle_positions=saddle,
+            E_saddle=hit.barrier
+            if self._barrier_given()
+            else total_energy + hit.barrier,
+            refined="C",
+        )
+
+    def _record_audit(
+        self,
+        res: Result[EventRefinementOutput, ErrorInfo],
+        ctx: dict,
+        total_energy: float,
+    ) -> None:
+        """Give the cache the fresh refinement of an audited hit."""
+        refined = None
+        if res.is_ok():
+            refined = res.ok_value().E_saddle
+            if not self._barrier_given():
+                refined -= total_energy
+        self.event_cache.record_audit(
+            ctx["hit"].central_atom_index,
+            ctx["num_reference_event"],
+            ctx["cached_barrier"],
+            refined,
+        )
 
     def refine_single(
         self,
@@ -451,6 +533,15 @@ class Refinement:
             ##=> Get Saddle positions to refine
 
             output_psr = result_psr.ok_value()
+            if self.event_cache is not None:
+                # The reference's initial positions mapped onto the site: the
+                # final positions less these tell symmetric copies apart.
+                mapped_initial = geometry.transform_positions(
+                    dfevent.at["initial_positions"].copy(),
+                    output_psr.rotation_matrix,
+                    output_psr.translation_matrix,
+                    output_psr.permutation_matrix,
+                )
 
             displacement_saddle = (
                 dfevent.at["saddle_positions"].copy()
@@ -508,6 +599,7 @@ class Refinement:
                 self.system.update_positions(
                     new_positions=new_positions_saddle, atom_idx=neighbors
                 )
+                hit = None
                 if (
                     dfevent.at["energy_barrier"] > e_thr
                 ):  # We dont refine, we use generic date
@@ -528,11 +620,31 @@ class Refinement:
                     )
 
                 else:  # we refine
+                    if self.event_cache is not None:
+                        hit = self.event_cache.lookup(
+                            int(dfevent["idx_ref"]),
+                            self._sphere(at_idx, current_positions),
+                            neighbors,
+                            new_positions_final - mapped_initial,
+                        )
                     # TODO : same here, we should send the same information to the partn_refine function
                     # TODO : when AV, partn_refine needs the minimum positions to compute the initial energy with AV
                     # TODO : but this is the third parameter here, and without AV, the third parameter is the saddle positions.
                     # TODO : and with AV, you only need to send saddle positions in the rcut, while without we send all saddle positions, this is just too confusing
-                    if self.config.eventsearch.refine_style == "py_artn":
+                    if hit is not None and not self.event_cache.audit:
+                        if self.config.eventsearch.refine_style == "py_artn":
+                            # Draw the seeds the refinement would have used, so
+                            # the refinements that do run keep theirs.
+                            draw_refine_seeds(self.refine_seeds, self.config)
+                        f = concurrent.futures.Future()
+                        f.set_result(
+                            Ok(
+                                self._hit_output(
+                                    at_idx, hit, current_positions, total_energy
+                                )
+                            )
+                        )
+                    elif self.config.eventsearch.refine_style == "py_artn":
                         f = submit_py_artn_refine(
                             self.manager,
                             self.config,
@@ -567,6 +679,8 @@ class Refinement:
                             types=self.system.types.copy(),
                             saddle_idx=neighbors.copy(),
                         )  # send copy not reference !
+                    if hit is None:
+                        self.n_run += 1
                 futures.append(f)
 
                 # NOTE: TEMPORARY, NEED TO FIND A BETTER WAY
@@ -578,6 +692,15 @@ class Refinement:
                     "reference_energy_barrier": dfevent["energy_barrier"],
                     "neighbors": neighbors.copy(),
                 }
+                if self.event_cache is not None:
+                    future_context[f]["final_displacements"] = (
+                        new_positions_final - mapped_initial
+                    )
+                    if hit is not None and self.event_cache.audit:
+                        future_context[f]["hit"] = self._hit_output(
+                            at_idx, hit, current_positions, total_energy
+                        )
+                        future_context[f]["cached_barrier"] = hit.barrier
 
                 # => Restore the system to its initial state
                 self.system.update_positions(current_positions)

@@ -66,6 +66,122 @@
         2,
         3
       ]
+    },
+    "Fe_bcc_6746at_bivacancies+py_artn": {
+      "about": "Two vacancies with pyKMC's Python ARTn for the search and the refinement, a run seed and 5 workers: the event cache variants' run with the cache off.",
+      "base": "Fe_bcc_6746at_bivacancies",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        }
+      },
+      "seeds": [
+        1
+      ]
+    },
+    "Fe_bcc_6746at_bivacancies+py_artn+event_cache": {
+      "about": "The run above with the event cache on (move_atom centre, same orientation, radius 10 A, position_tol 0.02 A). Hits must come from step 2 on, and fewer refinements must run than with the cache off.",
+      "base": "Fe_bcc_6746at_bivacancies",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        },
+        "EventCache": {
+          "enabled": "True"
+        }
+      },
+      "seeds": [
+        1
+      ],
+      "require": {
+        "min": {
+          "cache_hits_after_step_1": 1
+        },
+        "below": {
+          "refinements_run": "Fe_bcc_6746at_bivacancies+py_artn"
+        }
+      }
+    },
+    "Fe_bcc_6746at_bivacancies+py_artn+event_cache+audit": {
+      "about": "The event cache run above with audit on: every hit is refined anyway and the barrier difference recorded. It must select the same events as with audit off. Hits over 2.5 meV are reported, not failed: passing that line on this cell is the radius and tolerance scan's job.",
+      "base": "Fe_bcc_6746at_bivacancies",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True"
+        }
+      },
+      "seeds": [
+        1
+      ],
+      "require": {
+        "same_rows": "Fe_bcc_6746at_bivacancies+py_artn+event_cache"
+      }
+    },
+    "Fe_bcc_1999at_monovacancy+py_artn+event_cache+audit": {
+      "about": "One vacancy, where a hit is a lattice translation of a stored event: the event cache on with audit, Python ARTn search and refinement, a run seed, 5 workers. Every audited hit must be within 2.5 meV of its fresh refinement.",
+      "base": "Fe_bcc_1999at_monovacancy",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True"
+        }
+      },
+      "seeds": [
+        1,
+        2,
+        3
+      ],
+      "require": {
+        "max": {
+          "cache_worst_audit_error": 0.0025
+        },
+        "min": {
+          "cache_audited": 1
+        }
+      }
+    },
+    "Ni_fcc_4001at_sia+py_artn+event_cache+audit": {
+      "about": "The Ni self-interstitial example with the event cache on with audit, Python ARTn search and refinement, a run seed, 5 workers. Hits over 2.5 meV are reported, not failed: passing that line on this cell is the radius and tolerance scan's job.",
+      "base": "Ni_fcc_4001at_sia",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True"
+        }
+      },
+      "seeds": [
+        1
+      ]
     }
   }
 }

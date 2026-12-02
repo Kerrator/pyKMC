@@ -304,12 +304,16 @@ class RefinementsInfo:
         Number of successful refinements.
     n_fails : dict[str, int]
         Dictionary mapping refinement failure reasons.
+    n_run : Optional[int]
+        Refinements submitted to the engine (not the rows above the refine
+        threshold, the event cache's hits or its audits).
 
     """
 
     n_attempts: int
     n_sucesses: int
     n_fails: dict[str, int]
+    n_run: Optional[int] = None
 
 
 @dataclass
@@ -376,6 +380,8 @@ class KMCLoopInfo:
     reference_event_searches_info: ReferenceEventSearchInfo = None
     valid_event_info: ReferenceValidEventsInfo = None
     refinements_info: RefinementsInfo = None
+    # Per-step counts of the event cache (pykmc.event_cache.EventCache.take_step_info)
+    event_cache_info: Optional[dict] = None
     # One record per event search, in request order (see
     # pykmc.info_simulation.info_event_search_records). Last, so the lines
     # above keep their order.

@@ -625,6 +625,10 @@ class LogKMC(LogManager):
         )
         self.info(logger_name, "\t #Refined: - T : The event has been refined.")
         self.info(logger_name, "\t #         - F : The event has not been refined.")
+        self.info(
+            logger_name,
+            "\t #         - C : The event came from the event cache, not refined.",
+        )
         self.new_line(logger_name)
 
     def events_file_step_first_line(self, logger_name: str, step: int) -> None:
