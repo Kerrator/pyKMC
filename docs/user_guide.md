@@ -408,8 +408,8 @@ use the active volume under the GPU conditions above and the full cell elsewhere
 Python ARTn operations when the active volume is enabled.
 
 The Python ARTn refiner sets
-the rcut atoms at the reference saddle, relaxes the other atoms with LAMMPS (`min_style`, `frz_min`; with the
-active volume on, only those within `rmov`), then runs Python ARTn from there, stopping at the saddle, up to
+the rcut atoms at the reference saddle, relaxes the other atoms but `[frozen_atoms]` with LAMMPS (`min_style`,
+`frz_min`; with the active volume on, only those within `rmov`), then runs Python ARTn from there, stopping at the saddle, up to
 `r_max_attempts` times. A saddle closer than `r_delr_sad_thr` to the start is accepted. Each attempt starts
 afresh with its own seed, drawn from a stream of its own that `seed` in `[Control]` starts, so adding refinement
 changes no search seed and the seeds do not depend on the number of LAMMPS instances. `zseed` is not read, and
@@ -417,10 +417,10 @@ changes no search seed and the seeds do not depend on the number of LAMMPS insta
 with or without the active volume. For refinement on the active volume, the first rank of each session builds
 the same active volume as pARTn. It relaxes the active volume at the minimum with the buffer and any
 `[frozen_atoms]` held (`min_style`, `minimize`) and takes the minimum energy there, sets the rcut atoms at the
-reference saddle, and holds them and the buffer fixed while the remaining atoms relax. Pre-relaxation and saddle
-refinement both use the search instance and its `search_cmdargs` and `search_pair_style`. The shared pARTn pre-relaxation
-can move an explicitly frozen atom inside `rmov` and outside the rcut group. The Python ARTn iterations then hold
-that atom at its pre-relaxed position.
+reference saddle, and holds them, the buffer and the `[frozen_atoms]` fixed while the remaining atoms relax.
+Pre-relaxation and saddle refinement both use the search instance and its `search_cmdargs` and `search_pair_style`.
+A frozen atom inside `rmov` therefore keeps its position in the minimum: neither relaxation nor the Python ARTn
+iterations move it.
 
 ```ini
 [EventSearch]
