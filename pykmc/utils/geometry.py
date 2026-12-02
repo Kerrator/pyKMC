@@ -74,12 +74,17 @@ def translate(
     return positions
 
 
-def push_towards(current_positions, target_positions, fraction=0.1, cell=None):
+def push_towards(
+    current_positions,
+    target_positions,
+    fraction=0.1,
+    cell=None,
+    pbc: bool | Sequence[bool] | np.ndarray = True,
+):
     displacement = target_positions - current_positions
 
     if cell is not None:
-        box = np.diag(cell)
-        displacement -= np.round(displacement / box) * box
+        displacement, _ = minimum_image(displacement, cell, pbc)
         # unwrap target
         target_positions_unwrapped = current_positions + displacement
     else:
@@ -91,26 +96,21 @@ def push_towards(current_positions, target_positions, fraction=0.1, cell=None):
 
     if cell is not None:
         new_positions = ase.geometry.wrap_positions(
-            positions=new_positions, cell=cell, pbc=[True, True, True]
+            positions=new_positions, cell=cell, pbc=pbc
         )
     return new_positions
 
 
-def compute_delr(positions_1, positions_2, cell=None):
+def compute_delr(
+    positions_1, positions_2, cell=None, pbc: bool | Sequence[bool] | np.ndarray = True
+):
     displacements = positions_2 - positions_1
 
     if cell is not None:
-        cell_lengths = np.linalg.norm(cell, axis=1)
-
         # apply pbc
-
-        for i in range(3):
-            displacements[:, i] -= cell_lengths[i] * np.round(
-                displacements[:, i] / cell_lengths[i]
-            )
-
-    # Calcul des normes des déplacements
-    distances = np.linalg.norm(displacements, axis=1)
+        _, distances = minimum_image(displacements, cell, pbc)
+    else:
+        distances = np.linalg.norm(displacements, axis=1)
 
     # Retour du déplacement maximum
     delr = np.max(distances)
@@ -122,11 +122,12 @@ def per_atom_displacement(
     positions_pre: np.ndarray,
     positions_post: np.ndarray,
     cell: np.ndarray,
+    pbc: bool | Sequence[bool] | np.ndarray = True,
 ) -> np.ndarray:
-    """Per-atom PBC-aware displacement magnitude (orthorhombic minimum-image).
+    """Per-atom minimum-image displacement magnitude, for any cell.
 
-    Same minimum-image trick as `compute_delr`, but returns the full per-atom
-    array of Euclidean distances instead of just the maximum.
+    Same distances as `compute_delr`, but returns the full per-atom array
+    instead of just the maximum.
 
     Parameters
     ----------
@@ -135,7 +136,9 @@ def per_atom_displacement(
     positions_post : np.ndarray
         Shape (N, 3) positions after the displacement.
     cell : np.ndarray
-        3x3 simulation cell (orthorhombic; row-wise lattice vectors).
+        3x3 simulation cell (row-wise lattice vectors).
+    pbc : bool or sequence of 3 bool
+        Which cell vectors are periodic.
 
     Returns
     -------
@@ -143,11 +146,8 @@ def per_atom_displacement(
         Shape (N,) of per-atom displacement magnitudes in Angstroms.
 
     """
-    disp = positions_post - positions_pre
-    cell_lengths = np.linalg.norm(cell, axis=1)
-    for i in range(3):
-        disp[:, i] -= cell_lengths[i] * np.round(disp[:, i] / cell_lengths[i])
-    return np.linalg.norm(disp, axis=1)
+    _, distances = minimum_image(positions_post - positions_pre, cell, pbc)
+    return distances
 
 
 def minimum_image(
@@ -329,11 +329,11 @@ def minimum_image_distance(
     position_a: np.ndarray,
     position_b: np.ndarray,
     cell: np.ndarray,
+    pbc: bool | Sequence[bool] | np.ndarray = True,
 ) -> float:
-    """PBC minimum-image Euclidean distance between two positions (orthorhombic).
+    """Minimum-image distance between two positions, for any cell.
 
-    Single-pair counterpart of `per_atom_displacement`: applies the same
-    per-axis minimum-image wrap to the separation vector and returns its norm.
+    Single-pair counterpart of `per_atom_displacement`.
 
     Parameters
     ----------
@@ -342,7 +342,9 @@ def minimum_image_distance(
     position_b : np.ndarray
         Shape (3,) second position.
     cell : np.ndarray
-        3x3 simulation cell (orthorhombic; row-wise lattice vectors).
+        3x3 simulation cell (row-wise lattice vectors).
+    pbc : bool or sequence of 3 bool
+        Which cell vectors are periodic.
 
     Returns
     -------
@@ -350,22 +352,21 @@ def minimum_image_distance(
         Minimum-image distance in Angstroms.
 
     """
-    dvec = position_b - position_a
-    cell_lengths = np.linalg.norm(cell, axis=1)
-    for i in range(3):
-        dvec[i] -= cell_lengths[i] * np.round(dvec[i] / cell_lengths[i])
-    return float(np.linalg.norm(dvec))
+    _, distance = minimum_image(
+        np.asarray(position_b) - np.asarray(position_a), cell, pbc
+    )
+    return distance
 
 
 def minimum_image_vector(
     position_a: np.ndarray,
     position_b: np.ndarray,
     cell: np.ndarray,
+    pbc: bool | Sequence[bool] | np.ndarray = True,
 ) -> np.ndarray:
-    """PBC minimum-image displacement vector position_b - position_a (orthorhombic).
+    """Minimum-image displacement vector position_b - position_a, for any cell.
 
-    Vector counterpart of `minimum_image_distance`: applies the same per-axis
-    minimum-image wrap to the separation vector and returns it unreduced.
+    Vector counterpart of `minimum_image_distance`.
 
     Parameters
     ----------
@@ -374,7 +375,9 @@ def minimum_image_vector(
     position_b : np.ndarray
         Shape (3,) second position.
     cell : np.ndarray
-        3x3 simulation cell (orthorhombic; row-wise lattice vectors).
+        3x3 simulation cell (row-wise lattice vectors).
+    pbc : bool or sequence of 3 bool
+        Which cell vectors are periodic.
 
     Returns
     -------
@@ -382,8 +385,7 @@ def minimum_image_vector(
         Shape (3,) minimum-image displacement vector in Angstroms.
 
     """
-    dvec = np.asarray(position_b, dtype=float) - np.asarray(position_a, dtype=float)
-    cell_lengths = np.linalg.norm(cell, axis=1)
-    for i in range(3):
-        dvec[i] -= cell_lengths[i] * np.round(dvec[i] / cell_lengths[i])
-    return dvec
+    vector, _ = minimum_image(
+        np.asarray(position_b) - np.asarray(position_a), cell, pbc
+    )
+    return vector

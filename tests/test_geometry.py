@@ -6,9 +6,12 @@ import numpy as np
 import pytest
 
 from pykmc.utils.geometry import (
+    compute_delr,
     minimum_image,
     minimum_image_distance,
+    minimum_image_vector,
     per_atom_displacement,
+    push_towards,
 )
 
 CELL = np.diag([10.0, 10.0, 10.0])
@@ -112,3 +115,31 @@ def test_minimum_image_distance_matches_per_atom_displacement() -> None:
     b = np.array([9.5, 0.3, 2.4])
     expected = per_atom_displacement(a[None, :].copy(), b[None, :].copy(), CELL)[0]
     assert minimum_image_distance(a, b, CELL) == pytest.approx(float(expected))
+
+
+@pytest.mark.parametrize("case", ["triclinic", "slab"])
+def test_helpers_use_shortest_image(case: str) -> None:
+    """The distance and displacement helpers use the shortest image in any cell.
+
+    Gap: every example is orthorhombic and periodic along x, y and z, so the
+    ratchets cannot see a helper that wraps each axis by the cell length.
+    """
+    cell, pbc = MINIMUM_IMAGE_CASES[case]
+    cell = np.array(cell, dtype=float)
+    rng = np.random.default_rng(1)
+    start = rng.uniform(-12.0, 12.0, (40, 3))
+    end = rng.uniform(-12.0, 12.0, (40, 3))
+    images, lengths = minimum_image(end - start, cell, pbc)
+
+    np.testing.assert_allclose(per_atom_displacement(start, end, cell, pbc), lengths)
+    assert compute_delr(start, end, cell, pbc) == pytest.approx(lengths.max())
+    assert minimum_image_distance(start[0], end[0], cell, pbc) == pytest.approx(
+        lengths[0]
+    )
+    np.testing.assert_allclose(
+        minimum_image_vector(start[0], end[0], cell, pbc), images[0]
+    )
+    # push_towards moves a fraction of the way along the shortest image
+    pushed = push_towards(start, end, 0.25, cell, pbc)
+    moved, _ = minimum_image(pushed - start, cell, pbc)
+    np.testing.assert_allclose(moved, 0.25 * images, atol=1e-9)
