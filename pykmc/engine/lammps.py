@@ -8,7 +8,6 @@ from typing import Protocol
 from .base import Engine
 from ase.cell import Cell
 from ase.data import atomic_masses, atomic_numbers
-from ase.geometry import find_mic
 
 try:
     from mpi4py import MPI
@@ -25,6 +24,7 @@ from ..activevolume.active_volume import (
     position_results_AV,
 )
 from ..atomic_environment import AtomicEnvironment
+from ..utils.geometry import minimum_image
 from ..result import (
     ErrorInfo,
     EventSearchOutput,
@@ -614,7 +614,7 @@ class LammpsEngine(Engine):
                         box = self._positions_from_lammps(
                             np.array([[lx, 0, 0], [xy, ly, 0], [xz, yz, lz]])
                         )
-                        _, dist = find_mic(
+                        _, dist = minimum_image(
                             min1positions - saddlepositions, box, pbc=periodicity
                         )
                         index_move = np.argmax(dist)

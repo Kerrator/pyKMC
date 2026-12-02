@@ -301,8 +301,8 @@ def unwrap_relative_to(
 
     A single-snapshot, reference-relative unwrap (not the trajectory unwrap
     that reconstructs continuous paths across many frames). Thin wrapper
-    around `ase.geometry.find_mic`, so it works for orthorhombic and
-    triclinic cells alike.
+    around `minimum_image`, so it works for orthorhombic and triclinic cells
+    alike.
 
     Parameters
     ----------
@@ -313,7 +313,7 @@ def unwrap_relative_to(
     cell : np.ndarray
         3x3 simulation cell (row-wise lattice vectors).
     pbc : bool
-        Periodic boundary conditions, forwarded to `find_mic`.
+        Periodic boundary conditions, forwarded to `minimum_image`.
 
     Returns
     -------
@@ -321,7 +321,7 @@ def unwrap_relative_to(
         Shape (N, 3) unwrapped positions.
 
     """
-    vectors, _ = ase.geometry.find_mic(positions - reference_position, cell, pbc=pbc)
+    vectors, _ = minimum_image(positions - reference_position, cell, pbc)
     return reference_position + vectors
 
 

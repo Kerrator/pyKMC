@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from typing import Protocol, Sequence
 
 import numpy as np
-from ase.geometry import find_mic
 
+from ...utils.geometry import minimum_image
 from .base import RegionStrategy
 
 
@@ -86,7 +86,7 @@ class Sphere(RegionStrategy):
         diff = positions - self.center(positions)
         if cell is None:
             return np.linalg.norm(diff, axis=1)
-        _, dists = find_mic(diff, cell, pbc=True)
+        _, dists = minimum_image(diff, cell)
         return dists
 
     def contains(
