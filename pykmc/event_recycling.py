@@ -91,7 +91,9 @@ class DistanceRecycling(Recycling):
 
         # Per-atom displacement magnitudes pre → post (PBC minimum-image).
         # Vectorized over the whole system; we'll index by atom_index below.
-        disp = per_atom_displacement(positions_pre, system.positions, system.cell)
+        disp = per_atom_displacement(
+            positions_pre, system.positions, system.cell, system.pbc
+        )
 
         # Reference point for the distance check: the just-executed event's
         # central atom (post-execution position).
@@ -113,7 +115,10 @@ class DistanceRecycling(Recycling):
             # executed event (PBC minimum-image).
             if (
                 minimum_image_distance(
-                    executed_pos, system.positions[atom_idx], system.cell
+                    executed_pos,
+                    system.positions[atom_idx],
+                    system.cell,
+                    system.pbc,
                 )
                 <= self.distance_thr
             ):

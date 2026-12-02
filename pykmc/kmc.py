@@ -426,7 +426,10 @@ class KMC:
 
             # Atomic displacements since the previous step
             step_disp = per_atom_displacement(
-                step_start_positions, self.system.positions, self.system.cell
+                step_start_positions,
+                self.system.positions,
+                self.system.cell,
+                self.system.pbc,
             )
             moved = step_disp > self.config.control.disp_thr
 

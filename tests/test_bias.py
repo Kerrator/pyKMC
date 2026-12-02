@@ -45,6 +45,7 @@ def make_system(positions: np.ndarray, cell: np.ndarray | None = None):
     system = MagicMock()
     system.positions = np.asarray(positions, dtype=float)
     system.cell = np.eye(3) * 1000.0 if cell is None else np.asarray(cell, dtype=float)
+    system.pbc = np.array([True, True, True])
     return system
 
 
