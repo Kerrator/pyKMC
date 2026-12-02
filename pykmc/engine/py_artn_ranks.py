@@ -1,4 +1,4 @@
-"""Rank-local forces and vector operations for one faithful ARTn search.
+"""Rank-local forces and vector operations for one faithful Python ARTn search.
 
 Each rank keeps the movable rows it owned at the start, its home rows, for the
 whole search. LAMMPS may move an atom to another rank at any force call, so each
@@ -16,12 +16,12 @@ import numpy as np
 from ase.cell import Cell
 from mpi4py import MPI
 
-from ..artn import (
+from ..py_artn import (
     DrawOrder,
     NumpyVectorSpace,
     _draw_rows,
     _wrap_result_positions,
-    artn_search,
+    py_artn_search,
 )
 from ..config import (
     search_pair_style,
@@ -156,7 +156,7 @@ class DistributedSpace(NumpyVectorSpace):
         """Assemble on rank zero the result geometries that are set, in pyKMC order.
 
         ``result`` is a :class:`~pykmc.dimer.DimerResult` or a
-        :class:`~pykmc.artn.RefineResult`; fields it lacks are skipped.
+        :class:`~pykmc.py_artn.RefineResult`; fields it lacks are skipped.
         """
         names = [
             k
@@ -340,12 +340,12 @@ def distributed_search(
     central: int,
     seed: int,
     options: dict[str, Any],
-    core: Callable[..., Any] = artn_search,
+    core: Callable[..., Any] = py_artn_search,
 ) -> Any:
-    """Run the ARTn core on each rank's home rows and return the result on rank zero.
+    """Run the Python ARTn core on each rank's home rows and return the result on rank zero.
 
-    ``core`` is called as :func:`pykmc.artn.artn_search` is, on the home rows,
-    with ``options`` as keywords; :func:`pykmc.artn.artn_refine` comes through
+    ``core`` is called as :func:`pykmc.py_artn.py_artn_search` is, on the home rows,
+    with ``options`` as keywords; :func:`pykmc.py_artn.py_artn_refine` comes through
     a wrapper that takes ``seeds`` among them. A full-system ``minimum`` in
     ``options`` is cut to the home rows.
     """
@@ -353,14 +353,14 @@ def distributed_search(
 
     comm = worker.comm
     if comm is None:
-        raise ValueError("distributed ARTn requires the worker communicator")
+        raise ValueError("distributed Python ARTn requires the worker communicator")
     positions = np.asarray(positions, dtype=float)
     types = np.asarray(types)
     cell = Cell(cell)
     pbc = np.asarray(pbc, dtype=bool)
     n = len(positions)
     if positions.shape != (n, 3) or n == 0 or types.shape != (n,) or pbc.shape != (3,):
-        raise ValueError("invalid ARTn system shape")
+        raise ValueError("invalid Python ARTn system shape")
     if not 0 <= central < n:
         raise ValueError("central_atom is not an atom index")
     movable = np.asarray(movable).ravel()
@@ -410,7 +410,7 @@ def distributed_search(
             engine = LammpsEngine(
                 worker.config,
                 worker.comm,
-                engine_id=f"artn.{name}.{worker.engine_id}",
+                engine_id=f"py_artn.{name}.{worker.engine_id}",
                 search_instance=True,
             )
             resources.callback(engine.close)

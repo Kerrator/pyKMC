@@ -68,7 +68,7 @@ callback call:
   pARTn's ``lpush_final = .false.`` in refinement, the search ends at the
   saddle instead.
 
-:func:`artn_refine` refines a known saddle as pyKMC's ``partn_refine`` does
+:func:`py_artn_refine` refines a known saddle as pyKMC's ``partn_refine`` does
 with pARTn: up to one search per seed from the same start, each stopping at the
 saddle, until one ends within ``delr_sad_thr`` of the start. Each attempt starts
 fresh, with its own seed, a random first Lanczos vector and the ``nperp`` list
@@ -163,8 +163,8 @@ __all__ = [
     "NumpyVectorSpace",
     "RefineAttempt",
     "RefineResult",
-    "artn_refine",
-    "artn_search",
+    "py_artn_refine",
+    "py_artn_search",
     "perp_limits",
 ]
 
@@ -416,7 +416,7 @@ def perp_limits(
     return ([nperp] if nperp != -1 else []) + given[:n] + [given[n - 1]]
 
 
-def artn_search(
+def py_artn_search(
     positions: np.ndarray,
     cell: np.ndarray,
     pbc: np.ndarray,
@@ -1071,7 +1071,7 @@ def artn_search(
 
 
 class RefineAttempt(NamedTuple):
-    """One attempt of :func:`artn_refine`.
+    """One attempt of :func:`py_artn_refine`.
 
     Attributes
     ----------
@@ -1140,7 +1140,7 @@ class RefineResult(NamedTuple):
     prerelax_iterations: Optional[int] = None
 
 
-def artn_refine(
+def py_artn_refine(
     positions: np.ndarray,
     cell: np.ndarray,
     pbc: np.ndarray,
@@ -1157,7 +1157,7 @@ def artn_refine(
 ) -> RefineResult:
     """Refine a saddle from a start near it, one attempt per seed.
 
-    Each attempt is one :func:`artn_search` from ``positions`` that stops at
+    Each attempt is one :func:`py_artn_search` from ``positions`` that stops at
     the saddle, with ``options`` (pyKMC passes the ``[pARTn]`` ``r_*``
     values) and that attempt's seed. It starts fresh: a random first Lanczos
     vector from its seed and the ``nperp`` list from the start. The first
@@ -1169,7 +1169,7 @@ def artn_refine(
     Parameters
     ----------
     positions, cell, pbc, movable, central_atom, energy_and_forces
-        As for :func:`artn_search`; ``positions`` is the start, normally the
+        As for :func:`py_artn_search`; ``positions`` is the start, normally the
         reference saddle with the other atoms relaxed around it.
     seeds : Sequence[int]
         One seed per attempt; their number is the most attempts.
@@ -1182,12 +1182,12 @@ def artn_refine(
         energy is then the callback's energy there, taken once a saddle is
         accepted, so that saddle and start come from the same callback.
     attempt_options : Optional[Sequence[Mapping[str, Any]]]
-        Keyword options of :func:`artn_search` for each attempt in order,
+        Keyword options of :func:`py_artn_search` for each attempt in order,
         over ``options``, such as ``first_lanczos_vector`` and
         ``nperp_start`` to replay pARTn's carried state. Fewer entries than
         seeds leave the later attempts as they are.
     **options
-        Keyword options of :func:`artn_search`, the same for every attempt.
+        Keyword options of :func:`py_artn_search`, the same for every attempt.
 
     Returns
     -------
@@ -1215,7 +1215,7 @@ def artn_refine(
     attempts: list[RefineAttempt] = []
     for k, seed in enumerate(seeds):
         given = {**options, **(extra[k] if k < len(extra) else {})}
-        raw = artn_search(
+        raw = py_artn_search(
             positions,
             cell,
             pbc,

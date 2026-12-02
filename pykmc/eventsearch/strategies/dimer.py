@@ -140,7 +140,7 @@ class DimerStrategy(EventSearchStrategy):
 
 
 def movable_atom_indices(config: Any, central_atom: int, system: Any) -> np.ndarray:
-    """Return the atoms a dimer or ARTn search, or an ARTn refinement, may move.
+    """Return the atoms a dimer or Python ARTn search, or a Python ARTn refinement, may move.
 
     Those within `rmov` of the central atom (minimum image) with the active
     volume on, every atom with it off, and in both cases none of
@@ -182,7 +182,7 @@ def dimer_search_result(
     delr_threshold: float,
     backend: str = "dimer",
 ) -> Result[EventSearchOutput, ErrorInfo]:
-    """Turn one dimer (or ARTn) search's raw output into an event search result.
+    """Turn one dimer (or Python ARTn) search's raw output into an event search result.
 
     A failed search gives ``EVENT_NOT_FOUND`` with ``(1, reason)`` as details.
     A saddle whose minima are both farther than ``delr_threshold`` from the
@@ -205,8 +205,8 @@ def dimer_search_result(
     delr_threshold : float
         ``eventsearch.delr_thr``.
     backend : str
-        Backend name for the details: ``"dimer"``, or ``"artn"`` for pyKMC's
-        ARTn core, which returns the same fields.
+        Backend name for the details: ``"dimer"``, or ``"py_artn"`` for pyKMC's
+        Python ARTn core, which returns the same fields.
 
     Returns
     -------

@@ -27,16 +27,16 @@ lammps = pytest.importorskip("lammps")
 
 from mpi4py import MPI  # noqa: E402
 
-import pykmc.artn  # noqa: E402
+import pykmc.py_artn  # noqa: E402
 from pykmc.atomic_environment import frozen_atom_indices  # noqa: E402
 from pykmc.config import PartnConfig, RegionConfig  # noqa: E402
 from pykmc.engine import lammps as lammps_engine  # noqa: E402
-from pykmc.engine.artn_search import ArtnSearchExtension  # noqa: E402
+from pykmc.engine.py_artn_search import PyArtnSearchExtension  # noqa: E402
 from pykmc.engine.lammps import LammpsEngine  # noqa: E402
-from pykmc.eventsearch.strategies.artn import artn_refine_options  # noqa: E402
+from pykmc.eventsearch.strategies.py_artn import py_artn_refine_options  # noqa: E402
 from pykmc.eventsearch.strategies.dimer import movable_atom_indices  # noqa: E402
 
-from .test_engine_artn_search import AV_RADII, _av_sets, _close, _search  # noqa: E402
+from .test_engine_py_artn_search import AV_RADII, _av_sets, _close, _search  # noqa: E402
 from .test_engine_dimer_search import (  # noqa: E402, F401 (fixtures)
     _make_engine,
     _minimum_image,
@@ -46,7 +46,7 @@ from .test_engine_dimer_search import (  # noqa: E402, F401 (fixtures)
 
 # The rcut atoms: the central atom and its first shell.
 RCUT = 2.7
-REFINE_OPTIONS = artn_refine_options(PartnConfig())
+REFINE_OPTIONS = py_artn_refine_options(PartnConfig())
 SEEDS = [1, 2, 3]
 DELR_SAD_THR = 0.5
 
@@ -61,7 +61,7 @@ def hop(eam_config, vacancy):  # noqa: ANN001, ANN201, F811
         vacancy.types,
         vacancy.cell,
         vacancy.pbc,
-        ArtnSearchExtension,
+        PyArtnSearchExtension,
     )
     try:
         result = _search(engine, vacancy)
@@ -94,7 +94,7 @@ def _frozen(system, saddle) -> np.ndarray:  # noqa: ANN001
 
 
 @pytest.mark.parametrize("path", ["full", "av"])
-def test_artn_refinement_keeps_frozen_atoms(  # noqa: D103
+def test_py_artn_refinement_keeps_frozen_atoms(  # noqa: D103
     eam_config,  # noqa: ANN001, F811
     vacancy,  # noqa: ANN001, F811
     hop,  # noqa: ANN001
@@ -111,7 +111,7 @@ def test_artn_refinement_keeps_frozen_atoms(  # noqa: D103
     saddle_idx = np.flatnonzero(distance <= RCUT)
     assert not np.isin(frozen, saddle_idx).any()
 
-    # The movable set and options as submit_artn_refine builds them.
+    # The movable set and options as submit_py_artn_refine builds them.
     rmov, ract = AV_RADII
     region = RegionConfig(indices=frozen.tolist())
     config = SimpleNamespace(
@@ -130,14 +130,14 @@ def test_artn_refinement_keeps_frozen_atoms(  # noqa: D103
     else:
         local = frozen
 
-    real = pykmc.artn.artn_refine
+    real = pykmc.py_artn.py_artn_refine
     seen = {}
 
     def recording(positions, cell, pbc, mask, central, seeds, query, **kwargs):  # noqa: ANN001, ANN003, ANN202
         seen.update(start=positions.copy(), mask=mask.copy())
         return real(positions, cell, pbc, mask, central, seeds, query, **kwargs)
 
-    monkeypatch.setattr("pykmc.engine.artn_search.run_refine", recording)
+    monkeypatch.setattr("pykmc.engine.py_artn_search.run_refine", recording)
     engine = _make_engine(
         eam_config,
         None,
@@ -145,10 +145,10 @@ def test_artn_refinement_keeps_frozen_atoms(  # noqa: D103
         vacancy.types,
         vacancy.cell,
         vacancy.pbc,
-        ArtnSearchExtension,
+        PyArtnSearchExtension,
     )
     try:
-        result = engine.artn_refine(
+        result = engine.py_artn_refine(
             positions=minimum,
             types=vacancy.types,
             cell=vacancy.cell,

@@ -242,12 +242,12 @@ def _av_config(rmov: float, frozen: list[int] | None = None) -> SimpleNamespace:
         frozen_atoms = RegionConfig(indices=frozen)
     return SimpleNamespace(
         control=SimpleNamespace(active_volume=rmov is not None),
-        activevolume=SimpleNamespace(rmov=rmov, ract=12.0, artn_forces="full"),
+        activevolume=SimpleNamespace(rmov=rmov, ract=12.0, py_artn_forces="full"),
         atomicenvironment=SimpleNamespace(rcut=6.5),
         eventsearch=SimpleNamespace(delr_thr=0.5, refine_style="partn"),
         dimer=SimpleNamespace(model_dump=lambda: {"start_radius": 3.0}),
         frozen_atoms=frozen_atoms,
-        artn_force_region="full",
+        py_artn_force_region="full",
     )
 
 

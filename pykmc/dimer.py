@@ -227,7 +227,7 @@ class DimerResult(NamedTuple):
         Seed of the starting direction.
     delr_sad : Optional[float]
         3N minimum-image distance from the start to the saddle, Å, pARTn's
-        ``delr_sad``. Set by the ARTn core once it reaches a saddle; the
+        ``delr_sad``. Set by the Python ARTn core once it reaches a saddle; the
         dimer leaves it None.
 
     """

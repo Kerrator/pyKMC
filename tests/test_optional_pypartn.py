@@ -48,13 +48,13 @@ def no_pypartn(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_pykmc_and_its_lammps_engine_import_without_pypartn() -> None:
-    """The engine, the active-volume setup and the ARTn extension import."""
+    """The engine, the active-volume setup and the Python ARTn extension import."""
     code = _NO_PYPARTN + (
         "import pykmc, pykmc.engine.lammps, pykmc.activevolume.active_volume, "
-        "pykmc.engine.artn_search; "
+        "pykmc.engine.py_artn_search; "
         "from pykmc.engine.lammps import LammpsEngine; "
         "from pykmc.activevolume.active_volume import define_AV, partn_search_AV; "
-        "from pykmc.engine.artn_search import ArtnSearchExtension; "
+        "from pykmc.engine.py_artn_search import PyArtnSearchExtension; "
         "assert sys.modules['pypARTn'] is None"
     )
     subprocess.run([sys.executable, "-c", code], check=True, cwd=ROOT)
@@ -64,8 +64,8 @@ def test_pykmc_and_its_lammps_engine_import_without_pypartn() -> None:
     "style, refine_style, needs",
     [
         ("partn", None, "style = partn and refine_style = partn (the default)"),
-        ("partn", "artn", "style = partn runs"),
-        ("artn", None, "refine_style = partn (the default)"),
+        ("partn", "py_artn", "style = partn runs"),
+        ("py_artn", None, "refine_style = partn (the default)"),
         ("dimer", "partn", "refine_style = partn runs"),
     ],
 )
@@ -79,12 +79,12 @@ def test_a_config_that_needs_partn_fails_naming_pypartn(
     assert needs in str(err.value)
 
 
-@pytest.mark.parametrize("style", ["artn", "dimer"])
-def test_refine_style_artn_needs_no_pypartn(
+@pytest.mark.parametrize("style", ["py_artn", "dimer"])
+def test_refine_style_py_artn_needs_no_pypartn(
     tmp_path: Path, no_pypartn: None, style: str
 ) -> None:
-    """With refine_style = artn, style = artn or dimer passes the check."""
-    check_pypartn(Config.from_ini_file(_input(tmp_path, style, "artn")))
+    """With refine_style = py_artn, style = py_artn or dimer passes the check."""
+    check_pypartn(Config.from_ini_file(_input(tmp_path, style, "py_artn")))
 
 
 def test_with_pypartn_installed_partn_passes(
@@ -101,7 +101,9 @@ def test_run_stops_before_any_engine_starts(
     """run.main refuses a pARTn input before it builds the engine factory."""
     built = []
     monkeypatch.setattr(run, "EngineManagerFactory", lambda **kw: built.append(kw))
-    monkeypatch.setattr(sys, "argv", ["pykmc", "-in", _input(tmp_path, "artn", None)])
+    monkeypatch.setattr(
+        sys, "argv", ["pykmc", "-in", _input(tmp_path, "py_artn", None)]
+    )
     with pytest.raises(ValueError, match="pypARTn"):
         run.main()
     assert built == []

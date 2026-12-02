@@ -1,9 +1,9 @@
-"""Step replay of pARTn v1.1.0 recordings through the ARTn core (no LAMMPS).
+"""Step replay of pARTn v1.1.0 recordings through the Python ARTn core (no LAMMPS).
 
 The recorded tests replay issue 02's eight recordings from
-``tests/data/artn_step_replay`` (see its README): all eight cut to the
+``tests/data/py_artn_step_replay`` (see its README): all eight cut to the
 initial-push window, search 0 through its first Lanczos block.
-``PYKMC_ARTN_RECORDINGS`` names a folder of full recordings to read instead
+``PYKMC_PY_ARTN_RECORDINGS`` names a folder of full recordings to read instead
 (611 MB, outside git). The Lanczos block tests skip a recording cut before its
 first block ends, so without the full set they run on search 0 only.
 The synthetic tests check the harness itself on a recording the core makes on
@@ -17,9 +17,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import pykmc.artn as artn
+import pykmc.py_artn as py_artn
 
-from .artn_replay import (
+from .py_artn_replay import (
     CORE_BLOCKS,
     RECORDINGS_ENV,
     ROUND_OFF_GROWTH,
@@ -38,12 +38,12 @@ from .test_dimer import NO_PBC, OPEN_CELL, curved_valley, valley_start
 
 RECORDINGS = Path(
     os.environ.get(RECORDINGS_ENV)
-    or Path(__file__).parent / "data" / "artn_step_replay"
+    or Path(__file__).parent / "data" / "py_artn_step_replay"
 )
 
 
 def recorded(search: int) -> dict:
-    """One recording, from the replay set or ``PYKMC_ARTN_RECORDINGS``."""
+    """One recording, from the replay set or ``PYKMC_PY_ARTN_RECORDINGS``."""
     rec = load_recording(RECORDINGS / f"search{search}.npz")
     if search == 0:
         assert rec["search"] == 0 and holds_search(rec), "expected complete search 0"
@@ -190,7 +190,7 @@ def synthetic_recording(
         return energy, forces
 
     push, first = rng.random((n, 3)) - 0.5, rng.random((n, 3)) - 0.5
-    artn.artn_search(
+    py_artn.py_artn_search(
         x0,
         OPEN_CELL,
         NO_PBC,

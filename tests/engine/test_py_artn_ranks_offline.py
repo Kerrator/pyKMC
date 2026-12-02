@@ -13,9 +13,9 @@ import pytest
 from mpi4py import MPI
 
 from pykmc import Config, System
-from pykmc.artn import NumpyVectorSpace, artn_search
+from pykmc.py_artn import NumpyVectorSpace, py_artn_search
 from pykmc.dimer import DimerResult
-from pykmc.engine.artn_ranks import DistributedSpace, OwnedRows, RankForces
+from pykmc.engine.py_artn_ranks import DistributedSpace, OwnedRows, RankForces
 from pykmc.engine.dimer_forces import _crop_selection, _interaction_bound
 from pykmc.event_table import ReferenceEventTable
 from pykmc.eventsearch import EventSearch
@@ -140,7 +140,7 @@ def test_partitioned_core_search(limit: int) -> None:
     x = valley_start(2)
     mask = np.ones(2, bool)
     options = dict(nevalf_max=limit, push_mode="list", push_step_size=0.3)
-    serial = artn_search(x, OPEN_CELL, NO_PBC, mask, 0, 5, curved_valley, **options)
+    serial = py_artn_search(x, OPEN_CELL, NO_PBC, mask, 0, 5, curved_valley, **options)
 
     def run(comm: ThreadComm) -> Any:
         ids = np.flatnonzero(np.arange(len(x)) == comm.rank)
@@ -150,7 +150,7 @@ def test_partitioned_core_search(limit: int) -> None:
             e, f = curved_valley(local)
             return comm.allreduce(e, MPI.SUM), f
 
-        local = artn_search(
+        local = py_artn_search(
             x[ids], OPEN_CELL, NO_PBC, mask[ids], 0, 5, query, vectors=vec, **options
         )
         return vec.collect_result(local, OPEN_CELL, NO_PBC)
@@ -194,7 +194,7 @@ def test_nonfinite_on_one_rank_and_partial_results() -> None:
                 f[0, 0] = np.nan
             return 0.0, f
 
-        out = artn_search(
+        out = py_artn_search(
             x[home], OPEN_CELL, NO_PBC, mask[home], 0, 5, query, vectors=vec
         )
         assert out.reason == "non_finite_force" and out.force_calls_total == 1
@@ -346,7 +346,7 @@ def test_worker_dispatch_with_frozen_atoms(
 ) -> None:
     """Call the worker operation with a frozen Lanczos row; reject missing atoms."""
     import sys
-    from pykmc.engine.artn_search import ArtnSearchExtension
+    from pykmc.engine.py_artn_search import PyArtnSearchExtension
 
     start = valley_start(3)
     mask = np.array([True, False, True])
@@ -447,7 +447,7 @@ def test_worker_dispatch_with_frozen_atoms(
     )
 
     def invoke(comm: ThreadComm) -> Any:
-        ext = ArtnSearchExtension(
+        ext = PyArtnSearchExtension(
             SimpleNamespace(
                 comm=comm,
                 config=SimpleNamespace(pair_style="eam/fs"),
@@ -457,7 +457,7 @@ def test_worker_dispatch_with_frozen_atoms(
         )
         if case == "missing":
             with pytest.raises(ValueError, match="did not create every atom"):
-                ext.artn_search(
+                ext.py_artn_search(
                     start,
                     ["Fe"] * len(start),
                     OPEN_CELL,
@@ -468,7 +468,7 @@ def test_worker_dispatch_with_frozen_atoms(
                     opts,
                 )
             return None
-        return ext.artn_search(
+        return ext.py_artn_search(
             start,
             ["Fe"] * len(start),
             OPEN_CELL,
@@ -488,7 +488,7 @@ def test_worker_dispatch_with_frozen_atoms(
         reference.append(x.copy())
         return curved_valley(x)
 
-    serial = artn_search(
+    serial = py_artn_search(
         start,
         OPEN_CELL,
         NO_PBC,
@@ -556,7 +556,7 @@ def test_assembled_periodic_endpoints_reach_the_catalogue(
     future.set_result(result)
     manager = Mock()
     manager.submit.return_value = future
-    search = EventSearch.create("artn", config=config)
+    search = EventSearch.create("py_artn", config=config)
     search.execute([mover], system, manager, Mock())
     table = ReferenceEventTable(config)
     (added,) = table.add_events(search.get_successes_results())
@@ -585,19 +585,19 @@ def test_one_rank_worker_reuses_neighbor_lists_by_default(
     monkeypatch: pytest.MonkeyPatch, pair_style: str, options: dict, expected: bool
 ) -> None:
     """A one-rank worker reuses neighbor lists for eam/alloy and eam/fs, as the dimer."""
-    from pykmc.engine.artn_search import ArtnSearchExtension
+    from pykmc.engine.py_artn_search import PyArtnSearchExtension
 
     engine = Mock()
     engine.comm = None
     engine.config.pair_style = pair_style
-    extension = ArtnSearchExtension(engine)
+    extension = PyArtnSearchExtension(engine)
     seen = {}
 
     def search(core: Callable, *args: Any) -> None:
         seen["options"] = args[-1]
 
     monkeypatch.setattr(extension, "_search", search)
-    extension.artn_search(
+    extension.py_artn_search(
         np.zeros((1, 3)), ["Fe"], np.eye(3), [True] * 3, [0], 0, 1, options
     )
     assert seen["options"]["reuse_neighbor_list"] is expected

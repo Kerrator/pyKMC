@@ -6,13 +6,13 @@
     "--update never rewrites this file."
   ],
   "variants": {
-    "Ni_fcc_2047at_monovacancy+artn": {
+    "Ni_fcc_2047at_monovacancy+py_artn": {
       "about": "pyKMC's Python ARTn for the search and the refinement, a run seed, and one frozen atom (617, 9.6 A from the vacancy, outside the atoms an event moves in these 3 steps). nsearch 20: with 10, about 1 seeded run in 10 finds no event at step 1.",
       "base": "Ni_fcc_2047at_monovacancy",
       "set": {
         "EventSearch": {
-          "style": "artn",
-          "refine_style": "artn",
+          "style": "py_artn",
+          "refine_style": "py_artn",
           "nsearch": 20
         },
         "Frozen_Atoms": {
@@ -25,13 +25,13 @@
         3
       ]
     },
-    "Ni_fcc_4000at_monovacancy+sia+artn": {
-      "about": "The shipped active-volume example (active_volume = True) with pyKMC's Python ARTn for the search and the refinement, and a run seed. On a CPU search instance its force region is the full system with the atoms beyond rmov held fixed (artn_forces unset).",
+    "Ni_fcc_4000at_monovacancy+sia+py_artn": {
+      "about": "The shipped active-volume example (active_volume = True) with pyKMC's Python ARTn for the search and the refinement, and a run seed. On a CPU search instance its force region is the full system with the atoms beyond rmov held fixed (py_artn_forces unset).",
       "base": "Ni_fcc_4000at_monovacancy+sia",
       "set": {
         "EventSearch": {
-          "style": "artn",
-          "refine_style": "artn"
+          "style": "py_artn",
+          "refine_style": "py_artn"
         }
       },
       "seeds": [
@@ -49,7 +49,7 @@
         },
         "EventSearch": {
           "style": "dimer",
-          "refine_style": "artn",
+          "refine_style": "py_artn",
           "nsearch": 20
         },
         "Dimer": {

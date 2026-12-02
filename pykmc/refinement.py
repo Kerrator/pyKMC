@@ -1,7 +1,7 @@
 """Module implementing the Refinement class that deals with the event refinement procedure.
 
 `[EventSearch] refine_style` picks the refiner: pARTn (``partn_refine``) or
-pyKMC's ARTn (``artn_refine``, through :func:`submit_artn_refine`, which the
+pyKMC's ARTn (``py_artn_refine``, through :func:`submit_py_artn_refine`, which the
 basin's refinement uses too).
 """
 
@@ -14,8 +14,8 @@ from .neighbors_list import NeighborsList
 from .log import LogKMC
 from .atomic_environment import AtomicEnvironment, frozen_atom_indices
 from .manager import Manager
-from .artn import RefineResult
-from .eventsearch.strategies.artn import artn_refine_options
+from .py_artn import RefineResult
+from .eventsearch.strategies.py_artn import py_artn_refine_options
 from .eventsearch.strategies.dimer import _then, movable_atom_indices
 from types import SimpleNamespace
 from typing import Any, Optional
@@ -30,7 +30,7 @@ _REFINE_SPAWN_KEY = 1
 
 
 def refine_seed_stream(seed: Optional[int]) -> np.random.Generator:
-    """Return the stream the ARTn refiner draws its seeds from.
+    """Return the stream the Python ARTn refiner draws its seeds from.
 
     A child of `[Control] seed` of its own (NumPy ``SeedSequence`` spawn key
     1), not the run-wide `random` stream, so drawing refinement seeds shifts
@@ -41,7 +41,7 @@ def refine_seed_stream(seed: Optional[int]) -> np.random.Generator:
     )
 
 
-def submit_artn_refine(
+def submit_py_artn_refine(
     manager: Manager,
     config: Config,
     seed_stream: np.random.Generator,
@@ -53,7 +53,7 @@ def submit_artn_refine(
     saddle_idx: Any,
     saddle_positions: np.ndarray,
 ) -> concurrent.futures.Future:
-    """Submit one `artn_refine` operation and return its future `Result`.
+    """Submit one `py_artn_refine` operation and return its future `Result`.
 
     The seeds, ``r_max_attempts`` of them, are drawn here from
     ``seed_stream``, on rank 0 in submit order, so they do not depend on the
@@ -97,11 +97,11 @@ def submit_artn_refine(
         int(seed)
         for seed in seed_stream.integers(0, 2**32, size=config.partn.r_max_attempts)
     ]
-    options = artn_refine_options(config.partn)
+    options = py_artn_refine_options(config.partn)
     relax_radius = None
     if config.control.active_volume:
         av = config.activevolume
-        if config.artn_force_region == "av":
+        if config.py_artn_force_region == "av":
             options["av_radii"] = (av.rmov, av.ract)
             if config.frozen_atoms is not None:
                 options["av_frozen"] = frozen_atom_indices(
@@ -109,7 +109,7 @@ def submit_artn_refine(
                 )
         else:
             relax_radius = av.rmov
-    future = manager.artn_refine(
+    future = manager.py_artn_refine(
         positions=positions,
         types=types,
         cell=cell,
@@ -125,16 +125,16 @@ def submit_artn_refine(
     )
     return _then(
         future,
-        lambda raw: artn_refine_result(
+        lambda raw: py_artn_refine_result(
             raw, int(central_atom_idx), config.partn.verbosity
         ),
     )
 
 
-def artn_refine_result(
+def py_artn_refine_result(
     raw: RefineResult, central_atom_idx: int, verbosity: int = 0
 ) -> Result[EventRefinementOutput, ErrorInfo]:
-    """Turn the ARTn refiner's result into a refinement `Result`.
+    """Turn the Python ARTn refiner's result into a refinement `Result`.
 
     At positive `[pARTn] verbosity` the debug log has one line per attempt:
     its seed, its end, ``delr_sad`` and force calls.
@@ -143,7 +143,7 @@ def artn_refine_result(
     if verbosity > 0 and logger.isEnabledFor(logging.DEBUG):
         for number, attempt in enumerate(raw.attempts, start=1):
             logger.debug(
-                "ARTn refinement atom %d attempt %d seed %d: %s, delr_sad=%s A, "
+                "Python ARTn refinement atom %d attempt %d seed %d: %s, delr_sad=%s A, "
                 "%d force calls",
                 central_atom_idx,
                 number,
@@ -169,7 +169,7 @@ def artn_refine_result(
             variables={
                 "central_atom": central_atom_idx,
                 "delr_sad": raw.delr_sad,
-                "refiner": "artn",
+                "refiner": "py_artn",
                 "seeds": [attempt.seed for attempt in raw.attempts],
             },
         )
@@ -195,7 +195,7 @@ class Refinement:
         The engine to use for the refinement.
     refine_seeds : Optional[np.random.Generator]
         The run's refinement seed stream (:func:`refine_seed_stream`), needed
-        with `refine_style = artn`.
+        with `refine_style = py_artn`.
 
     """
 
@@ -217,8 +217,8 @@ class Refinement:
         self.manager = manager
         self.refine_seeds = refine_seeds
         self.results = None
-        if config.eventsearch.refine_style == "artn" and refine_seeds is None:
-            raise ValueError("refine_style = artn needs the run's refinement seeds")
+        if config.eventsearch.refine_style == "py_artn" and refine_seeds is None:
+            raise ValueError("refine_style = py_artn needs the run's refinement seeds")
 
     def execute(
         self,
@@ -532,8 +532,8 @@ class Refinement:
                     # TODO : when AV, partn_refine needs the minimum positions to compute the initial energy with AV
                     # TODO : but this is the third parameter here, and without AV, the third parameter is the saddle positions.
                     # TODO : and with AV, you only need to send saddle positions in the rcut, while without we send all saddle positions, this is just too confusing
-                    if self.config.eventsearch.refine_style == "artn":
-                        f = submit_artn_refine(
+                    if self.config.eventsearch.refine_style == "py_artn":
+                        f = submit_py_artn_refine(
                             self.manager,
                             self.config,
                             self.refine_seeds,
@@ -586,12 +586,12 @@ class Refinement:
     def _barrier_given(self) -> bool:
         """Return whether the refiner returns the barrier itself as `E_saddle`.
 
-        pARTn does with the active volume on; the ARTn refiner always does.
+        pARTn does with the active volume on; the Python ARTn refiner always does.
         Otherwise `E_saddle` is the saddle's total energy.
         """
         return bool(
             self.config.control.active_volume
-            or self.config.eventsearch.refine_style == "artn"
+            or self.config.eventsearch.refine_style == "py_artn"
         )
 
     def check_refinement_energy(

@@ -1,10 +1,10 @@
-"""One ARTn saddle search or refinement as a worker operation.
+"""One Python ARTn saddle search or refinement as a worker operation.
 
-:class:`ArtnSearchExtension` adds the ``artn_search`` and ``artn_refine``
+:class:`PyArtnSearchExtension` adds the ``py_artn_search`` and ``py_artn_refine``
 operations to the dimer's worker extension. A single-rank worker uses the
 dimer's serial force path. On a multi-rank worker, each rank evaluates the
-forces on its own rows. The search uses :func:`pykmc.artn.artn_search`, the
-refinement :func:`pykmc.artn.artn_refine`. With the worker option
+forces on its own rows. The search uses :func:`pykmc.py_artn.py_artn_search`, the
+refinement :func:`pykmc.py_artn.py_artn_refine`. With the worker option
 ``av_radii`` the search runs instead on pARTn's active volume, built as
 ``partn_search`` builds it, so the forces are pARTn's; it runs on the
 worker's leader rank. Refinement uses the same instance and force path when
@@ -22,9 +22,9 @@ from ase.cell import Cell
 from ase.geometry import find_mic
 from mpi4py import MPI
 
-from ..artn import EnergyAndForces, RefineResult
-from ..artn import artn_refine as run_refine
-from ..artn import artn_search as run_artn
+from ..py_artn import EnergyAndForces, RefineResult
+from ..py_artn import py_artn_refine as run_refine
+from ..py_artn import py_artn_search as run_py_artn
 from ..config import (
     search_pair_style,
     supports_neighbor_reuse,
@@ -39,7 +39,7 @@ from .dimer_search import DimerSearchExtension, _movable_mask
 if TYPE_CHECKING:
     from .lammps import LammpsEngine
 
-__all__ = ["ArtnSearchExtension", "with_refiner"]
+__all__ = ["PyArtnSearchExtension", "with_refiner"]
 
 
 def with_refiner(
@@ -47,22 +47,22 @@ def with_refiner(
 ) -> list[type[EngineExtension]]:
     """Return the engine extensions a run needs, the refiner's included.
 
-    With ``refine_style = artn`` the ARTn extension is loaded whatever the
+    With ``refine_style = py_artn`` the Python ARTn extension is loaded whatever the
     search style; it extends the dimer's, so it takes the dimer's place.
     """
     extensions = list(extensions)
-    if refine_style != "artn" or any(
-        issubclass(ext, ArtnSearchExtension) for ext in extensions
+    if refine_style != "py_artn" or any(
+        issubclass(ext, PyArtnSearchExtension) for ext in extensions
     ):
         return extensions
-    kept = [ext for ext in extensions if not issubclass(ArtnSearchExtension, ext)]
-    return [*kept, ArtnSearchExtension]
+    kept = [ext for ext in extensions if not issubclass(PyArtnSearchExtension, ext)]
+    return [*kept, PyArtnSearchExtension]
 
 
-class ArtnSearchExtension(DimerSearchExtension):
-    """Run one ARTn search on all ranks of the worker."""
+class PyArtnSearchExtension(DimerSearchExtension):
+    """Run one Python ARTn search on all ranks of the worker."""
 
-    def artn_search(
+    def py_artn_search(
         self,
         positions: np.ndarray,
         types: list[str] | np.ndarray,
@@ -73,12 +73,12 @@ class ArtnSearchExtension(DimerSearchExtension):
         seed: int,
         options: Optional[Mapping[str, Any]] = None,
     ) -> Optional[DimerResult]:
-        """Run one ARTn search from ``positions`` and return what it found.
+        """Run one Python ARTn search from ``positions`` and return what it found.
 
         Arguments, errors and the result are as for
         :meth:`~pykmc.engine.dimer_search.DimerSearchExtension.dimer_search`,
-        with the ARTn core in place of the dimer's. ``options`` are keyword
-        options of :func:`pykmc.artn.artn_search` (the `[pARTn]` parameters it
+        with the Python ARTn core in place of the dimer's. ``options`` are keyword
+        options of :func:`pykmc.py_artn.py_artn_search` (the `[pARTn]` parameters it
         takes) plus the worker options ``reuse_neighbor_list`` and
         ``eam_force_crop``, and ``av_radii`` (default None). On any worker,
         ``reuse_neighbor_list`` is on by default for ``eam/alloy``,
@@ -95,7 +95,7 @@ class ArtnSearchExtension(DimerSearchExtension):
         Returns
         -------
         Optional[DimerResult]
-            The ARTn core's result on the leader rank, None on the other ranks.
+            The Python ARTn core's result on the leader rank, None on the other ranks.
 
         """
         search_options = dict(options or {})
@@ -119,7 +119,7 @@ class ArtnSearchExtension(DimerSearchExtension):
             )
         comm = self.engine.comm
         if comm is not None and comm.Get_size() > 1:
-            from .artn_ranks import distributed_search
+            from .py_artn_ranks import distributed_search
 
             return distributed_search(
                 cast("LammpsEngine", self.engine),
@@ -135,7 +135,7 @@ class ArtnSearchExtension(DimerSearchExtension):
 
         def core(*args: Any, **kwargs: Any) -> DimerResult:
             # The instance exists and holds this system once the core is called.
-            return run_artn(*args, masses=self._instance_masses(), **kwargs)
+            return run_py_artn(*args, masses=self._instance_masses(), **kwargs)
 
         return self._search(
             core,
@@ -149,7 +149,7 @@ class ArtnSearchExtension(DimerSearchExtension):
             search_options,
         )
 
-    def artn_refine(
+    def py_artn_refine(
         self,
         positions: np.ndarray,
         types: list[str] | np.ndarray,
@@ -174,7 +174,7 @@ class ArtnSearchExtension(DimerSearchExtension):
         so are the atoms outside ``movable`` (`[frozen_atoms]`). With
         ``relax_radius`` (``rmov`` with the active volume on), the atoms
         farther than it from the central atom are held too. Then
-        :func:`pykmc.artn.artn_refine` runs from the pre-relaxed positions on
+        :func:`pykmc.py_artn.py_artn_refine` runs from the pre-relaxed positions on
         the search's force path, one attempt per seed, and takes the start
         energy at ``positions``, the potential energy (``thermo_pe``) on the
         same instance as the saddle's, so the result's ``barrier`` is the
@@ -186,7 +186,7 @@ class ArtnSearchExtension(DimerSearchExtension):
         positions : np.ndarray
             The minimum, full system, (N, 3), Å, pyKMC atom order.
         types, cell, pbc, movable, central_atom
-            As for :meth:`artn_search`; ``movable`` is the core's movable set.
+            As for :meth:`py_artn_search`; ``movable`` is the core's movable set.
         saddle_idx : list[int] | np.ndarray
             The rcut atoms, which start at the reference saddle.
         saddle_positions : np.ndarray
@@ -199,8 +199,8 @@ class ArtnSearchExtension(DimerSearchExtension):
             Radius of the pre-relaxation around the central atom, Å; None
             relaxes every atom but the rcut atoms. Unused with ``av_radii``.
         options : Optional[Mapping[str, Any]]
-            Keyword options of :func:`pykmc.artn.artn_refine` and the worker
-            options of :meth:`artn_search`. ``av_radii = (rmov, ract)`` selects
+            Keyword options of :func:`pykmc.py_artn.py_artn_refine` and the worker
+            options of :meth:`py_artn_search`. ``av_radii = (rmov, ract)`` selects
             pARTn's active volume, and ``av_frozen`` holds the `[frozen_atoms]`
             in its buffer.
 
@@ -267,7 +267,7 @@ class ArtnSearchExtension(DimerSearchExtension):
         iterations = int(worker.lmp.extract_global("ntimestep")) - before
         start = worker.get_positions()
         if multi_rank:
-            from .artn_ranks import distributed_search
+            from .py_artn_ranks import distributed_search
 
             start = comm.bcast(start, root=0)
             result = distributed_search(
@@ -340,7 +340,7 @@ class ArtnSearchExtension(DimerSearchExtension):
         seed: int,
         options: dict[str, Any],
     ) -> Optional[DimerResult]:
-        """Run one ARTn search on pARTn's active volume, on the leader rank.
+        """Run one Python ARTn search on pARTn's active volume, on the leader rank.
 
         The serial instance is cleared and the active volume built on it as
         ``partn_search`` builds it
@@ -398,7 +398,7 @@ class ArtnSearchExtension(DimerSearchExtension):
                 frozen,
                 reuse,
             )
-            result = run_artn(
+            result = run_py_artn(
                 positions[atom_map],
                 cell,
                 np.ones(3, dtype=bool),
@@ -650,7 +650,7 @@ def _refine_core(
     seeds: list[int],
     **options: Any,
 ) -> RefineResult:
-    """Call :func:`pykmc.artn.artn_refine` as the rank driver calls a search."""
+    """Call :func:`pykmc.py_artn.py_artn_refine` as the rank driver calls a search."""
     return run_refine(
         positions, cell, pbc, movable, central_atom, seeds, energy_and_forces, **options
     )

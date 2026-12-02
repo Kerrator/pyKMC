@@ -92,7 +92,7 @@ class KMC:
         if self.config.control.seed is not None:
             random.seed(self.config.control.seed)
             np.random.seed(self.config.control.seed)
-        # The ARTn refiner's seeds: a child of the run seed that draws nothing
+        # The Python ARTn refiner's seeds: a child of the run seed that draws nothing
         # from the run-wide stream above.
         self.refine_seeds = refine_seed_stream(self.config.control.seed)
         self.loggers = None

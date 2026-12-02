@@ -207,17 +207,17 @@ class AtomicEnvironmentConfig(BaseModel):
 class EventSearchConfig(BaseModel):
     """Event search parameters."""
 
-    style: Literal["partn", "dimer", "artn"] = Field(
+    style: Literal["partn", "dimer", "py_artn"] = Field(
         ...,
         description="Method used to find events: 'partn', 'dimer' (requires both a "
-        "[Dimer] and a [pARTn] section), or 'artn' (pyKMC's own ARTn, using the "
+        "[Dimer] and a [pARTn] section), or 'py_artn' (Python ARTn, using the "
         "[pARTn] parameters and [Control] seed; neigen other than 1 and a set zseed "
         "are logged as ignored for searches). `refine_style` chooses the refiner "
         "for every search style.",
     )
-    refine_style: Literal["partn", "artn"] = Field(
+    refine_style: Literal["partn", "py_artn"] = Field(
         default="partn",
-        description="Event refiner for any search style. Defaults to 'artn' when the "
+        description="Event refiner for any search style. Defaults to 'py_artn' when the "
         "active volume is enabled and the search instance requests a Kokkos GPU "
         "and can minimize under KOKKOS ([Lammps] min_style = cg with -sf kk), "
         "and to 'partn' otherwise. Both use the [pARTn] r_* parameters. Python ARTn "
@@ -673,7 +673,7 @@ class ActiveVolume(BaseModel):
         description="Debug flag for active volume size checks",
     )
 
-    artn_forces: Optional[Literal["full", "av"]] = Field(
+    py_artn_forces: Optional[Literal["full", "av"]] = Field(
         default=None,
         description="Force region for Python ARTn searches and refinements when the "
         "active volume is enabled. 'full' uses the full system with atoms beyond "
@@ -755,12 +755,12 @@ class LammpsConfig(BaseModel):
     )
     search_cmdargs: Optional[list[str]] = Field(
         default=None,
-        description="LAMMPS arguments added after `cmdargs` on the private force instance for dimer and ARTn searches. Python ARTn active-volume refinement also uses this instance for pre-relaxation and saddle refinement. For KOKKOS active-volume refinement, set `min_style = cg` and include `-sf kk` in these arguments: without them a GPU input keeps the pARTn refiner, and an explicit `artn_forces = av` refinement is refused.",
+        description="LAMMPS arguments added after `cmdargs` on the private force instance for dimer and Python ARTn searches. Python ARTn active-volume refinement also uses this instance for pre-relaxation and saddle refinement. For KOKKOS active-volume refinement, set `min_style = cg` and include `-sf kk` in these arguments: without them a GPU input keeps the pARTn refiner, and an explicit `py_artn_forces = av` refinement is refused.",
     )
 
     search_pair_style: Optional[str] = Field(
         default=None,
-        description="Lammps pair_style command for the LAMMPS instance a `dimer` or `artn` search makes for its force calls, when it must differ from `pair_style`; `pair_coeff` is shared. E.g. `mtp/small pot.mtp chunksize 32768` with KOKKOS in `search_cmdargs`: `mtp/small/kk` is the fast style for a few hundred to a few thousand atoms and has no CPU version. None uses `pair_style`.",
+        description="Lammps pair_style command for the LAMMPS instance a `dimer` or `py_artn` search makes for its force calls, when it must differ from `pair_style`; `pair_coeff` is shared. E.g. `mtp/small pot.mtp chunksize 32768` with KOKKOS in `search_cmdargs`: `mtp/small/kk` is the fast style for a few hundred to a few thousand atoms and has no CPU version. None uses `pair_style`.",
     )
 
     group_cmdargs: Optional[list[str]] = Field(
@@ -1228,13 +1228,13 @@ class Config(BaseModel):
         )
 
     @property
-    def artn_force_region(self) -> Literal["full", "av"]:
+    def py_artn_force_region(self) -> Literal["full", "av"]:
         """Effective force region for Python ARTn searches and refinements."""
         av = self.activevolume
         if not self.control.active_volume or av is None:
             return "full"
-        if av.artn_forces is not None:
-            return av.artn_forces
+        if av.py_artn_forces is not None:
+            return av.py_artn_forces
         return "av" if self.gpu_av_default else "full"
 
     @classmethod
@@ -1324,15 +1324,15 @@ class Config(BaseModel):
             and self.gpu_av_default
         ):
             self.eventsearch = self.eventsearch.model_copy(
-                update={"refine_style": "artn"}
+                update={"refine_style": "py_artn"}
             )
 
         validation_rules = {
             ("control.engine", "lammps"): ["lammps"],
             ("eventsearch.style", "partn"): ["partn"],
             ("eventsearch.style", "dimer"): ["dimer", "partn"],
-            ("eventsearch.style", "artn"): ["partn"],
-            ("eventsearch.refine_style", "artn"): ["partn"],
+            ("eventsearch.style", "py_artn"): ["partn"],
+            ("eventsearch.refine_style", "py_artn"): ["partn"],
             ("psr.style", "ira"): ["ira"],
             ("control.basin", True): ["basin"],
             ("control.active_volume", True): ["activevolume"],
@@ -1354,16 +1354,16 @@ class Config(BaseModel):
                             )
                         )
         if (
-            self.eventsearch.refine_style == "artn"
-            and self.artn_force_region == "av"
+            self.eventsearch.refine_style == "py_artn"
+            and self.py_artn_force_region == "av"
             and self.lammps is not None
             and self.lammps.search_uses_kokkos
             and not self.lammps.search_minimizes_with_kokkos
         ):
             raise ValueError(
-                "[EventSearch] refine_style = artn on the active volume minimizes on "
+                "[EventSearch] refine_style = py_artn on the active volume minimizes on "
                 "the KOKKOS search instance: set [Lammps] min_style = cg with -sf kk "
-                "in search_cmdargs, or [ActiveVolume] artn_forces = full"
+                "in search_cmdargs, or [ActiveVolume] py_artn_forces = full"
             )
         if (
             self.eventsearch.style == "dimer"
@@ -1395,7 +1395,7 @@ def check_pypartn(config: Config) -> None:
     """Raise if the run needs pARTn and its Python module, pypARTn, does not import.
 
     `[EventSearch] style = partn` and `refine_style = partn` run
-    pARTn; `style = artn` or `dimer` with `refine_style = artn` need no pARTn.
+    pARTn; `style = py_artn` or `dimer` with `refine_style = py_artn` need no pARTn.
     Called once the input is read, before any engine starts. It is not part of
     `Config`'s validation, so a config still loads where pypARTn is missing.
 
@@ -1419,7 +1419,7 @@ def check_pypartn(config: Config) -> None:
         raise ValueError(
             f"[EventSearch] {' and '.join(needs)} runs pARTn, which needs the pypARTn "
             f"module, and it does not import ({err}). Install pARTn (README), or set "
-            "style = artn (or dimer) and refine_style = artn."
+            "style = py_artn (or dimer) and refine_style = py_artn."
         ) from None
 
 

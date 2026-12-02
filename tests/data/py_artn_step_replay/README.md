@@ -3,7 +3,7 @@
 Search 0 is a complete successful search. The default LAMMPS-free tests replay
 all 453 numbered pARTn steps in its 604 recorded evaluations, from the initial
 push through the saddle and both minima. Searches 1–7 keep their first 15
-evaluations, through the first Lanczos probe. Set `PYKMC_ARTN_RECORDINGS` to the
+evaluations, through the first Lanczos probe. Set `PYKMC_PY_ARTN_RECORDINGS` to the
 directory containing all eight full recordings to run the eight-search gate.
 
 Issue 02 recorded the eight Fig. 2 searches with pARTn v1.1.0 (`9b753517`),
@@ -28,7 +28,7 @@ use its `recordings` directory for `SRC` and an existing output directory for
 basename only. Searches 1–7 keep their original metadata.
 
 ```sh
-python -I tests/data/artn_step_replay/make_replay_set.py SRC DST
+python -I tests/data/py_artn_step_replay/make_replay_set.py SRC DST
 ```
 
 | File | Central atom (full cell) | Seed |

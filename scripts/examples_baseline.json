@@ -11,8 +11,8 @@
     "Fe_bcc_1999at_monovacancy",
     "Ni_fcc_2047at_monovacancy",
     "cSi_511at_monovacancy",
-    "Ni_fcc_2047at_monovacancy+artn",
-    "Ni_fcc_4000at_monovacancy+sia+artn",
+    "Ni_fcc_2047at_monovacancy+py_artn",
+    "Ni_fcc_4000at_monovacancy+sia+py_artn",
     "Ni_fcc_2047at_monovacancy+dimer"
   ],
   "examples": {
@@ -152,7 +152,7 @@
       },
       "wall_seconds": 38.7
     },
-    "Ni_fcc_2047at_monovacancy+artn": {
+    "Ni_fcc_2047at_monovacancy+py_artn": {
       "steps": 3,
       "runs": 3,
       "first_barrier": 1.1881,
@@ -386,7 +386,7 @@
       },
       "wall_seconds": 35.6
     },
-    "Ni_fcc_4000at_monovacancy+sia+artn": {
+    "Ni_fcc_4000at_monovacancy+sia+py_artn": {
       "steps": 3,
       "runs": 3,
       "first_barrier": 0.2173,

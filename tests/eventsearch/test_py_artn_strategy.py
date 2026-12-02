@@ -1,7 +1,7 @@
-"""Tests for the `artn` event search strategy, with no LAMMPS.
+"""Tests for the `py_artn` event search strategy, with no LAMMPS.
 
 A stub manager stands in for the engines. Most stubs return prepared results;
-one runs the real ARTn core on an analytic surface, on a pool of threads, so
+one runs the real Python ARTn core on an analytic surface, on a pool of threads, so
 the events of a whole batch can be compared across worker counts.
 """
 
@@ -18,13 +18,13 @@ import pytest
 from pydantic import ValidationError
 
 import pykmc.run as run
-from pykmc.artn import artn_search, perp_limits
+from pykmc.py_artn import py_artn_search, perp_limits
 from pykmc.config import ActiveVolume, Config, PartnConfig
-from pykmc.engine.artn_search import ArtnSearchExtension
+from pykmc.engine.py_artn_search import PyArtnSearchExtension
 from pykmc.eventsearch import EventSearch, SearchRequest
-from pykmc.eventsearch.strategies.artn import (
-    ArtnStrategy,
-    artn_options,
+from pykmc.eventsearch.strategies.py_artn import (
+    PyArtnStrategy,
+    py_artn_options,
     ignored_partn_parameters,
 )
 from pykmc.result import ErrorType, Ok
@@ -52,7 +52,7 @@ INPUT = Path(__file__).parents[1] / "data" / "input.in"
 
 
 def _input(tmp_path: Path, extra_control: str = "", partn: str = "") -> str:
-    text = INPUT.read_text().replace("style = partn", "style = artn")
+    text = INPUT.read_text().replace("style = partn", "style = py_artn")
     text = text.replace("[Control] \n", f"[Control] \n{extra_control}")
     text = text.replace("[pARTn] \n", f"[pARTn] \n{partn}")
     path = tmp_path / "input.in"
@@ -63,9 +63,9 @@ def _input(tmp_path: Path, extra_control: str = "", partn: str = "") -> str:
 # ---------------------------------------------------------------- config
 
 
-def test_artn_without_a_partn_section_fails(tmp_path: Path) -> None:
+def test_py_artn_without_a_partn_section_fails(tmp_path: Path) -> None:
     """Configuration parsing requires the pARTn section for ARTn searches."""
-    text = INPUT.read_text().replace("style = partn", "style = artn")
+    text = INPUT.read_text().replace("style = partn", "style = py_artn")
     path = tmp_path / "input.in"
     path.write_text(text.replace("[pARTn] \n", ""))
 
@@ -78,7 +78,7 @@ def test_strategy_rejects_mixed_nperp_limitation(tmp_path: Path) -> None:
     config = Config.from_ini_file(_input(tmp_path, partn="nperp_limitation = 4, -2\n"))
 
     with pytest.raises(ValueError, match="nperp_limitation"):
-        ArtnStrategy(config)
+        PyArtnStrategy(config)
 
 
 @pytest.mark.parametrize("limits", [None, [-2, -2]], ids=["unset", "all-default"])
@@ -87,7 +87,7 @@ def test_strategy_accepts_default_nperp_limitation(limits: list[int] | None) -> 
     config = _av_config(rmov=None)
     config.partn = PartnConfig(nperp_limitation=limits)
 
-    strategy = ArtnStrategy(config)
+    strategy = PyArtnStrategy(config)
 
     assert strategy.options["nperp_limitation"] == limits
 
@@ -95,10 +95,10 @@ def test_strategy_accepts_default_nperp_limitation(limits: list[int] | None) -> 
 def test_options_are_the_core_keywords_from_the_partn_section(tmp_path: Path) -> None:
     """The strategy passes supported pARTn settings under their core keyword names."""
     config = Config.from_ini_file(_input(tmp_path, partn="push_step_size = 0.3\n"))
-    options = ArtnStrategy(config).options
-    params = inspect.signature(artn_search).parameters
+    options = PyArtnStrategy(config).options
+    params = inspect.signature(py_artn_search).parameters
 
-    assert options == artn_options(config.partn)
+    assert options == py_artn_options(config.partn)
     assert options["push_step_size"] == 0.3
     assert set(options) <= set(params)
     assert "zseed" not in options and "neigen" not in options
@@ -107,46 +107,46 @@ def test_options_are_the_core_keywords_from_the_partn_section(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize(
-    ("active_volume", "artn_forces", "radii"),
+    ("active_volume", "py_artn_forces", "radii"),
     [(True, "av", (3.0, 12.0)), (True, "full", None), (False, "av", None)],
 )
 def test_the_av_switch_sends_the_active_volume_radii(
-    active_volume: bool, artn_forces: str, radii: tuple | None
+    active_volume: bool, py_artn_forces: str, radii: tuple | None
 ) -> None:
     config = _av_config(rmov=3.0 if active_volume else None)
     config.partn = PartnConfig()
-    config.activevolume.artn_forces = artn_forces
-    config.artn_force_region = artn_forces
-    options = ArtnStrategy(config).options
+    config.activevolume.py_artn_forces = py_artn_forces
+    config.py_artn_force_region = py_artn_forces
+    options = PyArtnStrategy(config).options
 
     assert options.get("av_radii") == radii
-    assert {k: v for k, v in options.items() if k != "av_radii"} == artn_options(
+    assert {k: v for k, v in options.items() if k != "av_radii"} == py_artn_options(
         config.partn
     )
 
 
-def test_artn_forces_is_unset_unless_given() -> None:
+def test_py_artn_forces_is_unset_unless_given() -> None:
     """Omitted, it is None: searches use the full system, the refiner picks its own."""
-    assert ActiveVolume().artn_forces is None
-    assert ActiveVolume(artn_forces="full").artn_forces == "full"
-    assert ActiveVolume(artn_forces="av").artn_forces == "av"
+    assert ActiveVolume().py_artn_forces is None
+    assert ActiveVolume(py_artn_forces="full").py_artn_forces == "full"
+    assert ActiveVolume(py_artn_forces="av").py_artn_forces == "av"
     with pytest.raises(ValidationError):
-        ActiveVolume(artn_forces="mask")
+        ActiveVolume(py_artn_forces="mask")
 
 
 # ---------------------------------------------------------------- wiring
 
 
-def test_run_passes_the_artn_extension_to_every_rank(
+def test_run_passes_the_py_artn_extension_to_every_rank(
     recorders: pytest.MonkeyPatch,  # noqa: F811
     tmp_path: Path,
 ) -> None:
-    """Run setup includes the ARTn extension when building the manager."""
+    """Run setup includes the Python ARTn extension when building the manager."""
     recorders.setattr(sys, "argv", ["pykmc", "-in", _input(tmp_path)])
     run.main()
 
     (factory,) = RecordingFactory.instances
-    assert factory.kwargs["engine_extensions"] == [ArtnSearchExtension]
+    assert factory.kwargs["engine_extensions"] == [PyArtnSearchExtension]
 
 
 def test_request_carries_seed_and_movable_and_the_op_its_options(
@@ -157,12 +157,12 @@ def test_request_carries_seed_and_movable_and_the_op_its_options(
     system = _system(rng.uniform(0.0, 10.0, size=(12, 3)))
     manager = OrderedManager(2, [0, 1])
     config = Config.from_ini_file(_input(tmp_path))
-    EventSearch.create("artn", config=config).execute(
+    EventSearch.create("py_artn", config=config).execute(
         [4, 9], system, manager, StubLoggers()
     )
 
     for op_name, kwargs in manager.calls:
-        assert op_name == "artn_search"
+        assert op_name == "py_artn_search"
         assert set(kwargs) == {
             "positions",
             "types",
@@ -175,7 +175,7 @@ def test_request_carries_seed_and_movable_and_the_op_its_options(
         }
         assert isinstance(kwargs["seed"], int) and 0 <= kwargs["seed"] < 2**32
         assert np.array_equal(kwargs["movable"], np.arange(len(system.positions)))
-        assert kwargs["options"] == artn_options(config.partn)
+        assert kwargs["options"] == py_artn_options(config.partn)
     assert [kw["central_atom"] for _, kw in manager.calls] == [4, 9]
 
 
@@ -188,19 +188,19 @@ def test_active_volume_smaller_than_cutoff_is_rejected_before_any_submit() -> No
     request = SearchRequest(0, POSITIONS, CELL, np.array(["Ni"] * 5), PBC, 1, None)
 
     with pytest.raises(ValueError, match="Active Volume radius is smaller"):
-        ArtnStrategy(config).submit([request], manager)
+        PyArtnStrategy(config).submit([request], manager)
 
     assert manager.calls == []
 
 
-@pytest.mark.parametrize("artn_forces", ["av", "full"])
-def test_av_searches_carry_the_frozen_atoms(artn_forces: str) -> None:
+@pytest.mark.parametrize("py_artn_forces", ["av", "full"])
+def test_av_searches_carry_the_frozen_atoms(py_artn_forces: str) -> None:
     """On the active volume each request names [frozen_atoms] for the buffer."""
     config = _av_config(rmov=3.0, frozen=[1, 3])
     config.partn = PartnConfig()
-    config.activevolume.artn_forces = artn_forces
-    config.artn_force_region = artn_forces
-    strategy = ArtnStrategy(config)
+    config.activevolume.py_artn_forces = py_artn_forces
+    config.py_artn_force_region = py_artn_forces
+    strategy = PyArtnStrategy(config)
     system = _system(POSITIONS)
     movable = strategy.movable_atoms(0, system)
     request = SearchRequest(0, POSITIONS, CELL, system.types, PBC, 1, movable)
@@ -209,7 +209,7 @@ def test_av_searches_carry_the_frozen_atoms(artn_forces: str) -> None:
 
     ((_, kwargs),) = manager.calls
     np.testing.assert_array_equal(kwargs["movable"], [0, 2])
-    if artn_forces == "av":
+    if py_artn_forces == "av":
         np.testing.assert_array_equal(kwargs["options"]["av_frozen"], [1, 3])
     else:
         assert "av_frozen" not in kwargs["options"]
@@ -246,7 +246,7 @@ WELLS = np.array([[SHIFT + GRID * i, SHIFT + GRID * j, GRID * k] for i, j, k in 
 
 
 class CoreManager:
-    """Runs each op with the real ARTn core on the periodic wells, on threads."""
+    """Runs each op with the real Python ARTn core on the periodic wells, on threads."""
 
     def __init__(self, n_workers: int, delay_seed: int) -> None:
         self.pool = ThreadPoolExecutor(max_workers=n_workers)
@@ -254,14 +254,14 @@ class CoreManager:
 
     def submit(self, op_name: str, **kw: object) -> Future:
         """Run one search on the pool."""
-        assert op_name == "artn_search"
+        assert op_name == "py_artn_search"
         delay = self.rng.uniform(0.0, 0.003)
         mask = np.zeros(len(kw["positions"]), bool)
         mask[kw["movable"]] = True
 
         def work() -> object:
             threading.Event().wait(delay)
-            return artn_search(
+            return py_artn_search(
                 kw["positions"],
                 kw["cell"],
                 kw["pbc"],
@@ -301,7 +301,7 @@ def test_same_control_seed_and_other_worker_counts_give_the_same_events(
             assert type(a) is type(b)
             if isinstance(a, Ok):
                 ea, eb = a.ok_value(), b.ok_value()
-                assert ea.seed == eb.seed and ea.backend == eb.backend == "artn"
+                assert ea.seed == eb.seed and ea.backend == eb.backend == "py_artn"
                 assert (ea.dE_forward, ea.dE_backward) == (
                     eb.dE_forward,
                     eb.dE_backward,
@@ -316,7 +316,7 @@ def test_same_control_seed_and_other_worker_counts_give_the_same_events(
 # ---------------------------------------------------------------- results
 
 
-def test_results_go_through_the_shared_rules_as_artn() -> None:
+def test_results_go_through_the_shared_rules_as_py_artn() -> None:
     """Accepted ARTn events keep their seed, barrier and force-call counts."""
     manager = OrderedManager(2, [1, 0])
     config = _av_config(rmov=None)
@@ -325,12 +325,12 @@ def test_results_go_through_the_shared_rules_as_artn() -> None:
         SearchRequest(2, POSITIONS, CELL, np.array(["Ni"] * 5), PBC, 7, np.arange(5)),
         SearchRequest(3, POSITIONS, CELL, np.array(["Ni"] * 5), PBC, 8, np.arange(5)),
     ]
-    futures = ArtnStrategy(config).submit(requests, manager)
+    futures = PyArtnStrategy(config).submit(requests, manager)
     out = [f.result() for f in futures]
 
     event = out[0].ok_value()
     assert event.central_atom_index == 2
-    assert event.backend == "artn" and event.seed == 7
+    assert event.backend == "py_artn" and event.seed == 7
     assert event.dE_forward == pytest.approx(0.6)
     assert event.force_calls == 100 and event.force_calls_endpoints == 50
 
@@ -361,13 +361,13 @@ def test_participant_report_and_event_acceptance_use_separate_thresholds(
     request = SearchRequest(0, start, CELL, np.array(["Ni", "Ni"]), PBC, raw.seed)
     monkeypatch.setattr(logging.getLogger("log"), "propagate", True)
     with caplog.at_level(logging.DEBUG, logger="log"):
-        result = ArtnStrategy(config).submit([request], manager)[0].result()
+        result = PyArtnStrategy(config).submit([request], manager)[0].result()
 
     assert result.is_ok() == accepted
     if not accepted:
         assert result.err_value().type == ErrorType.EVENT_MINIMA_NOT_MATCH_POSITIONS
     assert (
-        f"ARTn atom 0 seed {raw.seed} min1: delr=0.5 Å, npart={npart}"
+        f"Python ARTn atom 0 seed {raw.seed} min1: delr=0.5 Å, npart={npart}"
         in caplog.messages
     )
 
@@ -393,12 +393,12 @@ def test_a_failed_search_maps_to_event_not_found_with_its_reason() -> None:
     request = SearchRequest(
         1, POSITIONS, CELL, np.array(["Ni"] * 5), PBC, 9, np.arange(5)
     )
-    (future,) = ArtnStrategy(config).submit([request], FailingManager())
+    (future,) = PyArtnStrategy(config).submit([request], FailingManager())
     info = future.result().err_value()
 
     assert info.type == ErrorType.EVENT_NOT_FOUND
     assert info.variables["failure_reason"] == "eigenvalue_lost"
-    assert info.variables["backend"] == "artn" and info.variables["seed"] == 9
+    assert info.variables["backend"] == "py_artn" and info.variables["seed"] == 9
 
 
 # ---------------------------------------------------------------- ignored settings
@@ -440,7 +440,7 @@ def test_the_core_gets_partns_perp_limits(
 ) -> None:
     """The forwarded basin and climb limits reproduce the expected pARTn schedule."""
     partn = PartnConfig(nperp=nperp, nperp_limitation=limitation)
-    options = artn_options(partn)
+    options = py_artn_options(partn)
 
     assert options["nperp"] == nperp
     assert options["nperp_limitation"] == limitation
@@ -451,9 +451,9 @@ def test_an_unset_nperp_with_a_list_still_ends_the_basin() -> None:
     """With nperp unset, the basin stops after the list's first value, as in pARTn."""
     from ..test_dimer import NO_PBC, OPEN_CELL, curved_valley, valley_start
 
-    options = artn_options(PartnConfig(nperp=None))
+    options = py_artn_options(PartnConfig(nperp=None))
     options.update(push_mode="list", push_step_size=0.3, nevalf_max=400)
-    result = artn_search(
+    result = py_artn_search(
         valley_start(),
         OPEN_CELL,
         NO_PBC,
@@ -479,7 +479,7 @@ def test_ignored_settings_are_logged_once() -> None:
     """Several submits through one strategy log the settings warning once."""
     config = _av_config(rmov=None)
     config.partn = PartnConfig(neigen=2, zseed=7)
-    strategy = ArtnStrategy(config)
+    strategy = PyArtnStrategy(config)
     request = SearchRequest(
         1, POSITIONS, CELL, np.array(["Ni"] * 5), PBC, 9, np.arange(5)
     )
@@ -507,11 +507,11 @@ def test_ignored_settings_are_logged_once() -> None:
 
 def test_default_perp_limit_sentinel_reaches_lanczos() -> None:
     """With both defaults requested, four basin PERP steps lead to Lanczos."""
-    options = artn_options(
+    options = py_artn_options(
         PartnConfig(nperp=-1, nperp_limitation=[-2], ninit=1, nevalf_max=7)
     )
     moves = []
-    artn_search(
+    py_artn_search(
         np.zeros((1, 3)),
         CELL,
         PBC,

@@ -10,7 +10,7 @@ from .kmc import KMC
 from pykmc.factory import EngineManagerFactory
 from .config import Config, check_pypartn
 from .eventsearch import EventSearch
-from .engine.artn_search import with_refiner
+from .engine.py_artn_search import with_refiner
 
 
 def main() -> None:
@@ -34,8 +34,8 @@ def main() -> None:
         else config.control.group_size
     )
     # Built on every rank: its strategy names the engine extensions the
-    # engines need, and every rank builds its own engines. The ARTn refiner's
-    # extension is added for refine_style = artn.
+    # engines need, and every rank builds its own engines. The Python ARTn refiner's
+    # extension is added for refine_style = py_artn.
     event_search = EventSearch.create(config.eventsearch.style, config=config)
     # KMC
     factory = EngineManagerFactory(

@@ -1,11 +1,11 @@
 """The ARTn active-volume search and refinement on a worker of one rank and of several, with no LAMMPS.
 
-Serial: pytest tests/engine/test_artn_search_crop_ranks.py
+Serial: pytest tests/engine/test_py_py_artn_search_av_ranks.py
 
 As for the dimer, a search or refinement with ``av_radii`` (``[ActiveVolume]
-artn_forces = av``) runs on the worker's leader rank, on a private one-rank
+py_artn_forces = av``) runs on the worker's leader rank, on a private one-rank
 instance. The other ranks return at once and wait at the operation's closing
-barrier. LAMMPS, pypARTn and the ARTn core are replaced by stand-ins that record
+barrier. LAMMPS, pypARTn and the Python ARTn core are replaced by stand-ins that record
 their calls.
 """
 
@@ -17,9 +17,9 @@ import numpy as np
 import pytest
 from mpi4py import MPI
 
-from pykmc.artn import RefineResult
+from pykmc.py_artn import RefineResult
 from pykmc.dimer import DimerResult
-from pykmc.engine.artn_search import ArtnSearchExtension
+from pykmc.engine.py_artn_search import PyArtnSearchExtension
 
 CELL = np.diag([10.0, 10.0, 10.0])
 # Atom 0 is the central atom; atom 1 is within rmov, atom 2 in the buffer
@@ -183,20 +183,20 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
     )
     monkeypatch.setitem(
         sys.modules,
-        "pykmc.engine.artn_ranks",
+        "pykmc.engine.py_artn_ranks",
         SimpleNamespace(distributed_search=distributed_search),
     )
-    monkeypatch.setattr("pykmc.engine.artn_search.run_artn", core)
-    monkeypatch.setattr("pykmc.engine.artn_search.run_refine", refine)
+    monkeypatch.setattr("pykmc.engine.py_artn_search.run_py_artn", core)
+    monkeypatch.setattr("pykmc.engine.py_artn_search.run_refine", refine)
     return seen
 
 
-def _extension(comm: Any) -> ArtnSearchExtension:
-    """Return the ARTn extension on a worker engine that is never driven.
+def _extension(comm: Any) -> PyArtnSearchExtension:
+    """Return the Python ARTn extension on a worker engine that is never driven.
 
     The worker engine has no LAMMPS methods: the crop path must not touch it.
     """
-    return ArtnSearchExtension(
+    return PyArtnSearchExtension(
         SimpleNamespace(
             comm=comm,
             config=SimpleNamespace(**LAMMPS),
@@ -208,7 +208,7 @@ def _extension(comm: Any) -> ArtnSearchExtension:
 
 def _crop_search(comm: Any) -> DimerResult | None:
     """Run one crop search on a new worker extension with ``comm``."""
-    return _extension(comm).artn_search(
+    return _extension(comm).py_artn_search(
         START,
         ["Ni"] * len(START),
         CELL,
@@ -265,7 +265,7 @@ def test_multi_rank_worker_runs_the_crop_on_its_leader(
 
 def _av_refine(comm: Any) -> RefineResult | None:
     """Run one AV refinement on a new worker extension with ``comm``."""
-    return _extension(comm).artn_refine(
+    return _extension(comm).py_artn_refine(
         START,
         ["Ni"] * len(START),
         CELL,

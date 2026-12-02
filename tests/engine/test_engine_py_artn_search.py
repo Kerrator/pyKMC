@@ -1,6 +1,6 @@
 """The ARTn search worker operation on the dimer's dedicated serial LAMMPS instance.
 
-Serial: pytest tests/engine/test_engine_artn_search.py
+Serial: pytest tests/engine/test_engine_py_artn_search.py
 
 The system is the dimer op tests' fcc Ni vacancy (4x4x4 cubic cells minus one
 atom, shifted so no atom sits on a face); the central atom's hop into the
@@ -14,12 +14,12 @@ lammps = pytest.importorskip("lammps")
 
 from mpi4py import MPI  # noqa: E402
 
-import pykmc.artn  # noqa: E402
+import pykmc.py_artn  # noqa: E402
 from pykmc.config import PartnConfig  # noqa: E402
 from pykmc.dimer import DimerResult  # noqa: E402
 from pykmc.engine import Engine  # noqa: E402
-from pykmc.engine.artn_search import ArtnSearchExtension  # noqa: E402
-from pykmc.eventsearch.strategies.artn import artn_options  # noqa: E402
+from pykmc.engine.py_artn_search import PyArtnSearchExtension  # noqa: E402
+from pykmc.eventsearch.strategies.py_artn import py_artn_options  # noqa: E402
 
 from .test_engine_dimer_search import (  # noqa: E402, F401 (fixtures)
     DELR_THR,
@@ -31,7 +31,7 @@ from .test_engine_dimer_search import (  # noqa: E402, F401 (fixtures)
 )
 
 # pyKMC's [pARTn] defaults; the rad push (1 Å) reaches the central atom only.
-OPTIONS = artn_options(PartnConfig())
+OPTIONS = py_artn_options(PartnConfig())
 # A seed whose search reaches the hop. With these defaults most seeds end in
 # eigenvalue_lost: the plain core has no perpendicular step limit out of the
 # basin, so its first relaxation there undoes the strain of the two pushes.
@@ -39,7 +39,7 @@ HOP_SEED = 3
 
 
 def _close(engine: Engine) -> None:
-    instance = engine._extensions["ArtnSearchExtension"]._force_engine
+    instance = engine._extensions["PyArtnSearchExtension"]._force_engine
     if instance is not None:
         instance.close()
     engine.close()
@@ -57,10 +57,10 @@ def _search(engine: Engine, system, seed: int = HOP_SEED, **kwargs) -> DimerResu
         options=OPTIONS,
     )
     request.update(kwargs)
-    return engine.artn_search(**request)
+    return engine.py_artn_search(**request)
 
 
-class TestArtnSearchSerial:
+class TestPyArtnSearchSerial:
     @pytest.fixture(autouse=True)
     def require_serial(self) -> None:
         if MPI.COMM_WORLD.Get_size() > 1:
@@ -75,7 +75,7 @@ class TestArtnSearchSerial:
             vacancy.types,
             vacancy.cell,
             vacancy.pbc,
-            ArtnSearchExtension,
+            PyArtnSearchExtension,
         )
         yield engine
         _close(engine)
@@ -86,7 +86,7 @@ class TestArtnSearchSerial:
         vacancy,  # noqa: ANN001, F811
         monkeypatch,  # noqa: ANN001
     ) -> None:
-        core = pykmc.artn.artn_search
+        core = pykmc.py_artn.py_artn_search
         seen = {}
 
         def counted(positions, cell, pbc, mask, central, seed, query, **options):  # noqa: ANN001, ANN003, ANN202
@@ -101,7 +101,7 @@ class TestArtnSearchSerial:
                 positions, cell, pbc, mask, central, seed, query_counted, **options
             )
 
-        monkeypatch.setattr("pykmc.engine.artn_search.run_artn", counted)
+        monkeypatch.setattr("pykmc.engine.py_artn_search.run_py_artn", counted)
         result = _search(engine, vacancy)
 
         assert isinstance(result, DimerResult)
@@ -113,7 +113,7 @@ class TestArtnSearchSerial:
         assert 0 < result.force_calls_saddle < result.force_calls_total
         assert result.force_calls_total == seen["calls"]
         # FIRE gets the instance's masses: the EAM file's 58.710, not ASE's 58.6934.
-        instance = engine._extensions["ArtnSearchExtension"]._force_engine
+        instance = engine._extensions["PyArtnSearchExtension"]._force_engine
         expected = np.asarray(instance.lmp.numpy.extract_atom("mass"))[1]
         assert expected == pytest.approx(58.710)
         np.testing.assert_array_equal(seen["masses"], expected)
@@ -124,7 +124,7 @@ class TestArtnSearchSerial:
         engine,  # noqa: ANN001
         vacancy,  # noqa: ANN001, F811
     ) -> None:
-        extension = engine._extensions["ArtnSearchExtension"]
+        extension = engine._extensions["PyArtnSearchExtension"]
         first = _search(engine, vacancy)
         instance = extension._force_engine
         assert instance is not None and instance.comm is MPI.COMM_SELF
@@ -159,7 +159,7 @@ def _av_sets(system):  # noqa: ANN001, ANN202
     return av_idx, np.isin(av_idx, buffer_idx)
 
 
-class TestArtnSearchAVSerial:
+class TestPyArtnSearchAVSerial:
     @pytest.fixture(autouse=True)
     def require_serial(self) -> None:
         if MPI.COMM_WORLD.Get_size() > 1:
@@ -174,7 +174,7 @@ class TestArtnSearchAVSerial:
             vacancy.types,
             vacancy.cell,
             vacancy.pbc,
-            ArtnSearchExtension,
+            PyArtnSearchExtension,
         )
         yield engine
         _close(engine)
@@ -208,7 +208,7 @@ class TestArtnSearchAVSerial:
             fields.update(force_calls_saddle=0, force_calls_total=0)
             return DimerResult(**fields)
 
-        monkeypatch.setattr("pykmc.engine.artn_search.run_artn", fake)
+        monkeypatch.setattr("pykmc.engine.py_artn_search.run_py_artn", fake)
         result = _search(engine, vacancy, movable=movable, options=AV_OPTIONS)
 
         assert result.reason == "stub" and result.saddle_positions is None
@@ -287,7 +287,7 @@ class TestArtnSearchAVSerial:
                 vacancy.types,
                 vacancy.cell,
                 vacancy.pbc,
-                ArtnSearchExtension,
+                PyArtnSearchExtension,
             )
             try:
                 _search(engine, vacancy, seed=seed, options=options)
@@ -335,7 +335,7 @@ class TestArtnSearchAVSerial:
             vacancy.types,
             vacancy.cell,
             vacancy.pbc,
-            ArtnSearchExtension,
+            PyArtnSearchExtension,
         )
         try:
             expected = _search(fresh, vacancy)

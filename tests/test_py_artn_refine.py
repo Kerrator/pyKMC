@@ -1,4 +1,4 @@
-"""The ARTn refiner (refine_style = artn), without LAMMPS or pARTn.
+"""The Python ARTn refiner (refine_style = py_artn), without LAMMPS or pARTn.
 
 The core's stop at the saddle and the retry loop run on the curved valley,
 whose saddle for atom 0 is at the origin, 0.5 eV above the minimum at
@@ -18,29 +18,29 @@ import pandas as pd
 import pytest
 from mpi4py import MPI
 
-import pykmc.artn
-from pykmc.artn import RefineResult, artn_refine, artn_search
+import pykmc.py_artn
+from pykmc.py_artn import RefineResult, py_artn_refine, py_artn_search
 from pykmc.basins.basin import BasinsGenericEvents, StateData
 from pykmc.config import Config, EventSearchConfig, PartnConfig, RegionConfig
 from pykmc.dimer import DimerResult
-from pykmc.engine.artn_ranks import DistributedSpace
-from pykmc.engine.artn_search import ArtnSearchExtension, with_refiner
+from pykmc.engine.py_artn_ranks import DistributedSpace
+from pykmc.engine.py_artn_search import PyArtnSearchExtension, with_refiner
 from pykmc.engine.dimer_search import DimerSearchExtension, _movable_mask
-from pykmc.eventsearch.strategies.artn import (
-    ArtnStrategy,
-    artn_refine_options,
+from pykmc.eventsearch.strategies.py_artn import (
+    PyArtnStrategy,
+    py_artn_refine_options,
     ignored_partn_parameters,
 )
 from pykmc.initializer import Initializer
 from pykmc.refinement import (
     Refinement,
-    artn_refine_result,
+    py_artn_refine_result,
     refine_seed_stream,
-    submit_artn_refine,
+    submit_py_artn_refine,
 )
 from pykmc.result import ErrorType, EventRefinementOutput, Ok
 from pykmc.system import System
-from tests.engine.test_artn_ranks_offline import ThreadComm, parallel
+from tests.engine.test_py_artn_ranks_offline import ThreadComm, parallel
 from tests.test_dimer import (
     NO_PBC,
     OPEN_CELL,
@@ -50,7 +50,7 @@ from tests.test_dimer import (
     valley_start,
 )
 
-OPTIONS = artn_refine_options(PartnConfig())
+OPTIONS = py_artn_refine_options(PartnConfig())
 MASK = np.ones(4, bool)
 MINIMUM = np.array([[1.0, 0.5, 3.0 * i] for i in range(4)])
 
@@ -68,7 +68,7 @@ def at_saddle(offset: float = 0.0) -> np.ndarray:
 def test_the_core_started_at_the_saddle_stops_there() -> None:
     """Stop as pARTn's lpush_final = .false. does: the saddle, its eigenvalue, no minima."""
     surface = counting(curved_valley)
-    result = artn_search(
+    result = py_artn_search(
         at_saddle(),
         OPEN_CELL,
         NO_PBC,
@@ -93,7 +93,7 @@ def test_the_core_started_at_the_saddle_stops_there() -> None:
 def test_the_core_started_off_the_saddle_climbs_back_and_stops(offset: float) -> None:
     """Off the saddle, it climbs back to it and stops; delr_sad is pARTn's 3N norm."""
     start = at_saddle(offset)
-    result = artn_search(
+    result = py_artn_search(
         start,
         OPEN_CELL,
         NO_PBC,
@@ -119,8 +119,8 @@ def test_the_full_search_is_unchanged_and_reports_delr_sad() -> None:
     """Without the stop the search still pushes over; delr_sad is now set too."""
     options = dict(push_mode="list", push_step_size=0.3)
     x = valley_start()
-    full = artn_search(x, OPEN_CELL, NO_PBC, MASK, 0, 5, curved_valley, **options)
-    stopped = artn_search(
+    full = py_artn_search(x, OPEN_CELL, NO_PBC, MASK, 0, 5, curved_valley, **options)
+    stopped = py_artn_search(
         x, OPEN_CELL, NO_PBC, MASK, 0, 5, curved_valley, stop_at_saddle=True, **options
     )
 
@@ -134,7 +134,7 @@ def test_the_full_search_is_unchanged_and_reports_delr_sad() -> None:
 
 def test_a_saddle_on_the_last_allowed_call_still_fails() -> None:
     """As pARTn's guard: call nevalf_max fails even if it finds the saddle."""
-    calls = artn_search(
+    calls = py_artn_search(
         at_saddle(),
         OPEN_CELL,
         NO_PBC,
@@ -145,7 +145,7 @@ def test_a_saddle_on_the_last_allowed_call_still_fails() -> None:
         stop_at_saddle=True,
         **OPTIONS,
     ).force_calls_total
-    capped = artn_search(
+    capped = py_artn_search(
         at_saddle(),
         OPEN_CELL,
         NO_PBC,
@@ -163,7 +163,7 @@ def test_a_saddle_on_the_last_allowed_call_still_fails() -> None:
 def _first_relaxation(start: np.ndarray, **options: Any) -> tuple[DimerResult, int]:
     """Return the search and its first out-of-basin perpendicular relaxation's steps."""
     moves = []
-    result = artn_search(
+    result = py_artn_search(
         start, OPEN_CELL, NO_PBC, MASK, 0, 7, curved_valley, stop_at_saddle=True,
         observe=lambda move, state: moves.append(move), **{**OPTIONS, **options},
     )  # fmt: skip
@@ -228,8 +228,8 @@ def test_the_retry_loop_accepts_on_attempt_k(monkeypatch: pytest.MonkeyPatch) ->
             3: (True, 0.1, None),
         }
     )
-    monkeypatch.setattr(pykmc.artn, "artn_search", fake)
-    result = artn_refine(
+    monkeypatch.setattr(pykmc.py_artn, "py_artn_search", fake)
+    result = py_artn_refine(
         MINIMUM, OPEN_CELL, NO_PBC, MASK, 0, [1, 2, 3, 4], curved_valley,
         delr_sad_thr=0.4, e_start=2.0, ninit=0,
     )  # fmt: skip
@@ -250,11 +250,11 @@ def test_the_retry_loop_fails_after_the_last_seed(
 ) -> None:
     """After r_max_attempts the last attempt's end is the failure."""
     fake = _scripted({1: (False, None, "max_force_calls"), 2: (True, 0.9, None)})
-    monkeypatch.setattr(pykmc.artn, "artn_search", fake)
-    far = artn_refine(
+    monkeypatch.setattr(pykmc.py_artn, "py_artn_search", fake)
+    far = py_artn_refine(
         MINIMUM, OPEN_CELL, NO_PBC, MASK, 0, [1, 2], curved_valley, e_start=0.0
     )
-    lost = artn_refine(
+    lost = py_artn_refine(
         MINIMUM, OPEN_CELL, NO_PBC, MASK, 0, [2, 1], curved_valley, e_start=0.0
     )
 
@@ -269,9 +269,9 @@ def test_attempt_options_go_to_their_attempt_only(
 ) -> None:
     """For step replay: an injected first Lanczos vector and nperp per attempt."""
     fake = _scripted({1: (True, 0.9, None), 2: (True, 0.9, None), 3: (True, 0.9, None)})
-    monkeypatch.setattr(pykmc.artn, "artn_search", fake)
+    monkeypatch.setattr(pykmc.py_artn, "py_artn_search", fake)
     carried = np.ones((4, 3))
-    artn_refine(
+    py_artn_refine(
         MINIMUM, OPEN_CELL, NO_PBC, MASK, 0, [1, 2, 3], curved_valley, e_start=0.0,
         attempt_options=[{}, {"first_lanczos_vector": carried, "nperp_start": -1}],
         nperp=3,
@@ -287,7 +287,7 @@ def test_attempt_options_go_to_their_attempt_only(
 def test_retries_draw_fresh_and_a_failed_attempt_retries_for_real() -> None:
     """A capped first attempt fails; the second, with its own seed, is accepted."""
     surface = counting(curved_valley)
-    result = artn_refine(
+    result = py_artn_refine(
         at_saddle(0.02), OPEN_CELL, NO_PBC, MASK, 0, [11, 12, 13], surface,
         minimum=MINIMUM, attempt_options=[{"nevalf_max": 5}], **OPTIONS,
     )  # fmt: skip
@@ -311,19 +311,19 @@ def test_refine_arguments_are_checked() -> None:
     """Exactly one start energy source, a seed, and no more options than seeds."""
     args = (MINIMUM, OPEN_CELL, NO_PBC, MASK, 0)
     with pytest.raises(ValueError, match="exactly one"):
-        artn_refine(*args, [1], curved_valley)
+        py_artn_refine(*args, [1], curved_valley)
     with pytest.raises(ValueError, match="exactly one"):
-        artn_refine(*args, [1], curved_valley, e_start=0.0, minimum=MINIMUM)
+        py_artn_refine(*args, [1], curved_valley, e_start=0.0, minimum=MINIMUM)
     with pytest.raises(ValueError, match="seed"):
-        artn_refine(*args, [], curved_valley, e_start=0.0)
+        py_artn_refine(*args, [], curved_valley, e_start=0.0)
     with pytest.raises(ValueError, match="seed"):
-        artn_refine(*args, [1], curved_valley, e_start=0.0, attempt_options=[{}, {}])
+        py_artn_refine(*args, [1], curved_valley, e_start=0.0, attempt_options=[{}, {}])
 
 
 def test_a_refinement_over_ranks_matches_the_serial_one() -> None:
     """With a rank-local callback, the refinement and its barrier equal one rank's."""
     start = at_saddle(0.02)
-    serial = artn_refine(
+    serial = py_artn_refine(
         start,
         OPEN_CELL,
         NO_PBC,
@@ -343,7 +343,7 @@ def test_a_refinement_over_ranks_matches_the_serial_one() -> None:
             energy, forces = curved_valley(local)
             return comm.allreduce(energy, MPI.SUM), forces
 
-        local = artn_refine(
+        local = py_artn_refine(
             start[ids], OPEN_CELL, NO_PBC, MASK[ids], 0, [3, 4], query,
             minimum=MINIMUM[ids], vectors=space, **OPTIONS,
         )  # fmt: skip
@@ -409,7 +409,7 @@ def offset_valley(x: np.ndarray) -> tuple[float, np.ndarray]:
 
 
 @pytest.fixture
-def operation(monkeypatch: pytest.MonkeyPatch) -> tuple[ArtnSearchExtension, dict]:
+def operation(monkeypatch: pytest.MonkeyPatch) -> tuple[PyArtnSearchExtension, dict]:
     """Build the extension on a fake worker, its force path on the offset valley."""
     seen: dict = {}
 
@@ -436,20 +436,20 @@ def operation(monkeypatch: pytest.MonkeyPatch) -> tuple[ArtnSearchExtension, dic
             positions, cell, pbc, mask, central, seed, offset_valley, **core_options
         )
 
-    monkeypatch.setattr(ArtnSearchExtension, "_search", search)
+    monkeypatch.setattr(PyArtnSearchExtension, "_search", search)
     monkeypatch.setattr(
-        ArtnSearchExtension, "_instance_masses", lambda self: np.ones(4)
+        PyArtnSearchExtension, "_instance_masses", lambda self: np.ones(4)
     )
-    return ArtnSearchExtension(FakeWorker()), seen
+    return PyArtnSearchExtension(FakeWorker()), seen
 
 
 @pytest.mark.parametrize("relax_radius", [None, 4.0])
 def test_the_operation_returns_the_barrier_itself(
-    operation: tuple[ArtnSearchExtension, dict], relax_radius: float | None
+    operation: tuple[PyArtnSearchExtension, dict], relax_radius: float | None
 ) -> None:
     """Saddle energy minus the minimum's potential energy, with or without the AV."""
     extension, seen = operation
-    result = extension.artn_refine(
+    result = extension.py_artn_refine(
         MINIMUM, ["Fe"] * 4, OPEN_CELL, NO_PBC, np.arange(4), 0,
         saddle_idx=[0], saddle_positions=np.zeros((1, 3)), seeds=[5, 6],
         delr_sad_thr=0.4, relax_radius=relax_radius, options=OPTIONS,
@@ -543,7 +543,7 @@ def test_a_multi_rank_worker_refines_as_one_rank(
         sys.modules, "pykmc.engine.lammps", SimpleNamespace(LammpsEngine=RankInstance)
     )
     monkeypatch.setattr(
-        ArtnSearchExtension, "_instance_masses", lambda self: np.ones(4)
+        PyArtnSearchExtension, "_instance_masses", lambda self: np.ones(4)
     )
     request = dict(
         positions=MINIMUM, types=["Fe"] * 4, cell=OPEN_CELL, pbc=NO_PBC,
@@ -553,10 +553,10 @@ def test_a_multi_rank_worker_refines_as_one_rank(
     )  # fmt: skip
 
     def invoke(comm: ThreadComm) -> Any:
-        return ArtnSearchExtension(RankWorker(comm)).artn_refine(**request)
+        return PyArtnSearchExtension(RankWorker(comm)).py_artn_refine(**request)
 
     leader, *others = parallel(3, invoke)
-    serial = artn_refine(
+    serial = py_artn_refine(
         at_saddle(0.02), OPEN_CELL, NO_PBC, MASK, 0, [3, 4], curved_valley,
         minimum=MINIMUM, masses=np.ones(4), **OPTIONS,
     )  # fmt: skip
@@ -572,7 +572,7 @@ def test_a_multi_rank_worker_refines_as_one_rank(
     with pytest.raises(ValueError, match="single-rank"):
         parallel(
             2,
-            lambda comm: ArtnSearchExtension(RankWorker(comm)).artn_refine(
+            lambda comm: PyArtnSearchExtension(RankWorker(comm)).py_artn_refine(
                 **{
                     **request,
                     "options": {**request["options"], "attempt_options": [{}]},
@@ -584,30 +584,30 @@ def test_a_multi_rank_worker_refines_as_one_rank(
 # ---------------------------------------------------------------- the switch
 
 
-def test_refine_style_defaults_to_partn_and_takes_artn() -> None:
-    """[EventSearch] refine_style: partn by default, artn by choice, nothing else."""
-    assert EventSearchConfig(style="artn", nsearch=1).refine_style == "partn"
+def test_refine_style_defaults_to_partn_and_takes_py_artn() -> None:
+    """[EventSearch] refine_style: partn by default, py_artn by choice, nothing else."""
+    assert EventSearchConfig(style="py_artn", nsearch=1).refine_style == "partn"
     assert (
-        EventSearchConfig(style="dimer", nsearch=1, refine_style="artn").refine_style
-        == "artn"
+        EventSearchConfig(style="dimer", nsearch=1, refine_style="py_artn").refine_style
+        == "py_artn"
     )
     with pytest.raises(ValueError):
         EventSearchConfig(style="partn", nsearch=1, refine_style="dimer")
 
 
-def test_refine_style_artn_takes_either_force_path(tmp_path: Path) -> None:
+def test_refine_style_py_artn_takes_either_force_path(tmp_path: Path) -> None:
     """refine_style reads from the input; with the AV on, full and av both load."""
     text = (Path(__file__).parent / "data" / "input.in").read_text()
-    text = text.replace("emin_event = 0.0", "emin_event = 0.0\nrefine_style = artn")
+    text = text.replace("emin_event = 0.0", "emin_event = 0.0\nrefine_style = py_artn")
     text = text.replace("basin = True", "basin = True\nactive_volume = True")
     path = tmp_path / "input.in"
     for forces in ("full", "av"):
-        av = f"\n[ActiveVolume]\nrmov = 6.0\nract = 10.0\nartn_forces = {forces}\n"
+        av = f"\n[ActiveVolume]\nrmov = 6.0\nract = 10.0\npy_artn_forces = {forces}\n"
         path.write_text(text + av)
         config = Config.from_ini_file(str(path))
-        assert config.eventsearch.refine_style == "artn"
+        assert config.eventsearch.refine_style == "py_artn"
         assert config.eventsearch.style == "partn"
-        assert config.activevolume.artn_forces == forces
+        assert config.activevolume.py_artn_forces == forces
 
 
 _GPU_ARGS = "-k on g 1 -sf kk"
@@ -619,7 +619,7 @@ def _gpu_refine_input(
     *,
     active: bool = True,
     refine_style: str | None = None,
-    artn_forces: str | None = None,
+    py_artn_forces: str | None = None,
     min_style: str = "cg",
 ) -> Config:
     """Read an ARTn input with the given LAMMPS instance and refinement settings."""
@@ -629,14 +629,14 @@ def _gpu_refine_input(
     text = text.replace(
         "pair_style = eam/alloy", f"{lammps_options}\npair_style = eam/alloy"
     )
-    text = text.replace("style = partn", "style = artn")
+    text = text.replace("style = partn", "style = py_artn")
     if refine_style is not None:
         text = text.replace(
             "nsearch = 10", f"nsearch = 10\nrefine_style = {refine_style}"
         )
     text += "\n[ActiveVolume]\nrmov = 6\nract = 10\n"
-    if artn_forces is not None:
-        text += f"artn_forces = {artn_forces}\n"
+    if py_artn_forces is not None:
+        text += f"py_artn_forces = {py_artn_forces}\n"
     path = tmp_path / "gpu_refinement.in"
     path.write_text(text)
     return Config.from_ini_file(str(path))
@@ -645,14 +645,14 @@ def _gpu_refine_input(
 @pytest.mark.parametrize(
     ("lammps_options", "active", "expected"),
     [
-        (f"search_cmdargs = {_GPU_ARGS}", True, "artn"),
-        ("cmdargs = -kokkos yes gpus 2 -suffix kk", True, "artn"),
+        (f"search_cmdargs = {_GPU_ARGS}", True, "py_artn"),
+        ("cmdargs = -kokkos yes gpus 2 -suffix kk", True, "py_artn"),
         ("library = mtpkk", True, "partn"),
         ("search_cmdargs = -k on t 4 -sf kk", True, "partn"),
         (f"group_cmdargs = {_GPU_ARGS}", True, "partn"),
         (f"search_cmdargs = {_GPU_ARGS}", False, "partn"),
         (f"cmdargs = {_GPU_ARGS}\nsearch_cmdargs = -k off", True, "partn"),
-        ("search_cmdargs = -k on g 1 -sf hybrid kk omp", True, "artn"),
+        ("search_cmdargs = -k on g 1 -sf hybrid kk omp", True, "py_artn"),
         ("search_cmdargs = -k on g 1 -pk kokkos neigh half", True, "partn"),
         (f"search_cmdargs = {_GPU_ARGS} -sf omp", True, "partn"),
     ],
@@ -683,9 +683,9 @@ def test_a_gpu_input_kokkos_cannot_minimize_keeps_pre_change_refiners(
     gpu = f"search_cmdargs = {_GPU_ARGS}"
     config = _gpu_refine_input(tmp_path, gpu, min_style="fire")
     assert config.eventsearch.refine_style == "partn"
-    config = _gpu_refine_input(tmp_path, gpu, min_style="fire", refine_style="artn")
-    assert config.eventsearch.refine_style == "artn"
-    assert config.artn_force_region == "full"
+    config = _gpu_refine_input(tmp_path, gpu, min_style="fire", refine_style="py_artn")
+    assert config.eventsearch.refine_style == "py_artn"
+    assert config.py_artn_force_region == "full"
 
 
 @pytest.mark.parametrize(
@@ -704,8 +704,8 @@ def test_explicit_av_refinement_needs_a_kokkos_minimizer(
         _gpu_refine_input(
             tmp_path,
             lammps_options,
-            refine_style="artn",
-            artn_forces="av",
+            refine_style="py_artn",
+            py_artn_forces="av",
             min_style=min_style,
         )
 
@@ -714,9 +714,9 @@ def test_the_gpu_default_survives_a_dump_and_reload(tmp_path: Path) -> None:
     config = _gpu_refine_input(tmp_path, f"search_cmdargs = {_GPU_ARGS}")
     reloaded = Config.model_validate(config.model_dump())
     for c in (config, reloaded):
-        assert c.eventsearch.refine_style == "artn"
-        assert c.activevolume.artn_forces is None
-        assert c.artn_force_region == "av"
+        assert c.eventsearch.refine_style == "py_artn"
+        assert c.activevolume.py_artn_forces is None
+        assert c.py_artn_force_region == "av"
 
 
 def test_the_log_says_why_a_gpu_input_keeps_partn(tmp_path: Path) -> None:
@@ -730,11 +730,11 @@ def test_the_log_says_why_a_gpu_input_keeps_partn(tmp_path: Path) -> None:
             loggers=SimpleNamespace(info=lambda name, line: lines.append(line)),
         )
         Initializer(kmc).log_refine_region()
-    # style = artn: the search's region is logged too.
+    # style = py_artn: the search's region is logged too.
     assert len(lines) == 3
-    assert lines[0] == "ARTn force region = full"
+    assert lines[0] == "Python ARTn force region = full"
     assert "min_style = fire), so pARTn refines" in lines[1]
-    assert lines[2] == "ARTn force region = av"
+    assert lines[2] == "Python ARTn force region = av"
 
 
 def test_explicit_partn_refiner_on_gpu(tmp_path: Path) -> None:
@@ -745,20 +745,20 @@ def test_explicit_partn_refiner_on_gpu(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("refine_style", "artn_forces", "search_radii", "refine_radii"),
+    ("refine_style", "py_artn_forces", "search_radii", "refine_radii"),
     [
         (None, None, (6, 10), (6, 10)),
-        ("artn", None, (6, 10), (6, 10)),
+        ("py_artn", None, (6, 10), (6, 10)),
         (None, "av", (6, 10), (6, 10)),
         (None, "full", None, None),
-        ("artn", "av", (6, 10), (6, 10)),
-        ("artn", "full", None, None),
+        ("py_artn", "av", (6, 10), (6, 10)),
+        ("py_artn", "full", None, None),
     ],
 )
 def test_gpu_default_and_explicit_force_regions_reach_the_worker(
     tmp_path: Path,
     refine_style: str | None,
-    artn_forces: str | None,
+    py_artn_forces: str | None,
     search_radii: tuple[int, int] | None,
     refine_radii: tuple[int, int] | None,
 ) -> None:
@@ -766,14 +766,14 @@ def test_gpu_default_and_explicit_force_regions_reach_the_worker(
         tmp_path,
         f"search_cmdargs = {_GPU_ARGS}",
         refine_style=refine_style,
-        artn_forces=artn_forces,
+        py_artn_forces=py_artn_forces,
     )
-    assert config.eventsearch.refine_style == "artn"
-    assert ArtnStrategy(config).options.get("av_radii") == search_radii
+    assert config.eventsearch.refine_style == "py_artn"
+    assert PyArtnStrategy(config).options.get("av_radii") == search_radii
 
     manager = RecordingManager()
     system = _system()
-    submit_artn_refine(
+    submit_py_artn_refine(
         manager,
         config,
         refine_seed_stream(9),
@@ -786,18 +786,18 @@ def test_gpu_default_and_explicit_force_regions_reach_the_worker(
         SADDLE,
     ).result()
     ((op, sent),) = manager.calls
-    assert op == "artn_refine"
+    assert op == "py_artn_refine"
     assert sent["options"].get("av_radii") == refine_radii
     assert sent["relax_radius"] == (None if refine_radii else 6)
 
 
-@pytest.mark.parametrize("artn_forces", ["av", "full"])
-def test_av_refinement_carries_the_frozen_atoms(artn_forces: str) -> None:
+@pytest.mark.parametrize("py_artn_forces", ["av", "full"])
+def test_av_refinement_carries_the_frozen_atoms(py_artn_forces: str) -> None:
     """[frozen_atoms] leave the movable set, and go with the active volume."""
-    config = _config("artn", active_volume=True, artn_forces=artn_forces)
+    config = _config("py_artn", active_volume=True, py_artn_forces=py_artn_forces)
     config.frozen_atoms = RegionConfig(indices=[1, 4])
     manager = RecordingManager()
-    submit_artn_refine(
+    submit_py_artn_refine(
         manager,
         config,
         refine_seed_stream(9),
@@ -812,19 +812,19 @@ def test_av_refinement_carries_the_frozen_atoms(artn_forces: str) -> None:
 
     ((_, sent),) = manager.calls
     np.testing.assert_array_equal(sent["movable"], [0, 2, 3])
-    if artn_forces == "av":
+    if py_artn_forces == "av":
         np.testing.assert_array_equal(sent["options"]["av_frozen"], [1, 4])
     else:
         assert "av_frozen" not in sent["options"]
 
 
-def test_the_artn_extension_is_loaded_for_any_search_style() -> None:
-    """refine_style = artn adds the ARTn extension, in place of the dimer's."""
+def test_the_py_artn_extension_is_loaded_for_any_search_style() -> None:
+    """refine_style = py_artn adds the Python ARTn extension, in place of the dimer's."""
     assert with_refiner([], "partn") == []
     assert with_refiner([DimerSearchExtension], "partn") == [DimerSearchExtension]
-    assert with_refiner([], "artn") == [ArtnSearchExtension]
-    assert with_refiner([DimerSearchExtension], "artn") == [ArtnSearchExtension]
-    assert with_refiner([ArtnSearchExtension], "artn") == [ArtnSearchExtension]
+    assert with_refiner([], "py_artn") == [PyArtnSearchExtension]
+    assert with_refiner([DimerSearchExtension], "py_artn") == [PyArtnSearchExtension]
+    assert with_refiner([PyArtnSearchExtension], "py_artn") == [PyArtnSearchExtension]
 
 
 def test_r_parameters_reach_the_core_under_its_names() -> None:
@@ -832,13 +832,13 @@ def test_r_parameters_reach_the_core_under_its_names() -> None:
     partn = PartnConfig(
         r_push_mode="rad", r_push_dist_thr=2.5, r_nperp=None, r_nevalf_max=77
     )
-    options = artn_refine_options(partn)
+    options = py_artn_refine_options(partn)
 
     assert options["push_mode"] == "rad" and options["push_dist_thr"] == 2.5
     assert options["nperp"] is None and options["nevalf_max"] == 77
     assert options["dmax"] == partn.r_dmax and options["forc_thr"] == partn.r_forc_thr
     assert "convergence_property" not in options and "push_over" not in options
-    artn_search(
+    py_artn_search(
         at_saddle(),
         OPEN_CELL,
         NO_PBC,
@@ -879,7 +879,7 @@ class RecordingManager:
     def _answer(self, op: str, kwargs: dict) -> Future:
         self.calls.append((op, kwargs))
         future: Future = Future()
-        if op == "artn_refine":
+        if op == "py_artn_refine":
             future.set_result(
                 RefineResult(
                     success=True, reason=None, saddle_positions=np.array(kwargs["positions"]),
@@ -922,12 +922,12 @@ SADDLE = POSITIONS[NEIGHBORS] + [[0.6, 0.0, 0.0], [-0.1, 0, 0], [0, 0, 0], [0, 0
 
 
 def _config(
-    refine_style: str, active_volume: bool, artn_forces: str = "full"
+    refine_style: str, active_volume: bool, py_artn_forces: str = "full"
 ) -> SimpleNamespace:
     return SimpleNamespace(
         control=SimpleNamespace(active_volume=active_volume),
         activevolume=SimpleNamespace(rmov=3.0, ract=6.0),
-        artn_force_region=artn_forces,
+        py_artn_force_region=py_artn_forces,
         atomicenvironment=SimpleNamespace(atom_coloring_mode="full"),
         eventsearch=SimpleNamespace(refined_energy_thr=0.05, refine_style=refine_style),
         psr=SimpleNamespace(style="ira", matching_score_thr=0.1),
@@ -991,13 +991,13 @@ def _refinement_call(  # noqa: ANN202
     refine_style: str,
     active_volume: bool,
     monkeypatch,  # noqa: ANN001
-    artn_forces: str = "full",
+    py_artn_forces: str = "full",
 ):
     monkeypatch.setattr("pykmc.refinement.PointSetRegistration", IdentityPSR)
     manager = RecordingManager()
     neighbors = SimpleNamespace(get_neighbors=lambda kind, atom: NEIGHBORS.copy())
     refinement = Refinement(
-        _config(refine_style, active_volume, artn_forces),
+        _config(refine_style, active_volume, py_artn_forces),
         SimpleNamespace(info=lambda *a: None, progress_bar=lambda *a: None),
         _system(),
         neighbors,
@@ -1012,19 +1012,21 @@ def _refinement_call(  # noqa: ANN202
 
 
 @pytest.mark.parametrize(
-    ("active_volume", "artn_forces"),
+    ("active_volume", "py_artn_forces"),
     [(False, "full"), (True, "full"), (True, "av")],
     ids=["av-off", "av-full", "av-region"],
 )
 def test_refinement_routes_by_refine_style(
     monkeypatch,  # noqa: ANN001
     active_volume: bool,
-    artn_forces: str,
+    py_artn_forces: str,
 ) -> None:
-    """refine_style = artn sends artn_refine the minimum and the rcut saddle."""
-    calls, results = _refinement_call("artn", active_volume, monkeypatch, artn_forces)
+    """refine_style = py_artn sends py_artn_refine the minimum and the rcut saddle."""
+    calls, results = _refinement_call(
+        "py_artn", active_volume, monkeypatch, py_artn_forces
+    )
 
-    assert [op for op, _ in calls] == ["artn_refine"]
+    assert [op for op, _ in calls] == ["py_artn_refine"]
     sent = calls[0][1]
     np.testing.assert_array_equal(sent["positions"], POSITIONS)  # the minimum
     np.testing.assert_array_equal(sent["saddle_idx"], NEIGHBORS)
@@ -1033,14 +1035,14 @@ def test_refinement_routes_by_refine_style(
     assert sent["seeds"] == [
         int(s) for s in refine_seed_stream(9).integers(0, 2**32, size=5)
     ]
-    if artn_forces == "av":
+    if py_artn_forces == "av":
         # The AV's own pre-relaxation holds its buffer; no radius is sent.
         assert sent["options"] == {**OPTIONS, "av_radii": (3.0, 6.0)}
         assert sent["relax_radius"] is None
     else:
         assert sent["options"] == OPTIONS
     if active_volume:
-        if artn_forces == "full":
+        if py_artn_forces == "full":
             assert sent["relax_radius"] == 3.0
         np.testing.assert_array_equal(sent["movable"], [0, 1, 2, 3])  # within rmov
     else:
@@ -1072,9 +1074,9 @@ def test_refine_style_partn_keeps_the_partn_call(monkeypatch) -> None:  # noqa: 
 def test_the_basin_reaches_the_refiner_with_the_same_arguments(monkeypatch) -> None:  # noqa: ANN001
     """basin.py's refinement of an absorbing event sends what refinement.py sends."""
     monkeypatch.setattr("pykmc.basins.basin.PointSetRegistration", IdentityPSR)
-    from_refinement, _ = _refinement_call("artn", False, monkeypatch)
+    from_refinement, _ = _refinement_call("py_artn", False, monkeypatch)
 
-    config = _config("artn", False)
+    config = _config("py_artn", False)
     config.rateconstant = None
     config.atomicenvironment.style = "cna"
     manager = RecordingManager()
@@ -1101,7 +1103,7 @@ def test_the_basin_reaches_the_refiner_with_the_same_arguments(monkeypatch) -> N
     )  # fmt: skip
 
     assert basin.refine_absorbing(None).is_ok()
-    refine_calls = [kw for op, kw in manager.calls if op == "artn_refine"]
+    refine_calls = [kw for op, kw in manager.calls if op == "py_artn_refine"]
     assert len(refine_calls) == 1
     sent, expected = refine_calls[0], from_refinement[0][1]
     assert sent.keys() == expected.keys()
@@ -1114,9 +1116,9 @@ def test_the_basin_reaches_the_refiner_with_the_same_arguments(monkeypatch) -> N
     assert basin.connectivity_table.df.loc[0, "dE_forward"] == pytest.approx(0.6)
 
 
-def test_refine_style_artn_needs_the_run_seeds() -> None:
+def test_refine_style_py_artn_needs_the_run_seeds() -> None:
     """Both callers refuse to draw seeds of their own."""
-    config = _config("artn", False)
+    config = _config("py_artn", False)
     with pytest.raises(ValueError, match="seeds"):
         Refinement(config, None, None, None, None, None)
     config.rateconstant = None
@@ -1131,8 +1133,8 @@ def test_seeds_do_not_depend_on_the_workers() -> None:
         manager = RecordingManager(workers)
         stream = refine_seed_stream(5)
         for atom in (0, 1, 2):
-            submit_artn_refine(
-                manager, _config("artn", False), stream, atom, POSITIONS, CELL,
+            submit_py_artn_refine(
+                manager, _config("py_artn", False), stream, atom, POSITIONS, CELL,
                 ["Fe"] * 5, True, NEIGHBORS, SADDLE,
             )  # fmt: skip
         sent.append([kw["seeds"] for _, kw in manager.calls])
@@ -1147,33 +1149,33 @@ def test_ignored_settings_name_what_still_reads_zseed() -> None:
     """r_neigen is ignored by the refiner; zseed's reader is named, or nothing."""
     partn = PartnConfig(zseed=7, neigen=2, r_neigen=3)
 
-    search_only = ignored_partn_parameters(partn, "artn", "partn")
+    search_only = ignored_partn_parameters(partn, "py_artn", "partn")
     assert set(search_only) == {"neigen", "zseed"}
     assert "pARTn's refinement still reads zseed" in search_only["zseed"]
 
-    both = ignored_partn_parameters(partn, "artn", "artn")
+    both = ignored_partn_parameters(partn, "py_artn", "py_artn")
     assert set(both) == {"neigen", "r_neigen", "zseed"}
     assert "searches and refinements" in both["zseed"]
     assert "nothing reads zseed" in both["zseed"]
 
-    refine_only = ignored_partn_parameters(partn, "partn", "artn")
+    refine_only = ignored_partn_parameters(partn, "partn", "py_artn")
     assert set(refine_only) == {"r_neigen", "zseed"}
     assert "pARTn's search still reads zseed" in refine_only["zseed"]
     assert (
         "nothing reads zseed"
-        in ignored_partn_parameters(partn, "dimer", "artn")["zseed"]
+        in ignored_partn_parameters(partn, "dimer", "py_artn")["zseed"]
     )
 
-    assert ignored_partn_parameters(PartnConfig(), "partn", "artn") == {}
+    assert ignored_partn_parameters(PartnConfig(), "partn", "py_artn") == {}
     assert ignored_partn_parameters(partn, "partn", "partn") == {}
 
 
 def test_the_refiner_line_is_logged_once_at_start(caplog) -> None:  # noqa: ANN001
-    """With style != artn the initializer logs the refiner's line; with artn, the search does."""
+    """With style != py_artn the initializer logs the refiner's line; with py_artn, the search does."""
     warnings = []
-    for style in ("partn", "artn"):
+    for style in ("partn", "py_artn"):
         config = SimpleNamespace(
-            eventsearch=SimpleNamespace(style=style, refine_style="artn"),
+            eventsearch=SimpleNamespace(style=style, refine_style="py_artn"),
             partn=PartnConfig(zseed=7, r_neigen=2),
         )
         kmc = SimpleNamespace(
@@ -1182,22 +1184,22 @@ def test_the_refiner_line_is_logged_once_at_start(caplog) -> None:  # noqa: ANN0
         )
         Initializer(kmc).log_ignored_refine_settings()
     assert len(warnings) == 1
-    assert warnings[0].startswith("[EventSearch] refine_style = artn ignores")
+    assert warnings[0].startswith("[EventSearch] refine_style = py_artn ignores")
     assert (
         "r_neigen = 2" in warnings[0]
         and "pARTn's search still reads zseed" in warnings[0]
     )
 
 
-def test_the_search_line_covers_the_refiner_with_both_artn() -> None:
-    """With style = artn, the search's line lists r_neigen and that nothing reads zseed."""
+def test_the_search_line_covers_the_refiner_with_both_py_artn() -> None:
+    """With style = py_artn, the search's line lists r_neigen and that nothing reads zseed."""
     from pykmc.eventsearch import SearchRequest
     from tests.eventsearch.test_dimer_strategy import CELL as SEARCH_CELL
     from tests.eventsearch.test_dimer_strategy import PBC, OrderedManager, _av_config
     from tests.eventsearch.test_dimer_strategy import POSITIONS as SEARCH_X
 
     config = _av_config(rmov=None)
-    config.eventsearch.refine_style = "artn"
+    config.eventsearch.refine_style = "py_artn"
     config.partn = PartnConfig(zseed=7, r_neigen=2)
     lines = []
 
@@ -1212,7 +1214,7 @@ def test_the_search_line_covers_the_refiner_with_both_artn() -> None:
         request = SearchRequest(
             1, SEARCH_X, SEARCH_CELL, np.array(["Ni"] * 5), PBC, 9, np.arange(5)
         )
-        ArtnStrategy(config).submit([request], OrderedManager(1, [0]))
+        PyArtnStrategy(config).submit([request], OrderedManager(1, [0]))
     finally:
         logger.removeHandler(recorder)
     assert len(lines) == 1
@@ -1225,19 +1227,19 @@ def test_each_attempt_is_logged_at_positive_verbosity(caplog) -> None:  # noqa: 
         success=False, reason="far_saddle", saddle_positions=None, e_saddle=None,
         e_start=None, barrier=None, curvature=None, delr_sad=0.7,
         attempts=(
-            pykmc.artn.RefineAttempt(11, "max_force_calls", None, 299),
-            pykmc.artn.RefineAttempt(12, None, 0.7, 80),
+            pykmc.py_artn.RefineAttempt(11, "max_force_calls", None, 299),
+            pykmc.py_artn.RefineAttempt(12, None, 0.7, 80),
         ),
         force_calls=379,
     )  # fmt: skip
     with caplog.at_level(logging.DEBUG, logger="log"):
-        result = artn_refine_result(raw, 4, verbosity=2)
-        artn_refine_result(raw, 4, verbosity=0)
+        result = py_artn_refine_result(raw, 4, verbosity=2)
+        py_artn_refine_result(raw, 4, verbosity=0)
     lines = [r.getMessage() for r in caplog.records if r.name == "log"]
 
     assert lines == [
-        "ARTn refinement atom 4 attempt 1 seed 11: max_force_calls, delr_sad=None A, 299 force calls",
-        "ARTn refinement atom 4 attempt 2 seed 12: saddle, delr_sad=0.7 A, 80 force calls",
+        "Python ARTn refinement atom 4 attempt 1 seed 11: max_force_calls, delr_sad=None A, 299 force calls",
+        "Python ARTn refinement atom 4 attempt 2 seed 12: saddle, delr_sad=0.7 A, 80 force calls",
     ]
     error = result.err_value()
     assert error.type == ErrorType.EVENT_NOT_FOUND

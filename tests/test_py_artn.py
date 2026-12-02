@@ -15,8 +15,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import pykmc.artn as artn
-from pykmc.artn import NumpyVectorSpace, artn_search
+import pykmc.py_artn as py_artn
+from pykmc.py_artn import NumpyVectorSpace, py_artn_search
 from pykmc.config import PartnConfig
 from pykmc.dimer import DimerResult, _minimum_image
 
@@ -47,14 +47,14 @@ def valley_search(
 ) -> DimerResult:
     """Run ARTn on the curved valley, all atoms movable, push on atom 0."""
     options = {**PUSH, **kwargs}
-    return artn_search(
+    return py_artn_search(
         x, OPEN_CELL, NO_PBC, np.ones(len(x), bool), 0, seed, curved_valley, **options
     )
 
 
 def test_core_has_no_lammps_partn_or_mpi_import() -> None:
     """The core imports only the standard library, NumPy and pykmc.dimer."""
-    source = Path(inspect.getfile(artn_search)).read_text()
+    source = Path(inspect.getfile(py_artn_search)).read_text()
     imported = set()
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
@@ -66,7 +66,7 @@ def test_core_has_no_lammps_partn_or_mpi_import() -> None:
 
 def test_partn_licence_and_citation_are_with_the_code() -> None:
     """The copyright line, Apache-2.0 notice and citation of pARTn are there."""
-    source = Path(inspect.getfile(artn_search)).read_text()
+    source = Path(inspect.getfile(py_artn_search)).read_text()
     assert "Copyright (c) 2021, MAMMASMIAS Consortium" in source
     assert "SPDX-License-Identifier: Apache-2.0" in source
     assert 'Licensed under the Apache License, Version 2.0 (the "License")' in source
@@ -75,7 +75,7 @@ def test_partn_licence_and_citation_are_with_the_code() -> None:
 
 def test_defaults_are_pykmc_partn_defaults() -> None:
     """Each [pARTn] parameter the core takes defaults to pyKMC's value."""
-    params = inspect.signature(artn_search).parameters
+    params = inspect.signature(py_artn_search).parameters
     defaults = PartnConfig()
     for name in (
         "push_mode",
@@ -107,25 +107,25 @@ def test_defaults_are_pykmc_partn_defaults() -> None:
 
 def test_partn_constants_are_converted_to_ev_and_angstrom() -> None:
     """The ruling's two examples: 0.01 Ry/bohr² and 80 Ry."""
-    assert artn._CURVATURE_FLOOR == pytest.approx(0.48587, abs=1e-5)
-    assert artn._ENERGY_LIMIT == pytest.approx(1088.455, abs=1e-3)
+    assert py_artn._CURVATURE_FLOOR == pytest.approx(0.48587, abs=1e-5)
+    assert py_artn._ENERGY_LIMIT == pytest.approx(1088.455, abs=1e-3)
 
 
 def test_displacement_and_time_step_are_where_partn_puts_them() -> None:
     """The unit round trip of pARTn, as issue 02's recordings measured it."""
     # The first INIT move of every recording: 0.3 Å nominal.
-    assert 0.3 * artn._DISPLACEMENT_FACTOR == pytest.approx(
+    assert 0.3 * py_artn._DISPLACEMENT_FACTOR == pytest.approx(
         0.29999998296888336, abs=1e-15
     )
     # FIRE's time step after pARTn's first reset call.
-    assert artn._DT0 == 0.0010000000000000002
+    assert py_artn._DT0 == 0.0010000000000000002
 
 
 def test_finds_the_saddle_and_its_two_minima() -> None:
     """Saddle with negative curvature, both minima, energies, mode and counts."""
     x = valley_start()
     surface = counting(curved_valley)
-    result = artn_search(
+    result = py_artn_search(
         x, OPEN_CELL, NO_PBC, np.ones(4, bool), 0, VALLEY_SEED, surface, **PUSH
     )
     assert result.success and result.reason is None
@@ -200,7 +200,7 @@ def test_return_to_saddle_uses_minimum_force_and_counts_the_callback() -> None:
 
     # On this unbounded analytic surface the restart is below dmax.
     _, force = curved_valley(full.min1_positions)
-    dx = artn._DT0**2 * artn._FTM2V * force  # unit masses
+    dx = py_artn._DT0**2 * py_artn._FTM2V * force  # unit masses
     assert np.max(np.abs(dx)) > 1e-10
     dt = states[i_return - 1][0] * 0.5
     assert states[i_return][0:2] == pytest.approx((dt, 0.1))
@@ -217,10 +217,10 @@ def test_return_to_saddle_uses_minimum_force_and_counts_the_callback() -> None:
                 x, full.saddle_positions + dx, rtol=0, atol=1e-13
             )
             # block_pushover restores the saddle energy and ignores this force.
-            return artn._ENERGY_LIMIT * 2, np.full_like(x, 50.0)
+            return py_artn._ENERGY_LIMIT * 2, np.full_like(x, 50.0)
         return curved_valley(x)
 
-    result = artn_search(
+    result = py_artn_search(
         x0, OPEN_CELL, NO_PBC, np.ones(len(x0), bool), 0, VALLEY_SEED, surface, **PUSH
     )
     assert (
@@ -267,7 +267,7 @@ def test_frozen_atoms_never_move_or_steer() -> None:
     for x in (on_site, displaced):
         seen.clear()
         # The rad push reaches atom 1 (3 Å away), so only the mask keeps it still.
-        result = artn_search(
+        result = py_artn_search(
             x,
             OPEN_CELL,
             NO_PBC,
@@ -308,7 +308,7 @@ def test_injected_first_lanczos_vector_moves_a_frozen_atom() -> None:
         positions.append(x.copy())
         return curved_valley(x)
 
-    artn_search(
+    py_artn_search(
         start,
         OPEN_CELL,
         NO_PBC,
@@ -321,7 +321,7 @@ def test_injected_first_lanczos_vector_moves_a_frozen_atom() -> None:
         first_lanczos_vector=direction,
     )
     np.testing.assert_allclose(
-        positions[1] - positions[0], direction * artn._DISPLACEMENT_FACTOR * 0.0005
+        positions[1] - positions[0], direction * py_artn._DISPLACEMENT_FACTOR * 0.0005
     )
 
 
@@ -357,13 +357,13 @@ def test_shuffled_atom_order_gives_the_same_event(push: dict, order: list) -> No
         seen.append(positions.copy())
         return periodic_wells(positions)
 
-    result = artn_search(x, cell, pbc, movable, central, 5, surface, **push)
+    result = py_artn_search(x, cell, pbc, movable, central, 5, surface, **push)
     assert result.success
     first_push = seen[1] - seen[0]
 
     order = np.array(order)
     seen.clear()
-    shuffled = artn_search(
+    shuffled = py_artn_search(
         x[order],
         cell,
         pbc,
@@ -412,7 +412,7 @@ def test_hop_across_the_periodic_boundary() -> None:
         seen_x.append(positions[0, 0])
         return periodic_wells(positions)
 
-    result = artn_search(x, cell, pbc, np.ones(3, bool), 0, 4, surface, **PUSH)
+    result = py_artn_search(x, cell, pbc, np.ones(3, bool), 0, 4, surface, **PUSH)
     assert result.success
     # The search kept its own unwrapped coordinates.
     assert min(seen_x) < 0.0
@@ -452,7 +452,7 @@ def test_block_order_push_then_perp_then_lanczos() -> None:
         seen.append(positions.copy())
         return curved_valley(positions)
 
-    artn_search(
+    py_artn_search(
         x,
         OPEN_CELL,
         NO_PBC,
@@ -475,12 +475,12 @@ def test_block_order_push_then_perp_then_lanczos() -> None:
     # Probes are displacements, landed at pARTn's fraction of lanczos_disp.
     for probe in seen[4:]:
         assert np.linalg.norm(probe - seen[3]) == pytest.approx(
-            artn._DISPLACEMENT_FACTOR * 0.0005, rel=1e-9
+            py_artn._DISPLACEMENT_FACTOR * 0.0005, rel=1e-9
         )
 
     # ninit = 0: Lanczos at the start.
     seen.clear()
-    artn_search(
+    py_artn_search(
         x, OPEN_CELL, NO_PBC, np.ones(4, bool), 0, 1, surface, ninit=0, nevalf_max=3
     )
     assert np.linalg.norm(seen[1] - seen[0]) == pytest.approx(0.0005)
@@ -516,7 +516,7 @@ def quadratic_lanczos(**kwargs: object) -> tuple[list, list, np.ndarray]:
         observe=observe,
     )
     with pytest.raises(StopIteration):
-        artn_search(
+        py_artn_search(
             x0,
             OPEN_CELL,
             NO_PBC,
@@ -538,13 +538,13 @@ def test_lanczos_block_on_a_quadratic_surface() -> None:
     assert np.max(np.abs(seen[-1] - seen[0])) < 1e-14
     for probe in seen[1:-1]:
         assert np.linalg.norm(probe - seen[0]) == pytest.approx(
-            artn._DISPLACEMENT_FACTOR * 0.0005, rel=1e-9
+            py_artn._DISPLACEMENT_FACTOR * 0.0005, rel=1e-9
         )
     values, vectors = np.linalg.eigh(hessian)
     lowest, eigvec = moves[-2][1]
     # The probe lands at kappa * lanczos_disp, but pARTn divides by
     # lanczos_disp, so its eigenvalue is kappa times the true one.
-    assert lowest == pytest.approx(artn._DISPLACEMENT_FACTOR * values[0], rel=1e-9)
+    assert lowest == pytest.approx(py_artn._DISPLACEMENT_FACTOR * values[0], rel=1e-9)
     assert lowest != pytest.approx(values[0], rel=1e-8)
     assert abs(np.vdot(eigvec.ravel(), vectors[:, 0])) == pytest.approx(1.0, abs=1e-9)
     # Pointed against the force at the last probe.
@@ -574,7 +574,7 @@ def test_rad_push_covers_the_movable_atoms_in_its_radius() -> None:
             seen.append(positions.copy())
             return curved_valley(positions)
 
-        artn_search(
+        py_artn_search(
             x,
             OPEN_CELL,
             NO_PBC,
@@ -594,7 +594,7 @@ def test_rad_push_covers_the_movable_atoms_in_its_radius() -> None:
 def test_force_call_budget_ends_the_search() -> None:
     """nevalf_max callback calls, then a failure that counts all of them."""
     surface = counting(curved_valley)
-    result = artn_search(
+    result = py_artn_search(
         valley_start(),
         OPEN_CELL,
         NO_PBC,
@@ -613,7 +613,7 @@ def test_force_call_budget_ends_the_search() -> None:
     # After the saddle the counts split, and the saddle is kept.
     full = valley_search(valley_start())
     surface = counting(curved_valley)
-    result = artn_search(
+    result = py_artn_search(
         valley_start(),
         OPEN_CELL,
         NO_PBC,
@@ -639,7 +639,7 @@ LOST_SEED = 206
 def test_lost_curvature_out_of_the_basin_is_a_failure() -> None:
     """With no new chance, a positive eigenvalue out of the basin ends the search."""
     surface = counting(curved_valley)
-    result = artn_search(
+    result = py_artn_search(
         valley_start(),
         OPEN_CELL,
         NO_PBC,
@@ -662,7 +662,7 @@ def moves_and_positions(seed: int, **kwargs: object) -> tuple[list, list, DimerR
         seen.append(x.copy())
         return curved_valley(x)
 
-    result = artn_search(
+    result = py_artn_search(
         valley_start(),
         OPEN_CELL,
         NO_PBC,
@@ -700,7 +700,7 @@ def test_a_new_chance_pushes_again_from_the_basin() -> None:
     assert moves[k : k + 2] == ["lanczos", "init"]
     assert moves[k + 2 : k + 5] == ["perp"] * 3 and moves[k + 5] == "lanczos"
     push = seen[k + 1] - seen[k]
-    assert np.linalg.norm(push) == pytest.approx(0.3 * artn._DISPLACEMENT_FACTOR)
+    assert np.linalg.norm(push) == pytest.approx(0.3 * py_artn._DISPLACEMENT_FACTOR)
     assert np.array_equal(push[1:], np.zeros((3, 3)))  # the start's pushed atom only
 
     # A push given for the new chance is used as given.
@@ -710,7 +710,7 @@ def test_a_new_chance_pushes_again_from_the_basin() -> None:
         LOST_SEED, nnewchance=1, new_chance_pushes=[given], nevalf_max=k + 2
     )
     np.testing.assert_allclose(
-        seen[k + 1] - seen[k], artn._DISPLACEMENT_FACTOR * given, rtol=0, atol=1e-15
+        seen[k + 1] - seen[k], py_artn._DISPLACEMENT_FACTOR * given, rtol=0, atol=1e-15
     )
 
 
@@ -721,7 +721,7 @@ def test_recorded_draws_only_makes_no_generator(
     lost, seen, _ = moves_and_positions(LOST_SEED)
     probe = lost.index("lanczos")
     recorded = dict(
-        initial_push=(seen[1] - seen[0]) / artn._DISPLACEMENT_FACTOR,
+        initial_push=(seen[1] - seen[0]) / py_artn._DISPLACEMENT_FACTOR,
         first_lanczos_vector=seen[probe] - seen[probe - 1],
         recorded_draws_only=True,
         nnewchance=1,
@@ -752,7 +752,7 @@ def test_mixed_default_perp_limits_raise(limits: list[int]) -> None:
 
 def test_all_default_perp_limits_keep_partn_defaults() -> None:
     """A list of only -2 entries selects the defaults with a basin override."""
-    assert artn.perp_limits(3, [-2, -2]) == [3, 8, 12, 16, -1]
+    assert py_artn.perp_limits(3, [-2, -2]) == [3, 8, 12, 16, -1]
 
 
 def test_out_of_basin_perpendicular_limits_follow_partns_list() -> None:
@@ -787,7 +787,7 @@ def test_the_first_pushes_out_of_the_basin_are_blended() -> None:
             seen.append(x.copy())
             return curved_valley(x)
 
-        artn_search(
+        py_artn_search(
             valley_start(),
             OPEN_CELL,
             NO_PBC,
@@ -831,7 +831,9 @@ def test_atoms_are_wrapped_only_when_lammps_would_rebuild() -> None:
     """The alignment test's positions: wrapped at the first call, then only once
     an atom has moved more than half the 2.0 Å skin since the last wrap."""
     cell = np.diag([10.0, 10.0, 10.0])
-    held = artn._lammps_images(cell, np.array([True, True, False]), NumpyVectorSpace())
+    held = py_artn._lammps_images(
+        cell, np.array([True, True, False]), NumpyVectorSpace()
+    )
     x = np.array([[9.9, 5.0, 12.0], [5.0, 5.0, 5.0], [-0.5, 5.0, 5.0]])
     # z is not periodic; the atom below x = 0 is wrapped at the first call.
     np.testing.assert_array_equal(
@@ -858,7 +860,7 @@ def test_positions_the_engine_reports_go_to_the_alignment_test_only() -> None:
         return energy, forces, x
 
     plain = valley_search(valley_start())
-    reported = artn_search(
+    reported = py_artn_search(
         valley_start(),
         OPEN_CELL,
         NO_PBC,
@@ -878,7 +880,7 @@ def test_positions_the_engine_reports_go_to_the_alignment_test_only() -> None:
 def test_other_failures_return_a_reason() -> None:
     """A frozen central atom gives nothing to push; a NaN start fails at once."""
     movable = np.array([False, True, True, True])
-    frozen_centre = artn_search(
+    frozen_centre = py_artn_search(
         valley_start(), OPEN_CELL, NO_PBC, movable, 0, 1, curved_valley, **PUSH
     )
     assert frozen_centre.reason == "empty_push"
@@ -887,7 +889,7 @@ def test_other_failures_return_a_reason() -> None:
     def nan_surface(positions: np.ndarray) -> tuple[float, np.ndarray]:
         return math.nan, np.zeros_like(positions)
 
-    result = artn_search(
+    result = py_artn_search(
         valley_start(), OPEN_CELL, NO_PBC, np.ones(4, bool), 0, 1, nan_surface, **PUSH
     )
     assert result.reason == "non_finite_force" and result.e_start is None
@@ -909,7 +911,7 @@ def test_fire_uses_each_atoms_mass() -> None:
         if move == "perp":
             velocities.append(state[2])
 
-    artn_search(
+    py_artn_search(
         np.zeros((2, 3)),
         OPEN_CELL,
         NO_PBC,
@@ -925,10 +927,10 @@ def test_fire_uses_each_atoms_mass() -> None:
         observe=observe,
         **PUSH,
     )
-    kick = artn._DT0 * artn._FTM2V * force / masses[:, None]
+    kick = py_artn._DT0 * py_artn._FTM2V * force / masses[:, None]
     np.testing.assert_allclose(velocities, [kick], rtol=1e-13, atol=0)
     np.testing.assert_allclose(
-        positions[2] - positions[1], artn._DT0 * kick, rtol=1e-13, atol=0
+        positions[2] - positions[1], py_artn._DT0 * kick, rtol=1e-13, atol=0
     )
 
 
@@ -952,7 +954,10 @@ def test_new_chance_mixes_the_seeded_draw(mix: float) -> None:
     expected = np.zeros_like(seen[k])
     expected[0] = sign * PUSH["push_step_size"] * direction / np.linalg.norm(direction)
     np.testing.assert_allclose(
-        seen[k + 1] - seen[k], artn._DISPLACEMENT_FACTOR * expected, rtol=0, atol=1e-15
+        seen[k + 1] - seen[k],
+        py_artn._DISPLACEMENT_FACTOR * expected,
+        rtol=0,
+        atol=1e-15,
     )
 
 
@@ -973,7 +978,7 @@ def test_lanczos_continues_after_small_residual(coupled: bool) -> None:
         return float(np.sum(x * gradient) / 2), -gradient
 
     disp = 0.01
-    artn_search(
+    py_artn_search(
         np.zeros((2, 3)),
         OPEN_CELL,
         NO_PBC,
@@ -995,9 +1000,9 @@ def test_lanczos_continues_after_small_residual(coupled: bool) -> None:
     if coupled:
         # Probe two follows +y. Its remaining z component in Ry/bohr² is
         # below the breakdown threshold, so probe three moves by this unscaled residual.
-        residual = artn._DISPLACEMENT_FACTOR * coupling / artn._AU2H
-        expected[0, 2] = artn._DISPLACEMENT_FACTOR * disp * residual
-        assert seen[2][0, 1] == pytest.approx(artn._DISPLACEMENT_FACTOR * disp)
+        residual = py_artn._DISPLACEMENT_FACTOR * coupling / py_artn._AU2H
+        expected[0, 2] = py_artn._DISPLACEMENT_FACTOR * disp * residual
+        assert seen[2][0, 1] == pytest.approx(py_artn._DISPLACEMENT_FACTOR * disp)
     else:
         np.testing.assert_array_equal(seen[2], expected)
     np.testing.assert_allclose(seen[3], expected, rtol=1e-12, atol=0)
@@ -1023,7 +1028,7 @@ def test_result_positions_keep_box_half_open_and_interior_points_exact() -> None
     original = x.copy()
     old = _wrap(x, cell, pbc)
     assert old[0, 0] == lx
-    wrapped = artn._wrap_result_positions(x, cell, pbc)
+    wrapped = py_artn._wrap_result_positions(x, cell, pbc)
     expected = [
         [0.0, inside_y, -1e-17],
         [0.0, 0.0, 9.0],
@@ -1032,15 +1037,15 @@ def test_result_positions_keep_box_half_open_and_interior_points_exact() -> None
     ]
     np.testing.assert_array_equal(wrapped, expected)
     np.testing.assert_array_equal(
-        artn._wrap_result_positions(wrapped, cell, pbc), wrapped
+        py_artn._wrap_result_positions(wrapped, cell, pbc), wrapped
     )
     np.testing.assert_array_equal(x, original)
     ordinary = (old >= 0) & (old < cell.diagonal())
     np.testing.assert_array_equal(wrapped[ordinary], old[ordinary])
     np.testing.assert_array_equal(
-        artn._wrap_result_positions(x, cell, ~np.ones(3, bool)), original
+        py_artn._wrap_result_positions(x, cell, ~np.ones(3, bool)), original
     )
     skew = np.array([[5.0, 0, 0], [1.5, 5.0, 0], [0.2, 0.3, 9.0]])
     np.testing.assert_array_equal(
-        artn._wrap_result_positions(x, skew, pbc), _wrap(x, skew, pbc)
+        py_artn._wrap_result_positions(x, skew, pbc), _wrap(x, skew, pbc)
     )

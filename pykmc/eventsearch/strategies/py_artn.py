@@ -1,8 +1,8 @@
-"""ARTn event search strategy, on pyKMC's own ARTn core.
+"""Event search strategy on the Python ARTn core.
 
-The search runs as one `artn_search` operation on a worker
-(:mod:`pykmc.engine.artn_search`), on the dimer's force path or, with
-`[ActiveVolume] artn_forces = av`, on pARTn's active volume. The refiner
+The search runs as one `py_artn_search` operation on a worker
+(:mod:`pykmc.engine.py_artn_search`), on the dimer's force path or, with
+`[ActiveVolume] py_artn_forces = av`, on pARTn's active volume. The refiner
 is selected by `[EventSearch] refine_style`. The search parameters come from the
 `[pARTn]` section and the seeds from the run-wide stream, as for the dimer.
 """
@@ -15,10 +15,10 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
 
-from ...artn import perp_limits
+from ...py_artn import perp_limits
 from ...atomic_environment import frozen_atom_indices
 from ...dimer import _minimum_image
-from ...engine.artn_search import ArtnSearchExtension
+from ...engine.py_artn_search import PyArtnSearchExtension
 from .base import EventSearchStrategy
 from .dimer import DimerStrategy, _then, dimer_search_result
 
@@ -30,13 +30,13 @@ if TYPE_CHECKING:
     from ..eventsearch import SearchRequest
 
 __all__ = [
-    "ArtnStrategy",
-    "artn_options",
-    "artn_refine_options",
+    "PyArtnStrategy",
+    "py_artn_options",
+    "py_artn_refine_options",
     "ignored_partn_parameters",
 ]
 
-# `[pARTn]` parameters the ARTn core takes, under the same names.
+# `[pARTn]` parameters the Python ARTn core takes, under the same names.
 _CORE_PARAMETERS = (
     "push_mode",
     "push_dist_thr",
@@ -61,7 +61,7 @@ _CORE_PARAMETERS = (
 )
 
 
-# The ARTn core's keyword options in refinement, from the `[pARTn]` r_* fields
+# The Python ARTn core's keyword options in refinement, from the `[pARTn]` r_* fields
 # pyKMC's partn_refine passes to pARTn (INVENTORY.md, "Refinement", "Keys").
 # convergence_property and push_over keep the core's defaults: partn_refine sets
 # neither, so pARTn uses "maxval", and push_over is unread at the saddle end.
@@ -87,8 +87,8 @@ _REFINE_PARAMETERS = {
 }
 
 
-class ArtnSearchConfig(Protocol):
-    """Configuration read by `ArtnStrategy`."""
+class PyArtnSearchConfig(Protocol):
+    """Configuration read by `PyArtnStrategy`."""
 
     control: Any
     activevolume: Any
@@ -96,20 +96,20 @@ class ArtnSearchConfig(Protocol):
     eventsearch: Any
     partn: Any
     frozen_atoms: Any
-    artn_force_region: str
+    py_artn_force_region: str
 
 
-def artn_options(partn: Any) -> dict[str, Any]:
-    """Return the ARTn core's keyword options from a `[pARTn]` section.
+def py_artn_options(partn: Any) -> dict[str, Any]:
+    """Return the Python ARTn core's keyword options from a `[pARTn]` section.
 
     The core builds pARTn's perpendicular step limits from ``nperp`` and
-    ``nperp_limitation`` as pARTn does (:func:`pykmc.artn.perp_limits`).
+    ``nperp_limitation`` as pARTn does (:func:`pykmc.py_artn.perp_limits`).
     """
     return {name: getattr(partn, name) for name in _CORE_PARAMETERS}
 
 
-def artn_refine_options(partn: Any) -> dict[str, Any]:
-    """Return the ARTn core's keyword options in refinement, from `[pARTn]`.
+def py_artn_refine_options(partn: Any) -> dict[str, Any]:
+    """Return the Python ARTn core's keyword options in refinement, from `[pARTn]`.
 
     The ``r_*`` fields under the core's names. ``push_dist_thr`` is passed
     whatever ``r_push_mode`` is; the core reads it only with ``rad``.
@@ -118,13 +118,13 @@ def artn_refine_options(partn: Any) -> dict[str, Any]:
 
 
 def ignored_partn_parameters(
-    partn: Any, style: str = "artn", refine_style: str = "partn"
+    partn: Any, style: str = "py_artn", refine_style: str = "partn"
 ) -> dict[str, str]:
     """Return the `[pARTn]` settings pyKMC's ARTn does not follow, with why.
 
     Only settings that would change pARTn's search or refinement are listed:
-    ``neigen`` other than 1 with ``style = artn``, ``r_neigen`` other than 1
-    with ``refine_style = artn``, and a set ``zseed`` with either. The
+    ``neigen`` other than 1 with ``style = py_artn``, ``r_neigen`` other than 1
+    with ``refine_style = py_artn``, and a set ``zseed`` with either. The
     ``zseed`` entry names what still reads it.
 
     Parameters
@@ -141,17 +141,17 @@ def ignored_partn_parameters(
 
     """
     ignored = {}
-    if style == "artn" and partn.neigen != 1:
+    if style == "py_artn" and partn.neigen != 1:
         ignored["neigen"] = f"{partn.neigen} (fixed at 1, as pARTn's setup does)"
-    if refine_style == "artn" and partn.r_neigen != 1:
+    if refine_style == "py_artn" and partn.r_neigen != 1:
         ignored["r_neigen"] = f"{partn.r_neigen} (fixed at 1, as pARTn's setup does)"
     seeded = [
         name
-        for name, artn in (
-            ("searches", style == "artn"),
-            ("refinements", refine_style == "artn"),
+        for name, py_artn in (
+            ("searches", style == "py_artn"),
+            ("refinements", refine_style == "py_artn"),
         )
-        if artn
+        if py_artn
     ]
     readers = [
         name
@@ -168,20 +168,20 @@ def ignored_partn_parameters(
             else "nothing reads zseed"
         )
         ignored["zseed"] = (
-            f"{partn.zseed} (ARTn {' and '.join(seeded)} are seeded from [Control] seed; "
+            f"{partn.zseed} (Python ARTn {' and '.join(seeded)} are seeded from [Control] seed; "
             f"{still})"
         )
     return ignored
 
 
-class ArtnStrategy(EventSearchStrategy):
-    """Event search with pyKMC's ARTn core, run by the `artn_search` engine extension.
+class PyArtnStrategy(EventSearchStrategy):
+    """Event search with pyKMC's ARTn core, run by the `py_artn_search` engine extension.
 
     Each request carries a seed, drawn by the facade, and the movable atoms,
     chosen as for the dimer: those within `rmov` of the central atom with the
     active volume on, every atom with it off, and in both cases none of
     `[frozen_atoms]`. With the active volume on and `[ActiveVolume]
-    artn_forces = av` (the default on a KOKKOS GPU search instance, see
+    py_artn_forces = av` (the default on a KOKKOS GPU search instance, see
     `Config.gpu_av_default`), the search runs on pARTn's active volume instead of the full
     system (the worker option ``av_radii``), and the request's `[frozen_atoms]`
     go with it (``av_frozen``) so the core does not move those in the buffer.
@@ -189,14 +189,14 @@ class ArtnStrategy(EventSearchStrategy):
     first submit.
     """
 
-    name = "artn"
+    name = "py_artn"
     uses_seed = True
 
-    def __init__(self, config: ArtnSearchConfig) -> None:
+    def __init__(self, config: PyArtnSearchConfig) -> None:
         self.config = config
         perp_limits(config.partn.nperp, config.partn.nperp_limitation)
-        self.options = artn_options(config.partn)
-        if config.control.active_volume and config.artn_force_region == "av":
+        self.options = py_artn_options(config.partn)
+        if config.control.active_volume and config.py_artn_force_region == "av":
             av = config.activevolume
             self.options["av_radii"] = (av.rmov, av.ract)
         self._ignored_logged = False
@@ -206,11 +206,11 @@ class ArtnStrategy(EventSearchStrategy):
 
     @property
     def engine_extensions(self) -> list[type[EngineExtension]]:
-        """The `artn_search` operation's extension."""
-        return [ArtnSearchExtension]
+        """The `py_artn_search` operation's extension."""
+        return [PyArtnSearchExtension]
 
     def submit(self, requests: list[SearchRequest], manager: Manager) -> list[Future]:
-        """Submit one `artn_search` op per request.
+        """Submit one `py_artn_search` op per request.
 
         At positive pARTn verbosity the debug log reports the saddle and
         minimum displacements and the number of atoms that moved farther than
@@ -246,11 +246,11 @@ class ArtnStrategy(EventSearchStrategy):
         if not self._ignored_logged:
             self._ignored_logged = True
             ignored = ignored_partn_parameters(
-                self.config.partn, "artn", self.config.eventsearch.refine_style
+                self.config.partn, "py_artn", self.config.eventsearch.refine_style
             )
             if ignored:
                 logging.getLogger("log").warning(
-                    "[EventSearch] style = artn ignores these [pARTn] settings: "
+                    "[EventSearch] style = py_artn ignores these [pARTn] settings: "
                     + "; ".join(f"{name} = {why}" for name, why in ignored.items())
                 )
         delr_threshold = self.config.eventsearch.delr_thr
@@ -278,14 +278,14 @@ class ArtnStrategy(EventSearchStrategy):
                         np.linalg.norm(delta, axis=1) > moved_threshold
                     )
                     logger.debug(
-                        "ARTn atom %d seed %d %s: delr=%.12g Å, npart=%d",
+                        "Python ARTn atom %d seed %d %s: delr=%.12g Å, npart=%d",
                         request.central_atom,
                         raw.seed,
                         name,
                         np.linalg.norm(delta),
                         npart,
                     )
-            return dimer_search_result(raw, request, delr_threshold, backend="artn")
+            return dimer_search_result(raw, request, delr_threshold, backend="py_artn")
 
         av_frozen = "av_radii" in self.options and self.config.frozen_atoms is not None
         futures = []
@@ -299,7 +299,7 @@ class ArtnStrategy(EventSearchStrategy):
                     ),
                 }
             future = manager.submit(
-                "artn_search",
+                "py_artn_search",
                 positions=request.positions,
                 types=request.types,
                 cell=request.cell,

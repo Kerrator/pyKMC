@@ -135,13 +135,13 @@
   Event search parameters.
 </details>
 
-- **`style`** : `Literal['partn', 'dimer', 'artn']`, mandatory
+- **`style`** : `Literal['partn', 'dimer', 'py_artn']`, mandatory
   <details><summary>Description</summary>
   Method used to find events. The dimer search requires `[Dimer]` and `[pARTn]`. Python ARTn reads `[pARTn]` and uses `[Control] seed` for search seeds. It logs a set `zseed` and values of `neigen` other than one as ignored.
   </details>
-- **`refine_style`** : `Literal['partn', 'artn']`, optional
+- **`refine_style`** : `Literal['partn', 'py_artn']`, optional
   <details><summary>Description</summary>
-  Method used to refine events for any search style. The default is Python ARTn when `active_volume = True` and the private search instance requests a KOKKOS GPU and can minimize under KOKKOS (`[Lammps] min_style = cg` with `-sf kk`), and pARTn otherwise. Setting `partn` or `artn` explicitly selects that refiner. Both use the `r_` parameters of `[pARTn]`.
+  Method used to refine events for any search style. The default is Python ARTn when `active_volume = True` and the private search instance requests a KOKKOS GPU and can minimize under KOKKOS (`[Lammps] min_style = cg` with `-sf kk`), and pARTn otherwise. Setting `partn` or `py_artn` explicitly selects that refiner. Both use the `r_` parameters of `[pARTn]`.
   </details>
 - **`nsearch`** : `int`, mandatory
   <details><summary>Description</summary>
@@ -261,11 +261,11 @@
   </details>
 - **`search_cmdargs`** : `list[str]`, optional
   <details><summary>Description</summary>
-  LAMMPS arguments added after `cmdargs` on the private force instance for dimer and ARTn searches. Python ARTn active-volume refinement also uses this instance for pre-relaxation and saddle refinement. For KOKKOS active-volume refinement, set `min_style = cg` and include `-sf kk` in these arguments: without them a GPU input keeps the pARTn refiner, and an explicit `artn_forces = av` refinement is refused.
+  LAMMPS arguments added after `cmdargs` on the private force instance for dimer and Python ARTn searches. Python ARTn active-volume refinement also uses this instance for pre-relaxation and saddle refinement. For KOKKOS active-volume refinement, set `min_style = cg` and include `-sf kk` in these arguments: without them a GPU input keeps the pARTn refiner, and an explicit `py_artn_forces = av` refinement is refused.
   </details>
 - **`search_pair_style`** : `str`, optional
   <details><summary>Description</summary>
-  Lammps pair_style command for the LAMMPS instance a `dimer` or `artn` search makes for its force calls, when it must differ from `pair_style`; `pair_coeff` is shared. E.g. `mtp/small pot.mtp chunksize 32768` with KOKKOS in `search_cmdargs`: `mtp/small/kk` is the fast style for a few hundred to a few thousand atoms and has no CPU version. None uses `pair_style`.
+  Lammps pair_style command for the LAMMPS instance a `dimer` or `py_artn` search makes for its force calls, when it must differ from `pair_style`; `pair_coeff` is shared. E.g. `mtp/small pot.mtp chunksize 32768` with KOKKOS in `search_cmdargs`: `mtp/small/kk` is the fast style for a few hundred to a few thousand atoms and has no CPU version. None uses `pair_style`.
   </details>
 - **`group_cmdargs`** : `list[str]`, optional
   <details><summary>Description</summary>
@@ -595,7 +595,7 @@
   <details><summary>Description</summary>
   Debug flag for active volume size checks
   </details>
-- **`artn_forces`** : `Literal['full', 'av']`, optional
+- **`py_artn_forces`** : `Literal['full', 'av']`, optional
   <details><summary>Description</summary>
   Force region for Python ARTn searches and refinements when the active volume is enabled. If omitted, both use the active volume when the search instance requests a KOKKOS GPU and can minimize under KOKKOS (`[Lammps] min_style = cg` with `-sf kk`), and the full system otherwise. An explicit value selects that region for both. `full` holds atoms beyond `rmov` fixed in the full system. `av` includes atoms within `ract` and applies zero force to the buffer beyond `rmov`; it needs an orthogonal cell with its edges along x, y and z.
   </details>

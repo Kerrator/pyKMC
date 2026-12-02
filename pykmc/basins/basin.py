@@ -14,7 +14,7 @@ from typing import Optional
 from ..utils import geometry
 from ..log import LogKMC
 from ..rate_constant import RateConstant, RateRequest
-from ..refinement import submit_artn_refine
+from ..refinement import submit_py_artn_refine
 import numpy as np
 from scipy.spatial import cKDTree
 from pykmc.result import Ok, BasinOutput
@@ -72,10 +72,10 @@ class BasinsGenericEvents:
         refine_seeds: Optional[np.random.Generator] = None,
     ) -> None:
         self.config = config  # Config object with basins parameters
-        # the run's refinement seed stream, needed with refine_style = artn
+        # the run's refinement seed stream, needed with refine_style = py_artn
         self.refine_seeds = refine_seeds
-        if config.eventsearch.refine_style == "artn" and refine_seeds is None:
-            raise ValueError("refine_style = artn needs the run's refinement seeds")
+        if config.eventsearch.refine_style == "py_artn" and refine_seeds is None:
+            raise ValueError("refine_style = py_artn needs the run's refinement seeds")
         self.explorer = None  # object to explore a state in the basin
         self.reference_table = reference_table  # Object with reference generic events
         self.manager = manager  # object to do external task (minimize, refine)
@@ -568,8 +568,8 @@ class BasinsGenericEvents:
                     "rcut", row["central_atom"]
                 )
 
-                if self.config.eventsearch.refine_style == "artn":
-                    future2 = submit_artn_refine(
+                if self.config.eventsearch.refine_style == "py_artn":
+                    future2 = submit_py_artn_refine(
                         self.manager,
                         self.config,
                         self.refine_seeds,
@@ -622,10 +622,10 @@ class BasinsGenericEvents:
             if not result_sad.is_ok():
                 return result_sad
             E_sad = result_sad.ok_value().E_saddle
-            # pARTn with the active volume, and the ARTn refiner, give the barrier
+            # pARTn with the active volume, and the Python ARTn refiner, give the barrier
             if (
                 self.config.control.active_volume
-                or self.config.eventsearch.refine_style == "artn"
+                or self.config.eventsearch.refine_style == "py_artn"
             ):
                 dE = E_sad
             else:

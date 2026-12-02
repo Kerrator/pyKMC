@@ -2,7 +2,7 @@
 
 Issue 02 of the Python ARTn plan recorded the eight Fig. 2 searches at every
 force evaluation (``searchJ.npz``, NumPy only; layout in that issue's
-``NOTE.md``). :func:`replay` runs :func:`pykmc.artn.artn_search` from the
+``NOTE.md``). :func:`replay` runs :func:`pykmc.py_artn.py_artn_search` from the
 recorded start with the recorded initial push, first Lanczos vector and the
 push each new chance built. Its force callback returns the recorded energy and
 forces of pARTn's next step and compares the positions the core asked for with
@@ -53,7 +53,7 @@ state: the core starts at the block's first position with ``ninit = 0`` and
 the recorded starting vector. :func:`lanczos_blocks` lists a recording's
 blocks.
 
-Run ``python -m tests.artn_replay DIR`` to print, for every ``searchJ.npz``
+Run ``python -m tests.py_artn_replay DIR`` to print, for every ``searchJ.npz``
 in ``DIR``, the first Lanczos block step by step, the climb to pARTn's saddle
 or failure, and every block replayed alone.
 """
@@ -67,11 +67,11 @@ from typing import Optional
 
 import numpy as np
 
-import pykmc.artn as artn
+import pykmc.py_artn as py_artn
 from pykmc.dimer import DimerResult, _minimum_image
 
 # Environment variable naming the folder of the full recordings.
-RECORDINGS_ENV = "PYKMC_ARTN_RECORDINGS"
+RECORDINGS_ENV = "PYKMC_PY_ARTN_RECORDINGS"
 # Largest position difference accepted at a step, Å (open question 2).
 TOLERANCE = 1.0e-10
 # Search 4 keeps pARTn's blocks and failure step despite Lanczos round-off.
@@ -376,7 +376,7 @@ def _lanczos_differences(state: tuple, rec: dict, e: int) -> tuple:
         eigval = scaled = math.nan
     elif lowest != sys.float_info.max and math.isfinite(recorded):
         eigval = abs(lowest - recorded)
-        scaled = eigval / max(abs(recorded), artn._CURVATURE_FLOOR)
+        scaled = eigval / max(abs(recorded), py_artn._CURVATURE_FLOOR)
     if rec["eigenvec"] is None:
         return eigval, scaled, None, None
     mode = rec["eigenvec"][rec["eigenvec_index"][e]]
@@ -481,7 +481,7 @@ def replay(
                 problems.append(
                     f"FIRE alpha {alpha!r} against {rec['fire_alpha'][e]!r}"
                 )
-            if step.velocity > tolerance / artn._DT0:
+            if step.velocity > tolerance / py_artn._DT0:
                 problems.append(f"velocities differ by {step.velocity:.3e} A/ps")
         if step.block == "LANC" and seen.get("lanczos") is not None:
             step.eigval, step.eigval_scaled, step.mode, step.mode_sign = seen["lanczos"]
@@ -526,7 +526,7 @@ def replay(
             return math.nan, np.zeros_like(x)
 
     try:
-        result = artn.artn_search(
+        result = py_artn.py_artn_search(
             rec["x"][steps[first_step]],
             rec["cell"],
             rec["pbc"],
@@ -717,7 +717,7 @@ class ClimbCheck:
             if self.energy is None or not self.energy <= 1e-9:
                 found.append(f"saddle energies differ by {self.energy} eV")
             bound = 5e-10 * max(
-                abs(self.rec["partn"]["eigval_sad"]), artn._CURVATURE_FLOOR
+                abs(self.rec["partn"]["eigval_sad"]), py_artn._CURVATURE_FLOOR
             )
             if self.eigval is None or not self.eigval <= bound:
                 found.append(f"saddle eigenvalues differ by {self.eigval} eV/A^2")
@@ -830,7 +830,7 @@ class SearchCheck:
         if r.e_start is None or not abs(r.e_start - partn["etot_init"]) <= 1e-9:
             found.append("the initial energy differs")
         if partn["has_sad"]:
-            limit = 5e-10 * max(abs(partn["eigval_sad"]), artn._CURVATURE_FLOOR)
+            limit = 5e-10 * max(abs(partn["eigval_sad"]), py_artn._CURVATURE_FLOOR)
             if (
                 r.curvature is None
                 or not abs(r.curvature - partn["eigval_sad"]) <= limit

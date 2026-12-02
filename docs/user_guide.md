@@ -86,14 +86,14 @@ Six optional keys choose how LAMMPS is opened. With all of them unset pyKMC open
 - `library` : the LAMMPS shared library to open. `library = mtpkk` opens `liblammps_mtpkk.so`, which must be on
   the library path (`LD_LIBRARY_PATH`).
 - `cmdargs` : extra LAMMPS command-line arguments for every LAMMPS instance of the run.
-- `search_cmdargs` : arguments added only for the instance a `dimer` or `artn` search makes for its force calls.
+- `search_cmdargs` : arguments added only for the instance a `dimer` or `py_artn` search makes for its force calls.
 - `search_pair_style` : the `pair_style` of that instance, when it must differ from `pair_style`.
 - `group_cmdargs` : arguments added only for the group instance (`lammps.log.0`), which does the full-cell
   minimizations: the first one and those of event execution.
 - `group_pair_style` : the `pair_style` of that instance, when it must differ from `pair_style`.
 
-For example, these settings in an ARTn input run the search force calls, active-volume refinement and
-full-cell minimizations on one GPU. The ARTn search uses its default full cell.
+For example, these settings in a Python ARTn input run the search force calls, active-volume refinement and
+full-cell minimizations on one GPU. The Python ARTn search uses its default full cell.
 
 ```INI
 [Control]
@@ -105,7 +105,7 @@ rmov = 6.0
 ract = 11.7
 
 [EventSearch]
-style = artn
+style = py_artn
 nsearch = 2
 
 [Lammps]
@@ -228,8 +228,8 @@ The `[EventSearch]` section lets you define:
 - if a refinement is successful.
 
 This section requires two mandatory keys:
-- `style` : the algorithm used to perform event searches: `partn`, `dimer` (see [Dimer](#dimer) below) or `artn`
-  (see [ARTn in pyKMC](#artn-in-pykmc) below).
+- `style` : the algorithm used to perform event searches: `partn`, `dimer` (see [Dimer](#dimer) below) or `py_artn`
+  (see [Python ARTn in pyKMC](#python-artn-in-pykmc) below).
 - `nsearch` : number of event searches to perform per atomic environment.
 
 A minimal `[EventSearch]` section looks like:
@@ -296,7 +296,7 @@ For a detailed explanation of the pARTn algorithm and its parameters, please ref
 
 With `style = dimer`, pyKMC finds new events with the dimer method (ported from SEAKMC, Liang and Xu 2023).
 A dimer run needs both a `[Dimer]` section for the search and a `[pARTn]` section for the refiner's `r_`
-parameters. See [Refinement with ARTn](#refinement-with-artn).
+parameters. See [Refinement with Python ARTn](#refinement-with-python-artn).
 
 Each search starts from a random direction, drawn from a seed. With `seed` set in `[Control]`, the run draws
 the same seeds in the same order whatever the number of LAMMPS instances.
@@ -342,13 +342,13 @@ Each dimer search runs on one LAMMPS instance of its own, on the first rank of i
 ranks therefore gets no speed-up on dimer force calls: its other ranks wait while the search runs. Use more
 sessions with fewer ranks each instead.
 
-### ARTn in pyKMC
+### Python ARTn in pyKMC
 
-With `style = artn`, new events are found by pyKMC's own ARTn, a Python port of pARTn v1.1.0 (Poberznik et al.
+With `style = py_artn`, new events are found by Python ARTn, pyKMC's Python port of pARTn v1.1.0 (Poberznik et al.
 2024). The search reads its parameters from the `[pARTn]` section. Each search counts every force call and runs on a private LAMMPS instance using all ranks
 of its worker. As for the dimer, the movable atoms are those within `rmov` of the central atom with the active
 volume on and all atoms otherwise, excluding `[frozen_atoms]` in both cases. For `eam/alloy`, `eam/fs`, `mtp`
-and `mtp/small`, every worker reuses neighbor lists between force calls, as the dimer does by default. The ARTn input file cannot
+and `mtp/small`, every worker reuses neighbor lists between force calls, as the dimer does by default. The input file cannot
 change this.
 
 Each search is seeded from the run-wide stream that `seed` in `[Control]` starts, as for the dimer, so a run with
@@ -360,10 +360,10 @@ With `nsmooth = 0` the pushes follow the eigenvector from the start. The core bu
 FIRE step limits from `nperp` and `nperp_limitation`. Each relaxation out of the basin uses the next limit, and
 the last limit repeats once the sequence runs out. A limit of `-1` leaves the step count uncapped.
 If the lowest eigenvalue becomes positive after leaving the basin, `nnewchance` allows that many new attempts
-with the initial push mixed with a random direction. The log names, once, each `[pARTn]` setting that the ARTn
+with the initial push mixed with a random direction. The log names, once, each `[pARTn]` setting that the Python ARTn
 search ignores.
 
-With the active volume on, `artn_forces` in `[ActiveVolume]` chooses where the ARTn search evaluates forces:
+With the active volume on, `py_artn_forces` in `[ActiveVolume]` chooses where the Python ARTn search evaluates forces:
 
 - `full` (the default, except on a KOKKOS GPU as below) uses the full system, as for the dimer. Atoms beyond `rmov` stay fixed and see zero force.
 - `av`: pARTn's active volume, built as for `style = partn`: only the atoms within `ract` of the central atom,
@@ -380,10 +380,10 @@ With the active volume on, `artn_forces` in `[ActiveVolume]` chooses where the A
 [ActiveVolume]
 rmov = 10.7
 ract = 14.2
-artn_forces = av
+py_artn_forces = av
 ```
 
-### Refinement with ARTn
+### Refinement with Python ARTn
 
 When `[Control] active_volume = True` and the private search instance requests at least one KOKKOS GPU,
 pyKMC defaults to its Python ARTn refiner, and Python ARTn searches and refinements to the active volume. The search instance receives `cmdargs` followed
@@ -391,15 +391,15 @@ by `search_cmdargs`. This refiner pre-relaxes on that instance, so the default n
 and `-sf kk` in those arguments (KOKKOS minimizes only with `cg/kk`); without them pyKMC keeps pARTn and logs
 why. The default elsewhere is pARTn, including runs that request a GPU only in `group_cmdargs`.
 
-For any search style, `[EventSearch] refine_style = partn` or `artn` explicitly selects the refiner.
-Both read the `r_` parameters of `[pARTn]`. With `artn_forces` omitted, Python ARTn searches and refinements
+For any search style, `[EventSearch] refine_style = partn` or `py_artn` explicitly selects the refiner.
+Both read the `r_` parameters of `[pARTn]`. With `py_artn_forces` omitted, Python ARTn searches and refinements
 use the active volume under the GPU conditions above and the full cell elsewhere. On a 12 GiB laptop GPU a
-1,729-atom Si cell with full-cell searches ran out of GPU memory with six sessions. Setting `[ActiveVolume] artn_forces` to `full` or `av` selects that region for both
+1,729-atom Si cell with full-cell searches ran out of GPU memory with six sessions. Setting `[ActiveVolume] py_artn_forces` to `full` or `av` selects that region for both
 Python ARTn operations when the active volume is enabled.
 
-The ARTn refiner sets
+The Python ARTn refiner sets
 the rcut atoms at the reference saddle, relaxes the other atoms with LAMMPS (`min_style`, `frz_min`; with the
-active volume on, only those within `rmov`), then runs ARTn from there, stopping at the saddle, up to
+active volume on, only those within `rmov`), then runs Python ARTn from there, stopping at the saddle, up to
 `r_max_attempts` times. A saddle closer than `r_delr_sad_thr` to the start is accepted. Each attempt starts
 afresh with its own seed, drawn from a stream of its own that `seed` in `[Control]` starts, so adding refinement
 changes no search seed and the seeds do not depend on the number of LAMMPS instances. `zseed` is not read, and
@@ -408,14 +408,14 @@ with or without the active volume. For refinement on the active volume, the firs
 the same active volume as pARTn. It measures the minimum energy there, sets the rcut atoms at the reference saddle,
 and holds them and the buffer fixed while the remaining atoms relax. Pre-relaxation and saddle refinement
 both use the search instance and its `search_cmdargs` and `search_pair_style`. The shared pARTn pre-relaxation
-can move an explicitly frozen atom inside `rmov` and outside the rcut group. The ARTn iterations then hold
+can move an explicitly frozen atom inside `rmov` and outside the rcut group. The Python ARTn iterations then hold
 that atom at its pre-relaxed position.
 
 ```ini
 [EventSearch]
-style = artn
+style = py_artn
 nsearch = 50
-refine_style = artn
+refine_style = py_artn
 ```
 
 ## Rate Constant 

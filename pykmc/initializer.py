@@ -15,7 +15,7 @@ from .atomic_environment import AtomicEnvironment
 from .event_table import ReferenceEventTable
 from .rate_constant import RateConstant
 from .eventsearch import EventSearch
-from .eventsearch.strategies.artn import ignored_partn_parameters
+from .eventsearch.strategies.py_artn import ignored_partn_parameters
 from .bias import DirectionBias, PointBias, TopoBias
 import pickle
 
@@ -149,13 +149,13 @@ class Initializer:
         )
 
     def log_refine_region(self) -> None:
-        """Log the ARTn force region, or why a GPU input keeps pARTn."""
+        """Log the Python ARTn force region, or why a GPU input keeps pARTn."""
         config = self.kmc.config
         if not config.control.active_volume:
             return
-        if "artn" in (config.eventsearch.style, config.eventsearch.refine_style):
+        if "py_artn" in (config.eventsearch.style, config.eventsearch.refine_style):
             self.kmc.loggers.info(
-                "log", f"ARTn force region = {config.artn_force_region}"
+                "log", f"Python ARTn force region = {config.py_artn_force_region}"
             )
         if (
             config.eventsearch.refine_style == "partn"
@@ -172,22 +172,22 @@ class Initializer:
             )
 
     def log_ignored_refine_settings(self) -> None:
-        """Log once the `[pARTn]` settings the ARTn refiner does not follow.
+        """Log once the `[pARTn]` settings the Python ARTn refiner does not follow.
 
-        Only with `refine_style = artn` and a search style other than `artn`;
-        with `style = artn` the search's warning lists them, at its first
+        Only with `refine_style = py_artn` and a search style other than `py_artn`;
+        with `style = py_artn` the search's warning lists them, at its first
         submit.
         """
         eventsearch = self.kmc.config.eventsearch
-        if eventsearch.refine_style != "artn" or eventsearch.style == "artn":
+        if eventsearch.refine_style != "py_artn" or eventsearch.style == "py_artn":
             return
         ignored = ignored_partn_parameters(
-            self.kmc.config.partn, eventsearch.style, "artn"
+            self.kmc.config.partn, eventsearch.style, "py_artn"
         )
         if ignored:
             self.kmc.loggers.warning(
                 "log",
-                "[EventSearch] refine_style = artn ignores these [pARTn] settings: "
+                "[EventSearch] refine_style = py_artn ignores these [pARTn] settings: "
                 + "; ".join(f"{name} = {why}" for name, why in ignored.items()),
             )
 
