@@ -150,6 +150,7 @@ def test_partn_does_not_need_a_dimer_section_and_ignores_one(tmp_path: Path) -> 
         ("mtp pot.mtp chunksize 32768", True),
         ("mtp/small pot.mtp chunksize 32768", True),
         ("mtp/kk pot.mtp chunksize 32768", True),
+        ("sw", True),
         ("mtp/extrapolation pot.almtp", False),
         ("hybrid/overlay eam/alloy zbl 1 2", False),
         ("lj/cut 6.0", False),

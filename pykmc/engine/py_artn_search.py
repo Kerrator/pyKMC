@@ -82,7 +82,7 @@ class PyArtnSearchExtension(DimerSearchExtension):
         takes) plus the worker options ``reuse_neighbor_list`` and
         ``eam_force_crop``, and ``av_radii`` (default None). On any worker,
         ``reuse_neighbor_list`` is on by default for ``eam/alloy``,
-        ``eam/fs``, ``mtp`` and ``mtp/small``, as for the dimer, and
+        ``eam/fs``, ``mtp``, ``mtp/small`` and ``sw``, as for the dimer, and
         ``eam_force_crop`` is off by default. ``av_radii = (rmov, ract)`` runs the search on pARTn's
         active volume
         (:meth:`_av_search`) instead of the full system, on the leader rank

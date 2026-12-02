@@ -325,7 +325,7 @@ start_radius = 3.0
   basin, its direction is weighted atom by atom towards the atoms that move most. The weights come from the movable
   atoms only; DAV never adds or removes atoms and is separate from `active_volume` in `[Control]`.
 - `reuse_neighbor_list` : reuse LAMMPS neighbor lists between dimer force evaluations, on by default
-  with the `eam/alloy`, `eam/fs`, `mtp` or `mtp/small` pair style (and their KOKKOS `/kk` variants). Each
+  with the `eam/alloy`, `eam/fs`, `mtp`, `mtp/small` or `sw` pair style (and their KOKKOS `/kk` variants). Each
   search starts with a fresh list.
   LAMMPS checks subsequent displacements against its neighbor skin. The option applies only to the
   dimer worker's private LAMMPS instance. With another pair style the default is off, and
@@ -347,8 +347,8 @@ sessions with fewer ranks each instead.
 With `style = py_artn`, new events are found by Python ARTn, pyKMC's Python port of pARTn v1.1.0 (Poberznik et al.
 2024). The search reads its parameters from the `[pARTn]` section. Each search counts every force call and runs on a private LAMMPS instance using all ranks
 of its worker. As for the dimer, the movable atoms are those within `rmov` of the central atom with the active
-volume on and all atoms otherwise, excluding `[frozen_atoms]` in both cases. For `eam/alloy`, `eam/fs`, `mtp`
-and `mtp/small`, every worker reuses neighbor lists between force calls, as the dimer does by default. The input file cannot
+volume on and all atoms otherwise, excluding `[frozen_atoms]` in both cases. For `eam/alloy`, `eam/fs`, `mtp`,
+`mtp/small` and `sw`, every worker reuses neighbor lists between force calls, as the dimer does by default. The input file cannot
 change this.
 
 Each search is seeded from the run-wide stream that `seed` in `[Control]` starts, as for the dimer, so a run with
@@ -373,7 +373,7 @@ With the active volume on, `py_artn_forces` in `[ActiveVolume]` chooses where th
   holds only the active volume, which is faster and fits more sessions on one GPU. It needs an orthogonal cell with its edges along x, y and
   z. As for the dimer, each active-volume search runs on the first rank of its session. A session with several
   ranks therefore gets no speed-up: its other ranks wait while the search runs. Use more sessions with fewer ranks
-  each instead. For `eam/alloy`, `eam/fs`, `mtp` and `mtp/small` it reuses neighbor lists between force calls too,
+  each instead. For `eam/alloy`, `eam/fs`, `mtp`, `mtp/small` and `sw` it reuses neighbor lists between force calls too,
   which changes the cost of a force call and not the search.
 
 ```ini
