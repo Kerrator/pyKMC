@@ -34,6 +34,7 @@ nav:
       - Event Recycling: recycling.md
       - Active Volumes: active_volumes.md
       - Best Practices: best_practices.md
+      - HTST prefactors: htst.md
   - Troubleshooting: troubleshooting.md
   - KMC Parameters: parameters.md
   - Developer Guide: 

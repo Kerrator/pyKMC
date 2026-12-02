@@ -43,7 +43,7 @@ def _refinement(outcomes: dict[int, object]) -> tuple[Refinement, StubLoggers]:
     system = SimpleNamespace(positions=np.zeros((N_ATOMS, 3)), cell=np.eye(3) * 10.0)
     refinement = Refinement(config, loggers, system, None, atomic_environment, None)
     refinement.get_total_refinements_todo = lambda df: (len(df), 1.0)
-    refinement.get_energy_thr_refine = lambda df, k: 10.0
+    refinement.get_rate_thr_refine = lambda df, k: 0.0
 
     def refine_single(at_idx, dfevent, total_energy, future_context, e_thr):
         future = Future()

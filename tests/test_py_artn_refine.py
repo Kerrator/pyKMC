@@ -1009,7 +1009,7 @@ def _refinement_call(  # noqa: ANN202
         refine_seeds=refine_seed_stream(9),
     )
     refinement.get_total_refinements_todo = lambda df: (1, 1.0)
-    refinement.get_energy_thr_refine = lambda df, k: 10.0
+    refinement.get_rate_thr_refine = lambda df, k: 0.0
     refinement.execute(pd.DataFrame([_event()]), -100.0)
     return manager.calls, refinement.results
 

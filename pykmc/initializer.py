@@ -136,6 +136,9 @@ class Initializer:
         self.kmc.rate_constant = RateConstant.create(
             self.kmc.config.rateconstant.style, config=self.kmc.config.rateconstant
         )
+        self.kmc.rate_constant.setup(
+            self.kmc.config, self.kmc.manager, self.kmc.system, self.kmc.loggers
+        )
 
     def initialize_event_search(self) -> None:
         """Initialize the event search with the strategy named by `[EventSearch] style`.
