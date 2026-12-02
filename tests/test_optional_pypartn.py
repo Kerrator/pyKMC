@@ -53,7 +53,7 @@ def test_pykmc_and_its_lammps_engine_import_without_pypartn() -> None:
         "import pykmc, pykmc.engine.lammps, pykmc.activevolume.active_volume, "
         "pykmc.engine.py_artn_search; "
         "from pykmc.engine.lammps import LammpsEngine; "
-        "from pykmc.activevolume.active_volume import define_AV, partn_search_AV; "
+        "from pykmc.activevolume.active_volume import partn_search_AV; "
         "from pykmc.engine.py_artn_search import PyArtnSearchExtension; "
         "assert sys.modules['pypARTn'] is None"
     )

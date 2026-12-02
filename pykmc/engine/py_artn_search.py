@@ -83,7 +83,7 @@ class PyArtnSearchExtension(DimerSearchExtension):
         ``eam_force_crop``, and ``av_radii`` (default None). On any worker,
         ``reuse_neighbor_list`` is on by default for ``eam/alloy``,
         ``eam/fs``, ``mtp`` and ``mtp/small``, as for the dimer, and
-        ``eam_force_crop`` is off by default. ``av_radii = (rmov, ract)`` runs the search on pARTn's
+        ``eam_force_crop`` is off by default. ``av_radii = (rmov, rbuff)`` runs the search on pARTn's
         active volume
         (:meth:`_av_search`) instead of the full system, on the leader rank
         whatever the worker's size; with it, ``av_frozen`` (full-system
@@ -200,7 +200,7 @@ class PyArtnSearchExtension(DimerSearchExtension):
             relaxes every atom but the rcut atoms. Unused with ``av_radii``.
         options : Optional[Mapping[str, Any]]
             Keyword options of :func:`pykmc.py_artn.py_artn_refine` and the worker
-            options of :meth:`py_artn_search`. ``av_radii = (rmov, ract)`` selects
+            options of :meth:`py_artn_search`. ``av_radii = (rmov, rbuff)`` selects
             pARTn's active volume, and ``av_frozen`` holds the `[frozen_atoms]`
             in its buffer.
 
@@ -345,7 +345,7 @@ class PyArtnSearchExtension(DimerSearchExtension):
         The serial instance is cleared and the active volume built on it as
         ``partn_search`` builds it
         (:func:`~pykmc.activevolume.active_volume.partn_search_AV`): the atoms
-        within ``ract`` of the central atom, in a box with every axis periodic
+        within ``rmov + rbuff`` of the central atom, in a box with every axis periodic
         whose edges are the cell's diagonal, the buffer (beyond ``rmov``) under
         a zero ``setforce``. Each force call places its atoms and runs
         LAMMPS ``run 0``. With the option ``reuse_neighbor_list`` the active volume gets
@@ -357,7 +357,7 @@ class PyArtnSearchExtension(DimerSearchExtension):
         the buffer is movable to the core. Atoms within ``rmov`` that are not
         in ``movable`` (``[frozen_atoms]``) also see zero force and never move,
         nor do the buffer atoms in ``frozen``.
-        The result is mapped back to the full system: atoms beyond ``ract``
+        The result is mapped back to the full system: atoms beyond ``rmov + rbuff``
         keep their positions and get zero mode; energies are the active volume's.
 
         Raises
@@ -375,17 +375,12 @@ class PyArtnSearchExtension(DimerSearchExtension):
         positions = np.array(positions, dtype=float)
         cell = _av_cell(cell)
         mask = _movable_mask(movable, len(positions))
-        rmov, ract = av_radii
+        rmov, rbuff = av_radii
         reuse = bool(options.pop("reuse_neighbor_list"))
         try:
             force_engine = self._av_engine(reuse)
             atom_map, _ = partn_search_AV(
-                force_engine,
-                SimpleNamespace(activevolume=SimpleNamespace(rmov=rmov, ract=ract)),
-                central_atom,
-                positions,
-                cell,
-                types,
+                force_engine, central_atom, positions, cell, types, rmov, rbuff
             )
             core_mask, query = _av_force_path(
                 force_engine,
@@ -449,11 +444,11 @@ class PyArtnSearchExtension(DimerSearchExtension):
         ``positions`` with the rcut atoms at
         ``saddle_positions``, held with the buffer and the atoms outside
         ``movable`` (`[frozen_atoms]`) while ``[lammps] min_style`` and
-        ``frz_min`` relax the others (``AV_debug`` off). The refiner starts from
+        ``frz_min`` relax the others. The refiner starts from
         the positions LAMMPS then holds, on the forces :meth:`_av_search` uses,
         and the barrier
         is ``E_sad - E_init``. The saddle is mapped back to the full system:
-        atoms beyond ``ract`` keep their positions in ``positions``.
+        atoms beyond ``rmov + rbuff`` keep their positions in ``positions``.
 
         Raises
         ------
@@ -469,22 +464,21 @@ class PyArtnSearchExtension(DimerSearchExtension):
         positions = np.array(positions, dtype=float)
         cell = _av_cell(cell)
         mask = _movable_mask(movable, len(positions))
-        rmov, ract = av_radii
+        rmov, rbuff = av_radii
         reuse = bool(options.pop("reuse_neighbor_list"))
         try:
             force_engine = self._av_engine(reuse)
             e_init, atom_map, _ = partn_refine_AV(
                 force_engine,
-                SimpleNamespace(
-                    activevolume=SimpleNamespace(rmov=rmov, ract=ract, AV_debug=False),
-                    lammps=self.engine.config,
-                ),
+                SimpleNamespace(lammps=self.engine.config),
                 central_atom,
                 positions,
                 cell,
                 types,
                 np.asarray(saddle_idx, dtype=int).ravel(),
                 np.asarray(saddle_positions, dtype=float),
+                rmov,
+                rbuff,
                 held_idx=np.flatnonzero(~mask),
             )
             # partn_refine_AV resets the step count after relaxing the
@@ -590,14 +584,12 @@ def _av_force_path(
 ) -> tuple[np.ndarray, EnergyAndForces]:
     """Return the core's movable mask on the active volume and its force query.
 
-    The buffer is found by ``define_AV``'s rule: beyond ``rmov`` of the
+    The buffer is found by the active volume's rule: beyond ``rmov`` of the
     central atom, minimum image. It sees zero force, as do atoms outside
     ``mask``. As under pARTn, the core still moves the buffer, but not its
     atoms in ``frozen`` (full-system indices). When reuse is
     enabled, LAMMPS updates its neighbor list on short steps.
     """
-    from ..activevolume.active_volume import set_positions
-
     _, distance = find_mic(
         positions[atom_map] - positions[central_atom], cell, pbc=True
     )
@@ -625,7 +617,7 @@ def _av_force_path(
             )
             force_engine.command("run 1 pre no post no")
         else:
-            set_positions(force_engine, x)
+            force_engine.set_positions(x)
             force_engine.command("run 0 post no")
         if reuse:
             previous = x.copy()

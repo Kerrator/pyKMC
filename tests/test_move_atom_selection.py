@@ -26,11 +26,25 @@ from pykmc.config import PartnConfig  # noqa: E402
 from pykmc.engine.lammps import LammpsEngine  # noqa: E402
 
 _CELL = np.diag([10.0, 10.0, 10.0])
-_CONFIG = SimpleNamespace(atomicenvironment=SimpleNamespace(rcut=6.5))
 
 # Local (active-volume) indices
 _HOPPER, _NEIGHBOUR, _ON_PLANE, _STILL = 0, 1, 2, 3
 _START_MOVER, _FINAL_MOVER = 0, 1
+
+
+def _results(
+    arrays: dict[str, np.ndarray], atom_map, positions, min1_is_initial: bool = True
+):
+    """Call ``position_results_AV`` with pARTn's ``tau_*`` arrays."""
+    return av.position_results_AV(
+        atom_map,
+        positions,
+        _CELL,
+        arrays["tau_min1"],
+        arrays["tau_min2"],
+        arrays["tau_sad"],
+        min1_is_initial,
+    )
 
 
 class _FakeArtn:
@@ -112,9 +126,7 @@ def test_move_atom_is_the_atom_that_hops_across_the_boundary() -> None:
     atom_map = np.array([7, 3, 5, 1])
     positions = np.zeros((8, 3))
 
-    *_, index_move = av.position_results_AV(
-        _CONFIG, _FakeArtn(_boundary_hop()), atom_map, positions, _CELL, True
-    )
+    *_, index_move = _results(_boundary_hop(), atom_map, positions)
 
     assert index_move == atom_map[_HOPPER]
 
@@ -125,9 +137,7 @@ def test_move_atom_ignores_an_atom_rewrapped_onto_the_opposite_face() -> None:
     arrays["tau_sad"][_HOPPER] = arrays["tau_min1"][_HOPPER]  # nobody hops
     atom_map = np.array([7, 3, 5, 1])
 
-    *_, index_move = av.position_results_AV(
-        _CONFIG, _FakeArtn(arrays), atom_map, np.zeros((8, 3)), _CELL, True
-    )
+    *_, index_move = _results(arrays, atom_map, np.zeros((8, 3)))
 
     assert index_move == atom_map[_NEIGHBOUR]
 
@@ -143,9 +153,7 @@ def test_single_hop_found_from_the_end_keeps_its_move_atom() -> None:
     )
     atom_map = np.array([7, 3, 5, 1])
 
-    *_, index_move = av.position_results_AV(
-        _CONFIG, _FakeArtn(arrays), atom_map, np.zeros((8, 3)), _CELL, False
-    )
+    *_, index_move = _results(arrays, atom_map, np.zeros((8, 3)), False)
 
     assert index_move == atom_map[_HOPPER]
 
@@ -154,13 +162,8 @@ def test_active_volume_move_atom_is_picked_on_the_start_side() -> None:
     """The atom that moves most into the final state is not the move atom."""
     atom_map = np.array([7, 3, 5])
 
-    *_, index_move = av.position_results_AV(
-        _CONFIG,
-        _FakeArtn(_concerted_move_found_from_the_end()),
-        atom_map,
-        np.zeros((8, 3)),
-        _CELL,
-        False,
+    *_, index_move = _results(
+        _concerted_move_found_from_the_end(), atom_map, np.zeros((8, 3)), False
     )
 
     assert index_move == atom_map[_START_MOVER]
@@ -181,8 +184,7 @@ def test_full_cell_move_atom_is_picked_on_the_start_side(
         extract_box=lambda: ([0.0] * 3, [10.0] * 3, 0.0, 0.0, 0.0, [1, 1, 1], 0),
     )
     config = SimpleNamespace(
-        control=SimpleNamespace(active_volume=False),
-        eventsearch=SimpleNamespace(delr_thr=0.5),
+        eventsearch=SimpleNamespace(delr_thr=0.5, active_volume=False),
         partn=PartnConfig(),
         frozen_atoms=None,
     )

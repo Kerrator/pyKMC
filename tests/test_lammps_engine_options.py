@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -169,15 +168,6 @@ def test_no_labelmap_under_kokkos(monkeypatch, kokkos) -> None:
     x = np.array([[1.0, 1.0, 1.0], [4.0, 4.0, 4.0]])
     engine.initialize_system(
         types=["Zr", "Zr"], positions=x, cell=Cell(cell), pbc=[True] * 3
-    )
-    assert any(c.startswith("labelmap") for c in engine.lmp.commands) != kokkos
-
-    pytest.importorskip("pypARTn")
-    from pykmc.activevolume import active_volume as av
-
-    engine.lmp.commands.clear()
-    av.initialize_system(
-        engine, SimpleNamespace(types=["Zr", "Zr"], cell=cell, positions=x)
     )
     assert any(c.startswith("labelmap") for c in engine.lmp.commands) != kokkos
 

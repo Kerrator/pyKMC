@@ -595,18 +595,33 @@ class LammpsEngine(Engine):
 
     @lammps_error_handler
     def partn_search(
-        self, config, central_atom_idx: int, positions=None, cell=None, types=None
+        self,
+        config,
+        central_atom_idx: int,
+        positions=None,
+        cell=None,
+        types=None,
+        rmov: float | None = None,
+        rbuff: float | None = None,
     ):
+        """Run a pARTn event search around ``central_atom_idx``.
+
+        When ``rmov`` and ``rbuff`` are given, the search runs in an active
+        volume of movable radius ``rmov`` and fixed buffer thickness ``rbuff``
+        around the central atom; ``positions``, ``cell`` and ``types`` of the
+        full system are then required.
+        """
         import pypARTn  # only pARTn's search and refinement need it
 
+        use_av = rmov is not None and rbuff is not None
         original_stdout_fd = os.dup(1)
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, 1)
 
         print("Central Atom", central_atom_idx)
-        if config.control.active_volume:
+        if use_av:
             atom_map, central_lammps_id = partn_search_AV(
-                self, config, central_atom_idx, positions, cell, types
+                self, central_atom_idx, positions, cell, types, rmov, rbuff
             )
         else:
             atom_map = None
@@ -684,22 +699,22 @@ class LammpsEngine(Engine):
                 # the shared rules take the closer minimum as the initial state;
                 # pARTn's first minimum may be the final one
                 min1_is_initial = delr[0] < delr[1]
-                if config.control.active_volume:
+                min1positions = self._positions_from_lammps(artn.extract("tau_min1"))
+                min2positions = self._positions_from_lammps(artn.extract("tau_min2"))
+                saddlepositions = self._positions_from_lammps(artn.extract("tau_sad"))
+                if use_av:
                     min1positions, min2positions, saddlepositions, index_move = (
                         position_results_AV(
-                            config, artn, atom_map, positions, cell, min1_is_initial
+                            atom_map,
+                            positions,
+                            cell,
+                            min1positions,
+                            min2positions,
+                            saddlepositions,
+                            min1_is_initial,
                         )
                     )
                 else:
-                    min1positions = self._positions_from_lammps(
-                        artn.extract("tau_min1")
-                    )
-                    min2positions = self._positions_from_lammps(
-                        artn.extract("tau_min2")
-                    )
-                    saddlepositions = self._positions_from_lammps(
-                        artn.extract("tau_sad")
-                    )
                     # minimum image: pARTn returns wrapped coordinates and
                     # the atom that hops may cross the cell boundary
                     boxlo, boxhi, xy, yz, xz, periodicity, _ = self.lmp.extract_box()
@@ -736,11 +751,13 @@ class LammpsEngine(Engine):
             # pARTn's arrays are in this instance's frame and atom order: the
             # active volume's, or the full system's before rotation.
             boxlo, boxhi, xy, yz, xz, periodicity, _ = self.lmp.extract_box()
-            if config.control.active_volume:
+            if use_av:
 
                 def to_full_system(array: np.ndarray) -> np.ndarray:
                     return map_to_full_system(
-                        array, atom_map, np.zeros((len(positions), 3))
+                        self._positions_from_lammps(array),
+                        atom_map,
+                        np.zeros((len(positions), 3)),
                     )
 
             else:
@@ -768,7 +785,16 @@ class LammpsEngine(Engine):
         saddle_idx=None,
         saddle_positions=None,
         minimize_outer_atoms: bool = True,
+        rmov: float | None = None,
+        rbuff: float | None = None,
     ):
+        """Refine a saddle point with pARTn around ``central_atom_idx``.
+
+        When ``rmov`` and ``rbuff`` are given, the refinement runs in an active
+        volume of movable radius ``rmov`` and fixed buffer thickness ``rbuff``
+        around the central atom, and ``E_saddle`` is the barrier relative to
+        the active volume at ``positions``.
+        """
         import pypARTn  # only pARTn's search and refinement need it
 
         # The pre-relaxation holds [frozen_atoms] with the rcut atoms.
@@ -777,7 +803,8 @@ class LammpsEngine(Engine):
             if positions is not None
             else None
         )
-        if config.control.active_volume:
+        use_av = rmov is not None and rbuff is not None
+        if use_av:
             E_init, atom_map, central_lammps_id = partn_refine_AV(
                 self,
                 config,
@@ -787,6 +814,8 @@ class LammpsEngine(Engine):
                 types,
                 saddle_idx,
                 saddle_positions,
+                rmov,
+                rbuff,
                 held_idx=frozen,
             )
         else:
@@ -866,7 +895,7 @@ class LammpsEngine(Engine):
                         saddlepositions = self._positions_from_lammps(
                             artn.extract("tau_sad")
                         )
-                        if config.control.active_volume:
+                        if use_av:
                             saddlepositions_results = positions.copy()
                             for i, atom_idx in enumerate(atom_map):
                                 saddlepositions_results[atom_idx] = saddlepositions[i]

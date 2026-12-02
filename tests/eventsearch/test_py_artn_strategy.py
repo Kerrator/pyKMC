@@ -19,7 +19,7 @@ from pydantic import ValidationError
 
 import pykmc.run as run
 from pykmc.py_artn import py_artn_search, perp_limits
-from pykmc.config import ActiveVolume, Config, PartnConfig
+from pykmc.config import Config, EventSearchConfig, PartnConfig
 from pykmc.engine.py_artn_search import PyArtnSearchExtension
 from pykmc.eventsearch import EventSearch, SearchRequest
 from pykmc.eventsearch.strategies.py_artn import (
@@ -108,14 +108,14 @@ def test_options_are_the_core_keywords_from_the_partn_section(tmp_path: Path) ->
 
 @pytest.mark.parametrize(
     ("active_volume", "py_artn_forces", "radii"),
-    [(True, "av", (3.0, 12.0)), (True, "full", None), (False, "av", None)],
+    [(True, "av", (3.0, 9.0)), (True, "full", None), (False, "av", None)],
 )
 def test_the_av_switch_sends_the_active_volume_radii(
     active_volume: bool, py_artn_forces: str, radii: tuple | None
 ) -> None:
     config = _av_config(rmov=3.0 if active_volume else None)
     config.partn = PartnConfig()
-    config.activevolume.py_artn_forces = py_artn_forces
+    config.eventsearch.py_artn_forces = py_artn_forces
     config.py_artn_force_region = py_artn_forces
     options = PyArtnStrategy(config).options
 
@@ -127,11 +127,15 @@ def test_the_av_switch_sends_the_active_volume_radii(
 
 def test_py_artn_forces_is_unset_unless_given() -> None:
     """Omitted, it is None: searches use the full system, the refiner picks its own."""
-    assert ActiveVolume().py_artn_forces is None
-    assert ActiveVolume(py_artn_forces="full").py_artn_forces == "full"
-    assert ActiveVolume(py_artn_forces="av").py_artn_forces == "av"
+
+    def section(**kwargs: str) -> EventSearchConfig:
+        return EventSearchConfig(style="py_artn", nsearch=1, **kwargs)
+
+    assert section().py_artn_forces is None
+    assert section(py_artn_forces="full").py_artn_forces == "full"
+    assert section(py_artn_forces="av").py_artn_forces == "av"
     with pytest.raises(ValidationError):
-        ActiveVolume(py_artn_forces="mask")
+        section(py_artn_forces="mask")
 
 
 # ---------------------------------------------------------------- wiring
@@ -179,26 +183,12 @@ def test_request_carries_seed_and_movable_and_the_op_its_options(
     assert [kw["central_atom"] for _, kw in manager.calls] == [4, 9]
 
 
-def test_active_volume_smaller_than_cutoff_is_rejected_before_any_submit() -> None:
-    """An undersized active volume fails before the manager receives a request."""
-    config = _av_config(rmov=3.0)
-    config.partn = PartnConfig()
-    config.activevolume.ract = 6.0
-    manager = OrderedManager(1, [0])
-    request = SearchRequest(0, POSITIONS, CELL, np.array(["Ni"] * 5), PBC, 1, None)
-
-    with pytest.raises(ValueError, match="Active Volume radius is smaller"):
-        PyArtnStrategy(config).submit([request], manager)
-
-    assert manager.calls == []
-
-
 @pytest.mark.parametrize("py_artn_forces", ["av", "full"])
 def test_av_searches_carry_the_frozen_atoms(py_artn_forces: str) -> None:
     """On the active volume each request names [frozen_atoms] for the buffer."""
     config = _av_config(rmov=3.0, frozen=[1, 3])
     config.partn = PartnConfig()
-    config.activevolume.py_artn_forces = py_artn_forces
+    config.eventsearch.py_artn_forces = py_artn_forces
     config.py_artn_force_region = py_artn_forces
     strategy = PyArtnStrategy(config)
     system = _system(POSITIONS)

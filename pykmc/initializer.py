@@ -151,7 +151,7 @@ class Initializer:
     def log_refine_region(self) -> None:
         """Log the Python ARTn force region, or why a GPU input keeps pARTn."""
         config = self.kmc.config
-        if not config.control.active_volume:
+        if not config.eventsearch.active_volume:
             return
         if "py_artn" in (config.eventsearch.style, config.eventsearch.refine_style):
             self.kmc.loggers.info(

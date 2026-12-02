@@ -11,6 +11,7 @@ pyKMC relies on several objects to perform specific tasks:
 - `ReferenceTable` _(todo)_
 - `ActiveTable` _(todo)_
 - `RateConstant`
+- `Region` 
 - `PSR`
 - `EventSearch`
 - `Refinement` _(todo)_

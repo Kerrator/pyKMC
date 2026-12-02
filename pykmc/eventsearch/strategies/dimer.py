@@ -39,7 +39,6 @@ class DimerSearchConfig(Protocol):
     """Configuration read by `DimerStrategy`."""
 
     control: Any
-    activevolume: Any
     atomicenvironment: Any
     eventsearch: Any
     dimer: Any
@@ -101,19 +100,7 @@ class DimerStrategy(EventSearchStrategy):
             search's `Result`. An error raised by the operation, such as a
             LAMMPS error, is raised by the future.
 
-        Raises
-        ------
-        ValueError
-            If the active volume is on and its radius `ract` is not larger than
-            the cutoff radius `rcut` (refinement still runs in the active
-            volume).
-
         """
-        if self.config.control.active_volume:
-            if self.config.activevolume.ract <= self.config.atomicenvironment.rcut:
-                raise ValueError(
-                    "Active Volume radius is smaller than cutoff radius. Please increase ract or decrease rcut"
-                )
         delr_threshold = self.config.eventsearch.delr_thr
         futures = []
         for request in requests:
@@ -149,7 +136,7 @@ def movable_atom_indices(config: Any, central_atom: int, system: Any) -> np.ndar
     Parameters
     ----------
     config : Config
-        Reads `[Control] active_volume`, `[ActiveVolume] rmov` and
+        Reads `[EventSearch] active_volume` and `rmov`, and
         `[frozen_atoms]`.
     central_atom : int
         Index of the atom the search is centred on.
@@ -165,11 +152,11 @@ def movable_atom_indices(config: Any, central_atom: int, system: Any) -> np.ndar
     """
     positions = np.asarray(system.positions)
     pbc = np.broadcast_to(np.asarray(system.pbc, dtype=bool), (3,))
-    if config.control.active_volume:
+    if config.eventsearch.active_volume:
         offsets = _minimum_image(
             positions - positions[central_atom], system.cell, pbc=pbc
         )
-        movable = np.linalg.norm(offsets, axis=1) <= config.activevolume.rmov
+        movable = np.linalg.norm(offsets, axis=1) <= config.eventsearch.rmov
     else:
         movable = np.ones(len(positions), dtype=bool)
     movable[frozen_atom_indices(config.frozen_atoms, positions, system.types)] = False

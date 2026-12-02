@@ -71,7 +71,7 @@ Simplest example, system with 1 vacancy.
 Isolated SIA, test of intersitial handling and symmetries.
 
 - `./Ni_fcc_4000at_monovacancy+sia` : 
-Vacancy-SIA recombination test, run with an active volume (`rmov = 9`, `ract = 16`).
+Vacancy-SIA recombination test, run with an active volume (`rmov = 9`, `rbuff = 7`).
 
 
 # Iron systems : 

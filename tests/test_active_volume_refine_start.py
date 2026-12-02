@@ -1,6 +1,6 @@
 """The start ``partn_refine_AV`` builds for an active-volume (AV) refinement, on real LAMMPS (serial).
 
-Atoms near ``rmov`` miss their neighbours beyond ``ract``, so the full system's
+Atoms near ``rmov`` miss their neighbours beyond ``rmov + rbuff``, so the full system's
 minimum is not a minimum of the AV. ``E_init`` must be the AV relaxed there with
 the buffer held, as the saddle is relaxed on the AV and an AV search measures
 its barrier from a relaxed AV minimum. Taken before that relaxation, AV
@@ -39,17 +39,12 @@ class _EngineCfg:
     verbosity: int = 0
 
 
-@dataclass
-class _AVCfg:
-    ract: float = 6.0
-    rmov: float = 3.0
-    AV_debug: bool = False
+RMOV, RBUFF = 3.0, 3.0
 
 
 @dataclass
 class _Cfg:
     lammps: _EngineCfg = field(default_factory=_EngineCfg)
-    activevolume: _AVCfg = field(default_factory=_AVCfg)
 
 
 def _require_serial() -> None:
@@ -97,13 +92,13 @@ def _relaxed_av_minimum(config: _Cfg, system: _System) -> tuple[float, float, in
     engine = _engine(config)
     try:
         av.partn_search_AV(
-            engine, config, 0, system.positions, system.cell, system.types
+            engine, 0, system.positions, system.cell, system.types, RMOV, RBUFF
         )
-        e_unrelaxed = av.get_potential_energy(engine)
+        e_unrelaxed = engine.get_potential_energy()
         engine.command(f"min_style {config.lammps.min_style}")
         engine.command(f"minimize {config.lammps.minimize}")
         steps = int(engine.lmp.extract_global("ntimestep"))
-        return e_unrelaxed, av.get_potential_energy(engine), steps
+        return e_unrelaxed, engine.get_potential_energy(), steps
     finally:
         engine.close()
 
@@ -115,12 +110,12 @@ def _start_as_before(
     engine = _engine(config)
     try:
         atom_map, _ = av.partn_search_AV(
-            engine, config, 0, system.positions, system.cell, system.types
+            engine, 0, system.positions, system.cell, system.types, RMOV, RBUFF
         )
         av_positions = system.positions[atom_map]
         rows = [int(np.flatnonzero(atom_map == i)[0]) for i in saddle_idx]
         av_positions[rows] = saddle
-        av.set_positions(engine, av_positions)
+        engine.set_positions(av_positions)
         engine.command("fix 1 all setforce 0.0 0.0 0.0")
         engine.command("run 0")
         engine.command("unfix 1")
@@ -147,6 +142,8 @@ def _refine_start(
             system.types,
             saddle_idx,
             saddle,
+            RMOV,
+            RBUFF,
         )
         steps = int(engine.lmp.extract_global("ntimestep"))
         return _Start(e_init, atom_map, central_id, _x(engine), steps)
@@ -179,23 +176,3 @@ def test_e_init_is_the_relaxed_av_minimum_and_the_start_is_unchanged() -> None:
         atol=1e-12,
     )
     assert start.atom_map[start.central_id[0] - 1] == 0
-
-
-def test_av_debug_prints_the_energies_around_the_relaxation(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """AV_debug prints the AV's energy before and after the relaxation."""
-    _require_serial()
-    config = _Cfg(activevolume=_AVCfg(AV_debug=True))
-    system = _ni_cell()
-    saddle_idx = np.array([0])
-
-    start = _refine_start(config, system, saddle_idx, system.positions[saddle_idx])
-    e_unrelaxed, e_relaxed, _ = _relaxed_av_minimum(config, system)
-
-    words = capsys.readouterr().out.split()
-    first = words.index("minimization:")
-    second = words.index("minimization:", first + 1)
-    assert float(words[first + 1]) == pytest.approx(e_unrelaxed, abs=1e-9)
-    assert float(words[second + 1]) == pytest.approx(start.e_init, abs=1e-9)
-    assert start.e_init == pytest.approx(e_relaxed, abs=1e-10)

@@ -599,15 +599,14 @@ def test_refine_style_py_artn_takes_either_force_path(tmp_path: Path) -> None:
     """refine_style reads from the input; with the AV on, full and av both load."""
     text = (Path(__file__).parent / "data" / "input.in").read_text()
     text = text.replace("emin_event = 0.0", "emin_event = 0.0\nrefine_style = py_artn")
-    text = text.replace("basin = True", "basin = True\nactive_volume = True")
     path = tmp_path / "input.in"
     for forces in ("full", "av"):
-        av = f"\n[ActiveVolume]\nrmov = 6.0\nract = 10.0\npy_artn_forces = {forces}\n"
-        path.write_text(text + av)
+        av = f"active_volume = True\nrmov = 6.0\nrbuff = 4.0\npy_artn_forces = {forces}"
+        path.write_text(text.replace("nsearch = 10", f"nsearch = 10\n{av}"))
         config = Config.from_ini_file(str(path))
         assert config.eventsearch.refine_style == "py_artn"
         assert config.eventsearch.style == "partn"
-        assert config.activevolume.py_artn_forces == forces
+        assert config.eventsearch.py_artn_forces == forces
 
 
 _GPU_ARGS = "-k on g 1 -sf kk"
@@ -624,7 +623,6 @@ def _gpu_refine_input(
 ) -> Config:
     """Read an ARTn input with the given LAMMPS instance and refinement settings."""
     text = (Path(__file__).parent / "data" / "input.in").read_text()
-    text = text.replace("n_steps = 10", f"n_steps = 10\nactive_volume = {active}")
     text = text.replace("min_style = cg", f"min_style = {min_style}")
     text = text.replace(
         "pair_style = eam/alloy", f"{lammps_options}\npair_style = eam/alloy"
@@ -634,9 +632,10 @@ def _gpu_refine_input(
         text = text.replace(
             "nsearch = 10", f"nsearch = 10\nrefine_style = {refine_style}"
         )
-    text += "\n[ActiveVolume]\nrmov = 6\nract = 10\n"
+    av = f"active_volume = {active}\nrmov = 6\nrbuff = 4"
     if py_artn_forces is not None:
-        text += f"py_artn_forces = {py_artn_forces}\n"
+        av += f"\npy_artn_forces = {py_artn_forces}"
+    text = text.replace("nsearch = 10", f"nsearch = 10\n{av}")
     path = tmp_path / "gpu_refinement.in"
     path.write_text(text)
     return Config.from_ini_file(str(path))
@@ -715,7 +714,7 @@ def test_the_gpu_default_survives_a_dump_and_reload(tmp_path: Path) -> None:
     reloaded = Config.model_validate(config.model_dump())
     for c in (config, reloaded):
         assert c.eventsearch.refine_style == "py_artn"
-        assert c.activevolume.py_artn_forces is None
+        assert c.eventsearch.py_artn_forces is None
         assert c.py_artn_force_region == "av"
 
 
@@ -747,11 +746,11 @@ def test_explicit_partn_refiner_on_gpu(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("refine_style", "py_artn_forces", "search_radii", "refine_radii"),
     [
-        (None, None, (6, 10), (6, 10)),
-        ("py_artn", None, (6, 10), (6, 10)),
-        (None, "av", (6, 10), (6, 10)),
+        (None, None, (6, 4), (6, 4)),
+        ("py_artn", None, (6, 4), (6, 4)),
+        (None, "av", (6, 4), (6, 4)),
         (None, "full", None, None),
-        ("py_artn", "av", (6, 10), (6, 10)),
+        ("py_artn", "av", (6, 4), (6, 4)),
         ("py_artn", "full", None, None),
     ],
 )
@@ -925,11 +924,15 @@ def _config(
     refine_style: str, active_volume: bool, py_artn_forces: str = "full"
 ) -> SimpleNamespace:
     return SimpleNamespace(
-        control=SimpleNamespace(active_volume=active_volume),
-        activevolume=SimpleNamespace(rmov=3.0, ract=6.0),
         py_artn_force_region=py_artn_forces,
         atomicenvironment=SimpleNamespace(atom_coloring_mode="full"),
-        eventsearch=SimpleNamespace(refined_energy_thr=0.05, refine_style=refine_style),
+        eventsearch=SimpleNamespace(
+            refined_energy_thr=0.05,
+            refine_style=refine_style,
+            active_volume=active_volume,
+            rmov=3.0,
+            rbuff=3.0,
+        ),
         psr=SimpleNamespace(style="ira", matching_score_thr=0.1),
         ira=None,
         partn=PartnConfig(),
@@ -1037,7 +1040,7 @@ def test_refinement_routes_by_refine_style(
     ]
     if py_artn_forces == "av":
         # The AV's own pre-relaxation holds its buffer; no radius is sent.
-        assert sent["options"] == {**OPTIONS, "av_radii": (3.0, 6.0)}
+        assert sent["options"] == {**OPTIONS, "av_radii": (3.0, 3.0)}
         assert sent["relax_radius"] is None
     else:
         assert sent["options"] == OPTIONS

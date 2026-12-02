@@ -581,7 +581,7 @@ class BasinsGenericEvents:
                         neighbors.copy(),
                         saddle_positions.copy(),
                     )
-                elif self.config.control.active_volume:
+                elif self.config.eventsearch.active_volume:
                     # add a job to manager queue
                     future2 = self.manager.partn_refine(
                         config=self.config,
@@ -591,6 +591,8 @@ class BasinsGenericEvents:
                         types=tmp_system.types.copy(),
                         saddle_idx=neighbors.copy(),
                         saddle_positions=saddle_positions.copy(),
+                        rmov=self.config.eventsearch.rmov,
+                        rbuff=self.config.eventsearch.rbuff,
                     )
                 # Move system do saddle positions
                 else:
@@ -624,7 +626,7 @@ class BasinsGenericEvents:
             E_sad = result_sad.ok_value().E_saddle
             # pARTn with the active volume, and the Python ARTn refiner, give the barrier
             if (
-                self.config.control.active_volume
+                self.config.eventsearch.active_volume
                 or self.config.eventsearch.refine_style == "py_artn"
             ):
                 dE = E_sad

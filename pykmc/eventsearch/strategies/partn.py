@@ -19,9 +19,7 @@ class PartnSearchConfig(Protocol):
     op, which also reads its `eventsearch` and `partn` sections.
     """
 
-    control: Any
-    activevolume: Any
-    atomicenvironment: Any
+    eventsearch: Any
 
 
 class PartnStrategy(EventSearchStrategy):
@@ -49,18 +47,8 @@ class PartnStrategy(EventSearchStrategy):
         list[Future]
             One future per request, in the same order.
 
-        Raises
-        ------
-        ValueError
-            If the active volume is on and its radius `ract` is not larger than
-            the cutoff radius `rcut`.
-
         """
-        if self.config.control.active_volume:
-            if self.config.activevolume.ract <= self.config.atomicenvironment.rcut:
-                raise ValueError(
-                    "Active Volume radius is smaller than cutoff radius. Please increase ract or decrease rcut"
-                )
+        if self.config.eventsearch.active_volume:
             return [
                 manager.submit(
                     "partn_search",
@@ -69,6 +57,8 @@ class PartnStrategy(EventSearchStrategy):
                     positions=request.positions,
                     cell=request.cell,
                     types=request.types,
+                    rmov=self.config.eventsearch.rmov,
+                    rbuff=self.config.eventsearch.rbuff,
                 )
                 for request in requests
             ]

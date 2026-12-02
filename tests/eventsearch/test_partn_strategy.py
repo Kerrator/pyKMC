@@ -68,11 +68,9 @@ class StubLoggers:
         pass
 
 
-def _config(active_volume: bool, ract: float = 9.0, rcut: float = 6.5):
+def _config(active_volume: bool):
     return SimpleNamespace(
-        control=SimpleNamespace(active_volume=active_volume),
-        activevolume=SimpleNamespace(ract=ract),
-        atomicenvironment=SimpleNamespace(rcut=rcut),
+        eventsearch=SimpleNamespace(active_volume=active_volume, rmov=6.0, rbuff=3.0)
     )
 
 
@@ -124,44 +122,15 @@ def test_with_active_volume_the_op_also_gets_the_cell() -> None:
             "positions",
             "cell",
             "types",
+            "rmov",
+            "rbuff",
         }
         assert kwargs["config"] is config
         assert kwargs["central_atom_idx"] == request.central_atom
         assert kwargs["positions"] is request.positions
         assert kwargs["cell"] is request.cell
         assert kwargs["types"] is request.types
-
-
-@pytest.mark.parametrize("ract", [6.5, 5.0])
-def test_active_volume_smaller_than_cutoff_is_rejected_before_any_submit(
-    ract: float,
-) -> None:
-    manager = StubManager()
-
-    with pytest.raises(ValueError, match="Active Volume radius is smaller"):
-        PartnStrategy(_config(active_volume=True, ract=ract)).submit(
-            _requests([0]), manager
-        )
-
-    assert manager.calls == []
-
-
-def test_active_volume_check_runs_at_search_time_after_the_log_line() -> None:
-    event_search = EventSearch(PartnStrategy(_config(active_volume=True, ract=5.0)))
-    system = SimpleNamespace(
-        positions=np.zeros((4, 3)),
-        cell=np.diag([10.0, 10.0, 10.0]),
-        types=np.array(["Ni"] * 4),
-        pbc=np.array([True, True, True]),
-    )
-    manager = ReverseStubManager(2)
-    loggers = StubLoggers()
-
-    with pytest.raises(ValueError, match="Active Volume radius is smaller"):
-        event_search.execute([0, 1], system, manager, loggers)
-
-    assert loggers.lines == [("log", "\t :=> Searching 2 reference events")]
-    assert manager.calls == []
+        assert (kwargs["rmov"], kwargs["rbuff"]) == (6.0, 3.0)
 
 
 def test_results_come_back_in_request_order_when_searches_finish_out_of_order() -> None:
@@ -193,7 +162,7 @@ def test_works_with_the_real_config(path: Path, active_volume: bool) -> None:
     PartnStrategy(config).submit(_requests([0]), manager)
 
     op_name, kwargs = manager.calls[0]
-    assert bool(config.control.active_volume) is active_volume
+    assert config.eventsearch.active_volume is active_volume
     assert op_name == "partn_search"
     assert kwargs["config"] is config
     assert ("cell" in kwargs) is active_volume

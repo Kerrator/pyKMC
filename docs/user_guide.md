@@ -97,14 +97,12 @@ full-cell minimizations on one GPU. The Python ARTn search uses its default full
 
 ```INI
 [Control]
-active_volume = True
 group_size = 1
 
-[ActiveVolume]
-rmov = 6.0
-ract = 11.7
-
 [EventSearch]
+active_volume = True
+rmov = 6.0
+rbuff = 5.7
 style = py_artn
 nsearch = 2
 
@@ -276,6 +274,17 @@ its last Lanczos eigenvalue and vector, not recomputed at the converged saddle. 
 has a row for every atom, so each successful search adds about 50 bytes per atom to the info file. These records
 are not read back by pyKMC: the reference table and restart files do not change.
 
+For large systems, event searches and refinements can be performed in an active volume around the central atom instead of the full system, by setting `active_volume = True` together with `rmov` (radius of the movable atoms) and `rbuff` (thickness of the fixed buffer around them):
+```INI
+[EventSearch]
+style = partn
+nsearch = 50
+active_volume = True
+rmov = 15
+rbuff = 6
+```
+When `active_volume = True`, `rmov` and `rbuff` are required and `rmov + rbuff` must be larger than `rcut`. With `active_volume = False` (default), they are ignored. See [Active volumes](active_volumes.md) for details.
+
 To further control the behavior of the selected event search algorithm (style), you must define a separate section matching the algorithm name. For instance, if you choose `style = partn` you must also include a `[pARTn]` section in your INI file to configure specific parameters for the pARTn method. 
 
 ### pARTn 
@@ -363,10 +372,10 @@ If the lowest eigenvalue becomes positive after leaving the basin, `nnewchance` 
 with the initial push mixed with a random direction. The log names, once, each `[pARTn]` setting that the Python ARTn
 search ignores.
 
-With the active volume on, `py_artn_forces` in `[ActiveVolume]` chooses where the Python ARTn search evaluates forces:
+With the active volume on, `py_artn_forces` in `[EventSearch]` chooses where the Python ARTn search evaluates forces:
 
 - `full` (the default, except on a KOKKOS GPU as below) uses the full system, as for the dimer. Atoms beyond `rmov` stay fixed and see zero force.
-- `av`: pARTn's active volume, built as for `style = partn`: only the atoms within `ract` of the central atom,
+- `av`: pARTn's active volume, built as for `style = partn`: only the atoms within `rmov + rbuff` of the central atom,
   in a periodic box with the cell's edges, and zero force on those beyond `rmov`. As under pARTn, the search still
   moves those atoms slightly (by about 1e-4 Å), and the energies are the active volume's. The forces are then pARTn's.
   It is the default when the search instance runs on a KOKKOS GPU (next section): there each session's GPU instance
@@ -377,15 +386,16 @@ With the active volume on, `py_artn_forces` in `[ActiveVolume]` chooses where th
   which changes the cost of a force call and not the search.
 
 ```ini
-[ActiveVolume]
+[EventSearch]
+active_volume = True
 rmov = 10.7
-ract = 14.2
+rbuff = 3.5
 py_artn_forces = av
 ```
 
 ### Refinement with Python ARTn
 
-When `[Control] active_volume = True` and the private search instance requests at least one KOKKOS GPU,
+When `[EventSearch] active_volume = True` and the private search instance requests at least one KOKKOS GPU,
 pyKMC defaults to its Python ARTn refiner, and Python ARTn searches and refinements to the active volume. The search instance receives `cmdargs` followed
 by `search_cmdargs`. This refiner pre-relaxes on that instance, so the default needs `[Lammps] min_style = cg`
 and `-sf kk` in those arguments (KOKKOS minimizes only with `cg/kk`); without them pyKMC keeps pARTn and logs
@@ -394,7 +404,7 @@ why. The default elsewhere is pARTn, including runs that request a GPU only in `
 For any search style, `[EventSearch] refine_style = partn` or `py_artn` explicitly selects the refiner.
 Both read the `r_` parameters of `[pARTn]`. With `py_artn_forces` omitted, Python ARTn searches and refinements
 use the active volume under the GPU conditions above and the full cell elsewhere. On a 12 GiB laptop GPU a
-1,729-atom Si cell with full-cell searches ran out of GPU memory with six sessions. Setting `[ActiveVolume] py_artn_forces` to `full` or `av` selects that region for both
+1,729-atom Si cell with full-cell searches ran out of GPU memory with six sessions. Setting `[EventSearch] py_artn_forces` to `full` or `av` selects that region for both
 Python ARTn operations when the active volume is enabled.
 
 The Python ARTn refiner sets

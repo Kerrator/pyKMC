@@ -21,7 +21,6 @@ CONFIG = SimpleNamespace(
     lammps=SimpleNamespace(
         min_style="cg", minimize="1e-10 1e-12 100 1000", frz_min="1e-4 1e-6 10 100"
     ),
-    activevolume=SimpleNamespace(rmov=3.0, ract=6.0, AV_debug=False),
 )
 
 
@@ -32,13 +31,17 @@ class _Recorder:
     def command(self, cmd: str) -> None:
         self.commands.append(cmd)
 
+    def get_potential_energy(self) -> float:
+        return -1.0
+
+    def set_positions(self, positions: np.ndarray) -> None:
+        pass
+
 
 @pytest.fixture
 def refine(monkeypatch: pytest.MonkeyPatch) -> Any:
     """Run ``partn_refine_AV`` on a recording engine; return its commands."""
     monkeypatch.setattr(av, "partn_search_AV", lambda *a: (ATOM_MAP, np.array([1])))
-    monkeypatch.setattr(av, "get_potential_energy", lambda engine: -1.0)
-    monkeypatch.setattr(av, "set_positions", lambda engine, x: None)
 
     def _refine(held_idx: Any) -> list[str]:
         engine = _Recorder()
@@ -52,6 +55,8 @@ def refine(monkeypatch: pytest.MonkeyPatch) -> Any:
             ["Ni"] * 10,
             np.array([5]),
             np.zeros((1, 3)),
+            3.0,
+            3.0,
             held_idx=held_idx,
         )
         return engine.commands

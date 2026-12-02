@@ -2,7 +2,7 @@
 
 Serial: pytest tests/engine/test_py_py_artn_search_av_ranks.py
 
-As for the dimer, a search or refinement with ``av_radii`` (``[ActiveVolume]
+As for the dimer, a search or refinement with ``av_radii`` (``[EventSearch]
 py_artn_forces = av``) runs on the worker's leader rank, on a private one-rank
 instance. The other ranks return at once and wait at the operation's closing
 barrier. LAMMPS, pypARTn and the Python ARTn core are replaced by stand-ins that record
@@ -23,9 +23,9 @@ from pykmc.engine.py_artn_search import PyArtnSearchExtension
 
 CELL = np.diag([10.0, 10.0, 10.0])
 # Atom 0 is the central atom; atom 1 is within rmov, atom 2 in the buffer
-# (beyond rmov, within ract) and atom 3 beyond ract.
+# (beyond rmov, within rmov + rbuff) and atom 3 beyond it.
 START = np.array([[1.0, 1.0, 1.0], [2.5, 1.0, 1.0], [1.0, 3.5, 1.0], [6.0, 6.0, 6.0]])
-CROP_RADII = (2.0, 3.0)
+CROP_RADII = (2.0, 1.0)
 CROP = np.array([0, 1, 2])
 SEED = 7
 # Refinement: the rcut atoms, their reference saddle, the AV after the
@@ -83,6 +83,9 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
 
         close = start
 
+        def set_positions(self, positions: np.ndarray) -> None:
+            pass
+
         def command(self, text: str) -> None:
             self.commands.append(text)
             if text == "run 1 pre no post no":
@@ -111,22 +114,30 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
             assert name == "mass"
             return np.array([0.0, 58.71])
 
-    def partn_search_AV(engine, config, central, positions, cell, types):  # noqa: ANN001, ANN202, N802
-        av = config.activevolume
-        seen["crops"].append((engine, (av.rmov, av.ract), central))
+    def partn_search_AV(engine, central, positions, cell, types, rmov, rbuff):  # noqa: ANN001, ANN202, N802
+        seen["crops"].append((engine, (rmov, rbuff), central))
         engine.natoms = len(CROP)
         return CROP, None
 
     def partn_refine_AV(  # noqa: ANN001, ANN202, N802
-        engine, config, central, positions, cell, types, idx, saddle, held_idx
+        engine,
+        config,
+        central,
+        positions,
+        cell,
+        types,
+        idx,
+        saddle,
+        rmov,
+        rbuff,
+        held_idx,
     ):
-        av, lmp = config.activevolume, config.lammps
+        lmp = config.lammps
         seen["crops"].append(
             (
                 engine,
-                (av.rmov, av.ract),
+                (rmov, rbuff),
                 central,
-                av.AV_debug,
                 lmp.min_style,
                 lmp.minimize,
                 lmp.frz_min,
@@ -180,7 +191,6 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
         SimpleNamespace(
             partn_search_AV=partn_search_AV,
             partn_refine_AV=partn_refine_AV,
-            set_positions=lambda engine, positions: None,
         ),
     )
     monkeypatch.setitem(
@@ -296,7 +306,6 @@ def _check_one_av_refinement(seen: dict[str, list], result: RefineResult) -> Non
             instance,
             CROP_RADII,
             0,
-            False,
             LAMMPS["min_style"],
             LAMMPS["minimize"],
             LAMMPS["frz_min"],

@@ -116,10 +116,10 @@ class _RecordingReconstruction:
 
 def _config() -> SimpleNamespace:
     return SimpleNamespace(
-        control=SimpleNamespace(
-            recycle=False, active_volume=False, refine_thr=0.5, seed=None
+        control=SimpleNamespace(recycle=False, refine_thr=0.5, seed=None),
+        eventsearch=SimpleNamespace(
+            refined_energy_thr=0.1, refine_style="partn", active_volume=False
         ),
-        eventsearch=SimpleNamespace(refined_energy_thr=0.1, refine_style="partn"),
         psr=SimpleNamespace(style="ira", matching_score_thr=0.4),
         ira=SimpleNamespace(),
         atomicenvironment=SimpleNamespace(atom_coloring_mode="full"),

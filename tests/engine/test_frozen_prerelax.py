@@ -87,7 +87,8 @@ def _frozen(system, saddle) -> np.ndarray:  # noqa: ANN001
     push = np.linalg.norm(
         _minimum_image(saddle - system.positions, system.cell), axis=1
     )
-    rmov, ract = AV_RADII
+    rmov, rbuff = AV_RADII
+    ract = rmov + rbuff
     second = np.flatnonzero((distance > RCUT) & (distance <= rmov))
     buffer = np.flatnonzero((distance > rmov) & (distance <= ract))
     return np.sort([second[np.argmin(push[second])], buffer[np.argmax(push[buffer])]])
@@ -112,11 +113,10 @@ def test_py_artn_refinement_keeps_frozen_atoms(  # noqa: D103
     assert not np.isin(frozen, saddle_idx).any()
 
     # The movable set and options as submit_py_artn_refine builds them.
-    rmov, ract = AV_RADII
+    rmov, rbuff = AV_RADII
     region = RegionConfig(indices=frozen.tolist())
     config = SimpleNamespace(
-        control=SimpleNamespace(active_volume=path == "av"),
-        activevolume=SimpleNamespace(rmov=rmov, ract=ract),
+        eventsearch=SimpleNamespace(active_volume=path == "av", rmov=rmov, rbuff=rbuff),
         frozen_atoms=region,
     )
     movable = movable_atom_indices(config, vacancy.central, vacancy)
@@ -197,7 +197,19 @@ def test_partn_refine_holds_frozen_atoms_in_the_pre_relaxation(  # noqa: D103
     saddle_idx = np.array([2, 3])
     held = {}
 
-    def refine_av(engine, config, central, pos, cell, typ, idx, saddle, held_idx=None):  # noqa: ANN001, ANN202
+    def refine_av(  # noqa: ANN202
+        engine,
+        config,
+        central,
+        pos,
+        cell,
+        typ,
+        idx,
+        saddle,
+        rmov,
+        rbuff,
+        held_idx=None,  # noqa: ANN001
+    ):
         held["av"] = held_idx
         return 0.0, np.arange(len(pos)), np.array([central + 1])
 
@@ -212,8 +224,8 @@ def test_partn_refine_holds_frozen_atoms_in_the_pre_relaxation(  # noqa: D103
     monkeypatch.setitem(sys.modules, "pypARTn", SimpleNamespace(artn=stop))
     config = SimpleNamespace(
         frozen_atoms=None if frozen is None else RegionConfig(indices=frozen),
-        control=SimpleNamespace(active_volume=active_volume),
     )
+    radii = {"rmov": 3.0, "rbuff": 3.0} if active_volume else {}
 
     with pytest.raises(_Stop):
         LammpsEngine(config=None).partn_refine(
@@ -224,6 +236,7 @@ def test_partn_refine_holds_frozen_atoms_in_the_pre_relaxation(  # noqa: D103
             types,
             saddle_idx=saddle_idx,
             saddle_positions=positions[saddle_idx],
+            **radii,
         )
 
     expected = [] if frozen is None else frozen

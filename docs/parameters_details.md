@@ -73,10 +73,6 @@
   <details><summary>Description</summary>
   Basin mode
   </details>
-- **`active_volume`** : `bool`, default = `False`
-  <details><summary>Description</summary>
-  Incorporate AV's into simulations, recommended for large systems
-  </details>
 - **`recycle`** : `bool`, default = `False`
   <details><summary>Description</summary>
   Recycle non-perturbed events from the previous KMC step instead of re-searching them. Requires an [EventRecycling] section.
@@ -137,11 +133,11 @@
 
 - **`style`** : `Literal['partn', 'dimer', 'py_artn']`, mandatory
   <details><summary>Description</summary>
-  Method used to find events. The dimer search requires `[Dimer]` and `[pARTn]`. Python ARTn reads `[pARTn]` and uses `[Control] seed` for search seeds. It logs a set `zseed` and values of `neigen` other than one as ignored.
+  Method used to find events: 'partn', 'dimer' (requires both a [Dimer] and a [pARTn] section), or 'py_artn' (Python ARTn, using the [pARTn] parameters and [Control] seed; neigen other than 1 and a set zseed are logged as ignored for searches). `refine_style` chooses the refiner for every search style.
   </details>
-- **`refine_style`** : `Literal['partn', 'py_artn']`, optional
+- **`refine_style`** : `Literal['partn', 'py_artn']`, default = `'partn'`
   <details><summary>Description</summary>
-  Method used to refine events for any search style. The default is Python ARTn when `active_volume = True` and the private search instance requests a KOKKOS GPU and can minimize under KOKKOS (`[Lammps] min_style = cg` with `-sf kk`), and pARTn otherwise. Setting `partn` or `py_artn` explicitly selects that refiner. Both use the `r_` parameters of `[pARTn]`.
+  Event refiner for any search style. Defaults to 'py_artn' when the active volume is enabled and the search instance requests a Kokkos GPU and can minimize under KOKKOS ([Lammps] min_style = cg with -sf kk), and to 'partn' otherwise. Both use the [pARTn] r_* parameters. Python ARTn stops at the saddle and seeds each attempt from a child of the [Control] seed stream. It ignores r_neigen values other than 1 and logs them.
   </details>
 - **`nsearch`** : `int`, mandatory
   <details><summary>Description</summary>
@@ -178,6 +174,22 @@
 - **`delr_thr`** : `float`, default = `0.5`
   <details><summary>Description</summary>
   delr threshold between one minima and the intial configuration to consider the event valid.
+  </details>
+- **`active_volume`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  Run event searches and refinements in an active volume around the central atom instead of the full system. When True, `rmov` and `rbuff` are required.
+  </details>
+- **`rmov`** : `float`, optional
+  <details><summary>Description</summary>
+  Active volume: radius (in Angstrom) of the movable atoms around the central atom. Required when `active_volume` is True, ignored otherwise.
+  </details>
+- **`rbuff`** : `float`, optional
+  <details><summary>Description</summary>
+  Active volume: thickness (in Angstrom) of the fixed buffer around the movable atoms. The active volume radius is `rmov + rbuff`. Required when `active_volume` is True, ignored otherwise.
+  </details>
+- **`py_artn_forces`** : `Literal['full', 'av']`, optional
+  <details><summary>Description</summary>
+  Force region for Python ARTn searches and refinements when the active volume is enabled. 'full' uses the full system with atoms beyond `rmov` held fixed. 'av' uses pARTn's active volume, which contains the atoms within `rmov + rbuff` and applies zero force to the buffer beyond `rmov`. When omitted (None), both use 'av' on a Kokkos GPU search instance that can minimize under KOKKOS ([Lammps] min_style = cg with -sf kk) and 'full' otherwise. 'av' needs an orthogonal cell with its edges along x, y and z.
   </details>
 
 ---
@@ -479,8 +491,8 @@
   
   The dimer moves the atoms within `rmov` of the central atom when
   `[Control] active_volume = True`, and every atom otherwise; atoms in
-  `[frozen_atoms]` never move in the dimer search. The refiner reads the
-  `r_` parameters in `[pARTn]`.
+  `[frozen_atoms]` never move. The refiner chosen by `refine_style` reads
+  the `[pARTn]` section.
 </details>
 
 - **`start`** : `Literal['local', 'region']`, default = `'local'`
@@ -577,31 +589,6 @@
 
 ---
 
-## `Activevolume` Section (optional)
-
-<details><summary>Section Overview</summary>
-  Active Volume Parameters
-</details>
-
-- **`ract`** : `float`, default = `6.0`
-  <details><summary>Description</summary>
-  Radius of entire active volume, spherical
-  </details>
-- **`rmov`** : `float`, default = `4.0`
-  <details><summary>Description</summary>
-  Radius of movable atoms in active volume, spherical
-  </details>
-- **`AV_debug`** : `bool`, default = `False`
-  <details><summary>Description</summary>
-  Debug flag for active volume size checks
-  </details>
-- **`py_artn_forces`** : `Literal['full', 'av']`, optional
-  <details><summary>Description</summary>
-  Force region for Python ARTn searches and refinements when the active volume is enabled. If omitted, both use the active volume when the search instance requests a KOKKOS GPU and can minimize under KOKKOS (`[Lammps] min_style = cg` with `-sf kk`), and the full system otherwise. An explicit value selects that region for both. `full` holds atoms beyond `rmov` fixed in the full system. `av` includes atoms within `ract` and applies zero force to the buffer beyond `rmov`; it needs an orthogonal cell with its edges along x, y and z.
-  </details>
-
----
-
 ## `Eventrecycling` Section (optional)
 
 <details><summary>Section Overview</summary>
@@ -629,8 +616,7 @@
   Selects atoms by type, index, or geometric region (union semantics).
   
   Used for ``inactive_atoms`` and ``frozen_atoms`` config sections.
-  Runtime geometric queries (e.g. ``contains(positions)``) live in
-  ``pykmc/region.py``.
+  The selection itself is done by :class:`pykmc.region.Region`.
 </details>
 
 - **`region_type`** : `Literal['sphere', 'shell', 'box', 'plane']`, optional
@@ -639,7 +625,11 @@
   </details>
 - **`center`** : `list[float]`, optional
   <details><summary>Description</summary>
-  Center [x, y, z] for sphere or shell regions.
+  Fixed center [x, y, z] for sphere or shell regions. Mutually exclusive with center_atom.
+  </details>
+- **`center_atom`** : `int`, optional
+  <details><summary>Description</summary>
+  0-based index of the atom used as center for sphere or shell regions; the region follows that atom. Mutually exclusive with center.
   </details>
 - **`radius`** : `float`, optional
   <details><summary>Description</summary>
@@ -686,8 +676,7 @@
   Selects atoms by type, index, or geometric region (union semantics).
   
   Used for ``inactive_atoms`` and ``frozen_atoms`` config sections.
-  Runtime geometric queries (e.g. ``contains(positions)``) live in
-  ``pykmc/region.py``.
+  The selection itself is done by :class:`pykmc.region.Region`.
 </details>
 
 - **`region_type`** : `Literal['sphere', 'shell', 'box', 'plane']`, optional
@@ -696,7 +685,11 @@
   </details>
 - **`center`** : `list[float]`, optional
   <details><summary>Description</summary>
-  Center [x, y, z] for sphere or shell regions.
+  Fixed center [x, y, z] for sphere or shell regions. Mutually exclusive with center_atom.
+  </details>
+- **`center_atom`** : `int`, optional
+  <details><summary>Description</summary>
+  0-based index of the atom used as center for sphere or shell regions; the region follows that atom. Mutually exclusive with center.
   </details>
 - **`radius`** : `float`, optional
   <details><summary>Description</summary>

@@ -138,8 +138,8 @@ class TestPyArtnSearchSerial:
 
 
 # pARTn's active volume on the Ni cell (edge 14.1 Å): movable within 4.0 Å,
-# buffer to 6.5 Å.
-AV_RADII = (4.0, 6.5)
+# buffer 2.5 Å thick (to 6.5 Å).
+AV_RADII = (4.0, 2.5)
 AV_OPTIONS = {**OPTIONS, "av_radii": AV_RADII}
 # A seed whose active-volume search reaches the hop; its barrier is 1.220 eV.
 AV_HOP_SEED = 3
@@ -147,16 +147,17 @@ AV_HOP_SEED = 3
 
 def _av_sets(system):  # noqa: ANN001, ANN202
     """The active volume's atoms and buffer, from the builder `partn_search` uses."""
-    from types import SimpleNamespace
+    from pykmc.region import CoreShellParams, RegionStrategy
 
-    from pykmc.activevolume.active_volume import define_AV
-
-    rmov, ract = AV_RADII
-    config = SimpleNamespace(activevolume=SimpleNamespace(rmov=rmov, ract=ract))
-    _, av_idx, buffer_idx = define_AV(
-        config, system.central, system.positions, np.array(system.cell)
-    )
-    return av_idx, np.isin(av_idx, buffer_idx)
+    rmov, rbuff = AV_RADII
+    movable, buffer = RegionStrategy.create(
+        "core_shell",
+        config=CoreShellParams(
+            center_atom=system.central, core_radius=rmov, shell_thickness=rbuff
+        ),
+    ).partition(system.positions, np.array(system.cell))
+    av_idx = np.flatnonzero(movable | buffer)
+    return av_idx, buffer[av_idx]
 
 
 class TestPyArtnSearchAVSerial:

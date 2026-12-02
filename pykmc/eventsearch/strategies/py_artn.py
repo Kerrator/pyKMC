@@ -2,7 +2,7 @@
 
 The search runs as one `py_artn_search` operation on a worker
 (:mod:`pykmc.engine.py_artn_search`), on the dimer's force path or, with
-`[ActiveVolume] py_artn_forces = av`, on pARTn's active volume. The refiner
+`[EventSearch] py_artn_forces = av`, on pARTn's active volume. The refiner
 is selected by `[EventSearch] refine_style`. The search parameters come from the
 `[pARTn]` section and the seeds from the run-wide stream, as for the dimer.
 """
@@ -91,7 +91,6 @@ class PyArtnSearchConfig(Protocol):
     """Configuration read by `PyArtnStrategy`."""
 
     control: Any
-    activevolume: Any
     atomicenvironment: Any
     eventsearch: Any
     partn: Any
@@ -180,7 +179,7 @@ class PyArtnStrategy(EventSearchStrategy):
     Each request carries a seed, drawn by the facade, and the movable atoms,
     chosen as for the dimer: those within `rmov` of the central atom with the
     active volume on, every atom with it off, and in both cases none of
-    `[frozen_atoms]`. With the active volume on and `[ActiveVolume]
+    `[frozen_atoms]`. With the active volume on and `[EventSearch]
     py_artn_forces = av` (the default on a KOKKOS GPU search instance, see
     `Config.gpu_av_default`), the search runs on pARTn's active volume instead of the full
     system (the worker option ``av_radii``), and the request's `[frozen_atoms]`
@@ -196,9 +195,9 @@ class PyArtnStrategy(EventSearchStrategy):
         self.config = config
         perp_limits(config.partn.nperp, config.partn.nperp_limitation)
         self.options = py_artn_options(config.partn)
-        if config.control.active_volume and config.py_artn_force_region == "av":
-            av = config.activevolume
-            self.options["av_radii"] = (av.rmov, av.ract)
+        if config.eventsearch.active_volume and config.py_artn_force_region == "av":
+            av = config.eventsearch
+            self.options["av_radii"] = (av.rmov, av.rbuff)
         self._ignored_logged = False
 
     # The same movable set as the dimer's, from the same config sections.
@@ -230,19 +229,7 @@ class PyArtnStrategy(EventSearchStrategy):
             search's `Result`. An error raised by the operation, such as a
             LAMMPS error, is raised by the future.
 
-        Raises
-        ------
-        ValueError
-            If the active volume is on and its radius `ract` is not larger than
-            the cutoff radius `rcut` (refinement still runs in the active
-            volume).
-
         """
-        if self.config.control.active_volume:
-            if self.config.activevolume.ract <= self.config.atomicenvironment.rcut:
-                raise ValueError(
-                    "Active Volume radius is smaller than cutoff radius. Please increase ract or decrease rcut"
-                )
         if not self._ignored_logged:
             self._ignored_logged = True
             ignored = ignored_partn_parameters(

@@ -241,10 +241,15 @@ def _av_config(rmov: float, frozen: list[int] | None = None) -> SimpleNamespace:
 
         frozen_atoms = RegionConfig(indices=frozen)
     return SimpleNamespace(
-        control=SimpleNamespace(active_volume=rmov is not None),
-        activevolume=SimpleNamespace(rmov=rmov, ract=12.0, py_artn_forces="full"),
         atomicenvironment=SimpleNamespace(rcut=6.5),
-        eventsearch=SimpleNamespace(delr_thr=0.5, refine_style="partn"),
+        eventsearch=SimpleNamespace(
+            delr_thr=0.5,
+            refine_style="partn",
+            active_volume=rmov is not None,
+            rmov=rmov,
+            rbuff=None if rmov is None else 12.0 - rmov,
+            py_artn_forces="full",
+        ),
         dimer=SimpleNamespace(model_dump=lambda: {"start_radius": 3.0}),
         frozen_atoms=frozen_atoms,
         py_artn_force_region="full",
@@ -317,18 +322,6 @@ def test_frozen_atoms_from_the_input_file(tmp_path: Path) -> None:
     movable = DimerStrategy(config).movable_atoms(0, _system(POSITIONS))
 
     assert movable.tolist() == [0, 2, 4]
-
-
-def test_active_volume_smaller_than_cutoff_is_rejected_before_any_submit() -> None:
-    config = _av_config(rmov=3.0)
-    config.activevolume.ract = 6.0
-    manager = OrderedManager(1, [0])
-    request = SearchRequest(0, POSITIONS, CELL, np.array(["Ni"] * 5), PBC, 1, None)
-
-    with pytest.raises(ValueError, match="Active Volume radius is smaller"):
-        DimerStrategy(config).submit([request], manager)
-
-    assert manager.calls == []
 
 
 # ---------------------------------------------------------------- seeds

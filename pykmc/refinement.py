@@ -99,10 +99,10 @@ def submit_py_artn_refine(
     ]
     options = py_artn_refine_options(config.partn)
     relax_radius = None
-    if config.control.active_volume:
-        av = config.activevolume
+    if config.eventsearch.active_volume:
+        av = config.eventsearch
         if config.py_artn_force_region == "av":
-            options["av_radii"] = (av.rmov, av.ract)
+            options["av_radii"] = (av.rmov, av.rbuff)
             if config.frozen_atoms is not None:
                 options["av_frozen"] = frozen_atom_indices(
                     config.frozen_atoms, positions, types
@@ -545,7 +545,7 @@ class Refinement:
                             neighbors.copy(),
                             self.system.positions.copy()[neighbors.copy()],
                         )
-                    elif self.config.control.active_volume:
+                    elif self.config.eventsearch.active_volume:
                         # add a job to manager queue
                         f = self.manager.partn_refine(
                             config=self.config,
@@ -557,6 +557,8 @@ class Refinement:
                             saddle_positions=self.system.positions.copy()[
                                 neighbors.copy()
                             ],
+                            rmov=self.config.eventsearch.rmov,
+                            rbuff=self.config.eventsearch.rbuff,
                         )  # send copy not reference !
                     else:
                         # add a job to manager queue
@@ -590,7 +592,7 @@ class Refinement:
         Otherwise `E_saddle` is the saddle's total energy.
         """
         return bool(
-            self.config.control.active_volume
+            self.config.eventsearch.active_volume
             or self.config.eventsearch.refine_style == "py_artn"
         )
 

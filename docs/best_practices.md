@@ -18,8 +18,8 @@ the examples as starting points.
 | `[RateConstant]` | `style = constant`, `k0 = 10` | every run |
 | `[AtomicEnvironment]` | fcc Ni: `rnei = 3.0`, `rcut = 6.5`; bcc Fe: `rnei = 3.46`, `rcut = 6.5` | Ni, Fe |
 | `[EventSearch] nsearch` | 10 to 20 for isolated point defects | Ni, Fe |
-| `[Control] active_volume` | `True` from about 2000 atoms, with localized defects | Ni, Fe |
-| `[ActiveVolume]` | fcc Ni: `rmov = 9`, `ract = 16`; bcc Fe vacancy: `rmov = 7.7`, `ract = 14` or 9 / 16 | Ni, Fe |
+| `[EventSearch] active_volume` | `True` from about 2000 atoms, with localized defects | Ni, Fe |
+| `[EventSearch] rmov`, `rbuff` | fcc Ni: `rmov = 9`, `rbuff = 7`; bcc Fe vacancy: `rmov = 7.7`, `rbuff = 6.3` or 9 / 7 | Ni, Fe |
 | `[pARTn]` | defaults for fcc Ni; for bcc Fe the block [below](#partn-settings-for-bcc-fe) | Ni, Fe |
 | `[Control] basin` | `False` unless the system flickers and you have checked the basin run | Fe and NiCr examples |
 | `[Control] recycle` | `False` by default; see [below](#event-recycling) | Ni, Fe |
@@ -129,17 +129,17 @@ the volume fixed a cell 4.6 times larger cost 1.5 times more per step.
 Choosing the radii:
 
 - `rmov` must be at least `rcut` of `[AtomicEnvironment]`, otherwise refinements fail.
-- `ract - rmov` must be at least the cutoff of the interatomic potential, so that movable atoms feel correct forces.
-- `ract` must be smaller than half of the shortest periodic cell length.
-- Measured values: `rmov = 9`, `ract = 16` (fcc Ni and bcc Fe, `rcut = 6.5`); `rmov = 7.7`, `ract = 14` (bcc Fe
-  vacancy); `rmov = 11.4`, `ract = 17` (bcc Fe dumbbell, one search batch).
+- `rbuff` must be at least the cutoff of the interatomic potential, so that movable atoms feel correct forces.
+- `rmov + rbuff` must be smaller than half of the shortest periodic cell length.
+- Measured values: `rmov = 9`, `rbuff = 7` (fcc Ni and bcc Fe, `rcut = 6.5`); `rmov = 7.7`, `rbuff = 6.3` (bcc Fe
+  vacancy); `rmov = 11.4`, `rbuff = 5.6` (bcc Fe dumbbell, one search batch).
 
 The radii were not swept. The energy barriers obtained with them agree with full-cell runs to within 5 meV for the
 bcc Fe vacancy.
-The code defaults (`rmov = 4`, `ract = 6`) are smaller than any `rcut` in normal use: always set both keys.
+Neither radius has a default: `active_volume = True` needs both keys.
 
 A small cell cannot hold an active volume: the 2047-atom Ni example has a half cell length of 14 Å, below
-`ract = 16`.
+`rmov + rbuff = 16`.
 
 ## Event recycling
 
