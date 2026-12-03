@@ -112,8 +112,14 @@ def test_search_entry_serves_only_its_own_site_until_released() -> None:
     final[spheres[0].local([movers[0]])[0]] = hop
     saddle = np.zeros_like(positions)
     saddle[movers[0]] = 0.5 * hop
-    cache.store_search(
-        reference, spheres[0], spheres[0].indices, final, saddle, barrier=0.65
+    cache.store(
+        reference,
+        spheres[0],
+        spheres[0].indices,
+        final,
+        saddle,
+        barrier=0.65,
+        source="search",
     )
 
     own = lookup(0)

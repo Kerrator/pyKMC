@@ -487,9 +487,8 @@ class Refinement:
             ctx["num_reference_event"],
             ctx["cached_barrier"],
             refined,
+            source=ctx["hit_source"],
         )
-        if ctx["hit_source"] == "search":
-            self.event_cache.search_audited(ctx["cached_barrier"], refined)
 
     def _store_searched(
         self,
@@ -566,13 +565,14 @@ class Refinement:
             ):
                 self.event_cache.search_not_stored("energy")
                 continue
-            self.event_cache.store_search(
+            self.event_cache.store(
                 int(dfevent["idx_ref"]),
                 self._sphere(at_idx, positions),
                 neighbors,
                 final_displacements,
                 saddle,
                 event.dE_forward,
+                source="search",
             )
 
     def refine_single(
