@@ -170,7 +170,7 @@
           "runs": 3
         }
       },
-      "wall_seconds": 50.8,
+      "wall_seconds": 24.5,
       "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 6 ranks",
       "seeds": {
         "2": {
@@ -202,6 +202,7 @@
               "hits_after_step_1": 8,
               "worst_audit_error": 2.3832035367377102e-07,
               "turned_hits": 7,
+              "entries_without_turns": 0,
               "entries": 2,
               "largest_outside_displacement": 0.006897
             },
@@ -238,6 +239,7 @@
               "hits_after_step_1": 8,
               "worst_audit_error": 1.8924038158729672e-07,
               "turned_hits": 7,
+              "entries_without_turns": 0,
               "entries": 2,
               "largest_outside_displacement": 0.006864
             },
@@ -274,6 +276,7 @@
               "hits_after_step_1": 8,
               "worst_audit_error": 1.6145531844813377e-07,
               "turned_hits": 7,
+              "entries_without_turns": 0,
               "entries": 2,
               "largest_outside_displacement": 0.006843
             },
