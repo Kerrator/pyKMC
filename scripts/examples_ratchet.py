@@ -47,7 +47,10 @@ hard check, like a crash.
 
 With ``[EventCache] enabled``, the run's cache counts (``event_cache_info``
 in ``pykmc.info``) are read: hits, misses, refinements run, and the worst
-audited barrier error. They join the counters and a seed's record. A variant's
+audited barrier error; with ``orientation = any`` also the hits that needed a
+turn (``turned_hits``) and the stored entries that get no turns
+(``entries_without_turns``, the most at any step). Hits, misses and the worst
+audited error join the counters; every count joins a seed's record. A variant's
 ``require`` adds hard checks on them: ``min`` and ``max`` bound a count,
 ``below`` names another baseline entry whose counter (its median) the run must
 stay under, and ``same_rows`` names another seeded entry whose ``pykmc.out``
@@ -417,6 +420,15 @@ def read_outputs(folder: Path) -> dict:
                 cache[key] += info_cache.get(key, 0)
             if step["step"] > 1:
                 cache["hits_after_step_1"] += info_cache.get("hits", 0)
+            if "turned_hits" in info_cache:  # written with orientation = any only
+                cache["turned_hits"] = (
+                    cache.get("turned_hits", 0) + info_cache["turned_hits"]
+                )
+            if "entries_without_turns" in info_cache:  # orientation = any only
+                cache["entries_without_turns"] = max(
+                    cache.get("entries_without_turns", 0),
+                    info_cache["entries_without_turns"],
+                )
             cache["entries"] = info_cache.get("entries", 0)
             cache["largest_outside_displacement"] = max(
                 cache.get("largest_outside_displacement", 0.0),
@@ -558,8 +570,9 @@ def cache_summary(result: dict) -> str:
     cache = result["cache"]
     worst = cache["worst_audit_error"]
     text = (
-        f", cache hits {cache['hits']} ({cache['hits_after_step_1']} after step 1), "
-        f"misses {cache['misses']}, refinements run "
+        f", cache hits {cache['hits']} ({cache['hits_after_step_1']} after step 1"
+        + (f", {cache['turned_hits']} turned" if "turned_hits" in cache else "")
+        + f"), misses {cache['misses']}, refinements run "
         f"{result['counters'].get('refinements_run')}, stored {cache['stored']} "
         f"({cache['stored_outer_dropped']} left out atoms beyond the radius, "
         f"largest {cache['largest_outside_displacement']} A), "
@@ -567,6 +580,8 @@ def cache_summary(result: dict) -> str:
         f"{cache['not_stored_duplicate']}/{cache['not_stored_full']}, "
         f"failed cached {cache['failed_cached']}, purged {cache['purged']}"
     )
+    if "entries_without_turns" in cache:
+        text += f", entries without turns {cache['entries_without_turns']} at most"
     if cache["audited"] or cache["audit_failed"]:
         text += f", audited {cache['audited']} (failed {cache['audit_failed']})"
         if worst is not None:
