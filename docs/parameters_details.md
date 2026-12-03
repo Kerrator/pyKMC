@@ -191,6 +191,10 @@
   <details><summary>Description</summary>
   Force region for Python ARTn searches and refinements when the active volume is enabled. 'full' uses the full system with atoms beyond `rmov` held fixed. 'av' uses pARTn's active volume, which contains the atoms within `rmov + rbuff` and applies zero force to the buffer beyond `rmov`. When omitted (None), both use 'av' on a Kokkos GPU search instance that can minimize under KOKKOS ([Lammps] min_style = cg with -sf kk) and 'full' otherwise. 'av' needs an orthogonal cell with its edges along x, y and z.
   </details>
+- **`py_artn_force_backend`** : `Literal['lammps', 'rust']`, default = `'lammps'`
+  <details><summary>Description</summary>
+  Where Python ARTn searches and refinements get their forces: 'lammps' (the default) or 'rust', a single-core EAM evaluator in pyKMC that must be built at install time with PYKMC_BUILD_RUST_EAM=1 (user guide, 'Python ARTn forces from Rust'). 'rust' covers discovery and refinement, including the refinement's minimum energy; the refinement's pre-relaxation, the initial minimization and event execution stay on LAMMPS. It needs `style` or `refine_style` = py_artn, one species, `pair_style eam/alloy` with one `pair_coeff * * <file> <element>`, a fully periodic orthorhombic cell with the potential cutoff plus 0.5 A under half its shortest edge, one MPI rank per session, and `py_artn_forces` other than 'av'.
+  </details>
 
 ---
 

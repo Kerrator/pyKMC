@@ -290,6 +290,20 @@ class EventSearchConfig(BaseModel):
         "x, y and z.",
     )
 
+    py_artn_force_backend: Literal["lammps", "rust"] = Field(
+        default="lammps",
+        description="Where Python ARTn searches and refinements get their forces: "
+        "'lammps' (the default) or 'rust', a single-core EAM evaluator in pyKMC that "
+        "must be built at install time with PYKMC_BUILD_RUST_EAM=1 (user guide, "
+        "'Python ARTn forces from Rust'). 'rust' covers discovery and refinement, "
+        "including the refinement's minimum energy; the refinement's pre-relaxation, "
+        "the initial minimization and event execution stay on LAMMPS. It needs "
+        "`style` or `refine_style` = py_artn, one species, `pair_style eam/alloy` "
+        "with one `pair_coeff * * <file> <element>`, a fully periodic orthorhombic "
+        "cell with the potential cutoff plus 0.5 A under half its shortest edge, one "
+        "MPI rank per session, and `py_artn_forces` other than 'av'.",
+    )
+
     @model_validator(mode="after")
     def check_active_volume_radii(self) -> "EventSearchConfig":
         """Ensure ``rmov`` and ``rbuff`` are set when ``active_volume`` is True."""
@@ -815,6 +829,43 @@ def search_pair_style(lammps_config: Any) -> str:
     """Return a search instance's pair_style: ``search_pair_style`` if set, else ``pair_style``."""
     style = getattr(lammps_config, "search_pair_style", None)
     return style if isinstance(style, str) and style else lammps_config.pair_style
+
+
+RUST_BACKEND = "[EventSearch] py_artn_force_backend = rust"
+
+
+def rust_eam_potential(lammps_config: Any) -> tuple[str, str]:
+    """Return the setfl file and element the Rust EAM backend reads, from `[Lammps]`.
+
+    The search instance's pair style must be ``eam/alloy`` and ``pair_coeff``
+    a single ``* * <file> <element>`` command.
+
+    Raises
+    ------
+    ValueError
+        Naming the reason: another pair style, more than one species, or
+        another ``pair_coeff`` form.
+
+    """
+    style = search_pair_style(lammps_config).strip()
+    if style != "eam/alloy":
+        raise ValueError(
+            f"{RUST_BACKEND} needs pair_style eam/alloy with one table; the search "
+            f"pair style is {style!r}"
+        )
+    commands = list(lammps_config.pair_coeff)
+    fields = shlex.split(commands[0]) if len(commands) == 1 else []
+    if len(fields) > 4 and fields[:2] == ["*", "*"]:
+        raise ValueError(
+            f"{RUST_BACKEND} needs one species; pair_coeff maps "
+            f"{len(fields) - 3} atom types ({' '.join(fields[3:])})"
+        )
+    if len(fields) != 4 or fields[:2] != ["*", "*"]:
+        raise ValueError(
+            f"{RUST_BACKEND} needs pair_style eam/alloy with one table: a single "
+            f"pair_coeff '* * <file> <element>', not {commands}"
+        )
+    return fields[2], fields[3]
 
 
 def validate_dimer_neighbor_reuse(pair_style: str) -> None:
@@ -1542,6 +1593,33 @@ class Config(BaseModel):
                 validate_dimer_eam_style(
                     search_pair_style(self.lammps), "eam_force_crop"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def check_py_artn_force_backend(self) -> "Config":
+        """Refuse ``py_artn_force_backend = rust`` where the input alone rules it out.
+
+        The checks that need the structure file, the potential file, the MPI
+        ranks or the built library run at start-up, in
+        :func:`pykmc.engine.rust_eam.check_force_backend`.
+        """
+        es = self.eventsearch
+        if es.py_artn_force_backend != "rust":
+            return self
+        if "py_artn" not in (es.style, es.refine_style):
+            raise ValueError(
+                f"{RUST_BACKEND} sets the forces of Python ARTn, and neither style "
+                "nor refine_style is py_artn"
+            )
+        if self.py_artn_force_region == "av":
+            raise ValueError(
+                f"{RUST_BACKEND} does not support py_artn_forces = av (the active "
+                "volume whose buffer atoms move; the default on a KOKKOS GPU search "
+                "instance): set py_artn_forces = full"
+            )
+        if self.lammps is None:
+            raise ValueError(f"{RUST_BACKEND} reads the potential from [Lammps]")
+        rust_eam_potential(self.lammps)
         return self
 
     @model_validator(mode="after")

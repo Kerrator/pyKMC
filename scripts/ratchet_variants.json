@@ -25,6 +25,39 @@
         3
       ]
     },
+    "Ni_fcc_2047at_monovacancy+py_artn+rust": {
+      "about": "The variant above with Python ARTn's search and refinement forces from the Rust EAM library ([EventSearch] py_artn_force_backend = rust); the refinement's pre-relaxation, the first minimization and event execution stay on LAMMPS. The forces are the same, so it is held to the step-1 counters and the force calls per search of Ni_fcc_2047at_monovacancy+py_artn. Skipped where the library is not built (PYKMC_BUILD_RUST_EAM=1).",
+      "base": "Ni_fcc_2047at_monovacancy",
+      "needs": "rust_eam",
+      "set": {
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn",
+          "nsearch": 20,
+          "py_artn_force_backend": "rust"
+        },
+        "Frozen_Atoms": {
+          "indices": "617"
+        }
+      },
+      "seeds": [
+        1,
+        2,
+        3
+      ],
+      "require": {
+        "counters_of": {
+          "entry": "Ni_fcc_2047at_monovacancy+py_artn",
+          "counters": [
+            "energy_1",
+            "k_ratio_1",
+            "nmoved_1",
+            "drmax_1",
+            "force_calls_per_search"
+          ]
+        }
+      }
+    },
     "Ni_fcc_4000at_monovacancy+sia+py_artn": {
       "about": "The shipped active-volume example (active_volume = True) with pyKMC's Python ARTn for the search and the refinement, and a run seed. On a CPU search instance its force region is the full system with the atoms beyond rmov held fixed (py_artn_forces unset).",
       "base": "Ni_fcc_4000at_monovacancy+sia",

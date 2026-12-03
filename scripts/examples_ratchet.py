@@ -41,6 +41,13 @@ across the seeds, and passes with a note if it is within them. With
 seed fails instead: use it to check a change that should not touch the
 numerics.
 
+A variant's ``require`` can also hold it to another entry's counters:
+``counters_of`` names that entry and the counters, and the run must be within
+that entry's tolerances of its values (for a variant that changes how forces
+are computed, not what they are). A variant with ``needs`` runs only where
+that optional part of pyKMC is built, and is skipped elsewhere with the reason:
+``rust_eam`` is the Rust EAM library (``PYKMC_BUILD_RUST_EAM=1``).
+
 A variant with ``[Frozen_Atoms] indices`` must leave those atoms where they
 are in ``initial_config.xyz``, in every frame of ``trajkmc.xyz``; this is a
 hard check, like a crash.
@@ -70,6 +77,7 @@ from __future__ import annotations
 
 import argparse
 import configparser
+import importlib.util
 import json
 import math
 import platform
@@ -154,6 +162,22 @@ def is_known(name: str) -> bool:
     """Whether ``name`` is an example folder or a variant of one."""
     variant = load_variants().get(name)
     return (EXAMPLES / (variant["base"] if variant else name)).is_dir()
+
+
+def missing_need(name: str) -> str | None:
+    """Return why a variant's ``needs`` is not met in this checkout, else None."""
+    need = load_variants().get(name, {}).get("needs")
+    if need is None:
+        return None
+    if need != "rust_eam":
+        raise ValueError(f"{name}: unknown need {need!r}")
+    # The run imports pyKMC from this checkout, so the library must be built here.
+    spec = importlib.util.spec_from_file_location(
+        "_ratchet_rust_eam", ROOT / "pykmc" / "engine" / "rust_eam.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.missing_library_message()
 
 
 def set_keys(parser: configparser.ConfigParser, keys: dict[str, dict]) -> None:
@@ -269,6 +293,19 @@ def requirement_problems(require: dict, result: dict, seed: int | None) -> list[
             problems.append(f"{key}: no baseline value of {other} to compare with")
         elif value is None or value >= limit:
             problems.append(f"{key}: {value}, must be below {limit} ({other})")
+    held = require.get("counters_of")
+    if held:
+        expected = entries.get(held["entry"], {}).get("counters", {})
+        absent = [key for key in held["counters"] if key not in expected]
+        if absent:
+            problems.append(f"no baseline value of {absent} in {held['entry']}")
+        problems += [
+            f"{line} (held to {held['entry']})"
+            for line in compare_counters(
+                result["counters"],
+                {key: expected[key] for key in held["counters"] if key in expected},
+            )
+        ]
     other = require.get("same_rows")
     if other:
         recorded = entries.get(other, {}).get("seeds", {}).get(str(seed))
@@ -756,6 +793,11 @@ def main() -> int:
     entries: dict[str, dict] = data["examples"]
     names = args.examples or (sorted(entries) if args.all else data["default"])
     unknown = [n for n in names if not is_known(n)]
+    skipped = {n: missing_need(n) for n in names if n not in unknown}
+    for name, reason in skipped.items():
+        if reason:
+            print(f"{name}: skipped. {reason}")
+    names = [n for n in names if not skipped.get(n)]
     unknown += [n for n in names if n not in entries and not args.update]
     if unknown:
         print(

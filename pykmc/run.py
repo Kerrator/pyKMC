@@ -11,6 +11,7 @@ from pykmc.factory import EngineManagerFactory
 from .config import Config, check_pypartn
 from .eventsearch import EventSearch
 from .engine.py_artn_search import with_refiner
+from .engine.rust_eam import check_force_backend
 from .rate_constant import RateConstant
 
 
@@ -29,6 +30,7 @@ def main() -> None:
     config = Config.from_ini_file(args.input)
     check_pypartn(config)
     comm = MPI.COMM_WORLD
+    check_force_backend(config, comm.Get_size())
     group_size = (
         (comm.Get_size() - 1)
         if config.control.group_size == -1

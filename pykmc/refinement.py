@@ -74,6 +74,8 @@ def submit_py_artn_refine(
     volume for both pre-relaxation and refinement, and `[frozen_atoms]` go
     with it (``av_frozen``) so the refiner does not move those in the buffer.
     With full-system forces and the active volume enabled, it pre-relaxes within `rmov`.
+    With `[EventSearch] py_artn_force_backend = rust` the worker option
+    ``force_backend`` sends the refinement to the Rust EAM evaluator.
 
     Parameters
     ----------
@@ -106,6 +108,8 @@ def submit_py_artn_refine(
     movable = movable_atom_indices(config, central_atom_idx, system)
     seeds = draw_refine_seeds(seed_stream, config)
     options = py_artn_refine_options(config.partn)
+    if getattr(config.eventsearch, "py_artn_force_backend", "lammps") == "rust":
+        options["force_backend"] = "rust"
     relax_radius = None
     if config.eventsearch.active_volume:
         av = config.eventsearch
