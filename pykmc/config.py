@@ -1041,10 +1041,20 @@ class EventCacheConfig(BaseModel):
         description="Also store the reverse of each executed event, at the state it "
         "leads to: the same saddle, and the forward barrier less the energy "
         "difference of the two minima. Only an event refined in the step it is "
-        "executed in gives one. With the active volume on, the barrier is an "
-        "active-volume one and the energy difference a full-system one, so the "
-        "stored barrier is off by the difference of the active volume's error on "
-        "the two barriers.",
+        "executed in gives one, unless `reverse_from_hits` is set. With the "
+        "active volume on, the barrier is an active-volume one and the energy "
+        "difference a full-system one, so the stored barrier is off by the "
+        "difference of the active volume's error on the two barriers: up to "
+        "about 3 meV (2.9 meV measured on Fe with two vacancies and "
+        "`py_artn_forces = av`), which is over the 2.5 meV a correct hit is "
+        "held to. `audit` gives the error of every hit.",
+    )
+    reverse_from_hits: bool = Field(
+        default=False,
+        description="With `reverse`: an executed event that was itself a cache hit "
+        "gives a reverse too. Its barrier is the cached barrier less the energy "
+        "difference of the two minima, so the error of the hit goes into it. No "
+        "effect without `reverse`.",
     )
 
 

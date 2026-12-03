@@ -10,7 +10,8 @@ refinement runs.
 
 With `reverse`, an executed event also gives an entry: its reverse, at the
 state it leads to, under the backward reference row (:meth:`EventCache.store`
-with ``source="reverse"``).
+with ``source="reverse"``). With `reverse_from_hits` too, so does an executed
+event that was a cache hit (``source="reverse_hit"``).
 
 The entries live in memory for one run. The centre (`move_atom`: the move atom
 at the initial minimum) and the orientation (`same`: translation and periodic
@@ -49,6 +50,18 @@ REVERSE_KEYS = (
     "reverse_not_stored_energy",
     "reverse_not_stored_unrefined",
     "reverse_not_stored_basin",
+)
+# Per-step counts written only with `reverse_from_hits` as well: the reverses
+# of executed cache hits. Those not stored for a reason of the event itself
+# (no row, no match, ambiguous, energy) are in the `reverse_not_stored_*`
+# counts above.
+REVERSE_HIT_KEYS = (
+    "hits_reverse_hit",
+    "reverse_hit_stored",
+    "reverse_hit_stored_outer_dropped",
+    "reverse_hit_not_stored_outside",
+    "reverse_hit_not_stored_duplicate",
+    "reverse_hit_not_stored_full",
 )
 
 
@@ -110,8 +123,10 @@ class Entry:
     barrier : float
         The refined forward barrier, eV.
     source : str
-        Where the entry came from: ``"refined"`` (a refinement at this site)
-        or ``"reverse"`` (the reverse of an executed event).
+        Where the entry came from: ``"refined"`` (a refinement at this site),
+        ``"reverse"`` (the reverse of an executed event that was refined in
+        the step it was executed in) or ``"reverse_hit"`` (the reverse of an
+        executed event that was a cache hit).
 
     """
 
@@ -185,6 +200,7 @@ class EventCache:
         self.audit = config.audit
         self.max_entries = config.max_entries
         self.reverse = config.reverse
+        self.reverse_from_hits = config.reverse and config.reverse_from_hits
         self.saddle_disp_thr = saddle_disp_thr
         self.cell = np.asarray(cell, dtype=float)
         self.pbc = np.broadcast_to(np.asarray(pbc, dtype=bool), (3,)).copy()
@@ -410,8 +426,9 @@ class EventCache:
         minimum) or ``"ambiguous"`` (more than one of its copies does). Or:
         ``"energy"`` (the reverse barrier is further from the row's than
         `refined_energy_thr`, so a hit would be refused), ``"unrefined"`` (the
-        event was not refined in this step), ``"basin"`` (the step explored a
-        basin, whichever event it executed in the end).
+        event was not refined in this step; with `reverse_from_hits`, nor was
+        it a cache hit), ``"basin"`` (the step explored a basin, whichever
+        event it executed in the end).
         """
         self.counts[f"reverse_not_stored_{reason}"] += 1
 
@@ -488,6 +505,14 @@ class EventCache:
             if errors:
                 info["worst_reverse_audit_error"] = max(errors)
                 info["reverse_audit_errors"] = [round(e, 7) for e in errors]
+        if self.reverse_from_hits:
+            info.update({key: int(self.counts[key]) for key in REVERSE_HIT_KEYS})
+            errors = [
+                e for _, _, e, source in self.audit_errors if source == "reverse_hit"
+            ]
+            if errors:
+                info["worst_reverse_hit_audit_error"] = max(errors)
+                info["reverse_hit_audit_errors"] = [round(e, 7) for e in errors]
         self.counts.clear()
         self.audit_errors = []
         return info

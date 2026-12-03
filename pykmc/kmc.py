@@ -1000,8 +1000,13 @@ class KMC:
         that moves the most from the new minimum to the saddle, with the
         symmetric copy whose final positions are `initial_positions`.
 
-        Nothing is stored, and the case is counted, when the executed row was
-        not refined in this step (``unrefined``); when the backward row is not
+        The executed row must have been refined in this step. With
+        `[EventCache] reverse_from_hits` a row that was a cache hit gives a
+        reverse as well, stored with the source ``reverse_hit``: its barrier
+        starts from the cached one, so it carries the error of that hit.
+
+        Nothing is stored, and the case is counted, when the executed row is
+        neither of those (``unrefined``); when the backward row is not
         identified: the row or its backward row is gone (``no_row``), the
         backward row does not register at that atom or none of its copies leads
         back within `[PSR] matching_score_thr` (``no_match``), or more than one
@@ -1022,7 +1027,11 @@ class KMC:
 
         """
         cache = self.event_cache
-        if executed.at["refined"] != "T":
+        if executed.at["refined"] == "T":
+            source = "reverse"
+        elif executed.at["refined"] == "C" and cache.reverse_from_hits:
+            source = "reverse_hit"
+        else:
             cache.reverse_not_stored("unrefined")
             return
         table = self.reference_table.table
@@ -1086,7 +1095,7 @@ class KMC:
             leads_back[0] - mapped_initial,
             saddle_displacements,
             barrier,
-            source="reverse",
+            source=source,
         )
 
     def _apply_event(
