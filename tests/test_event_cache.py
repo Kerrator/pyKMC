@@ -1,6 +1,7 @@
 """Tests for ``pykmc.event_cache``."""
 
 import numpy as np
+import pytest
 
 from pykmc.config import EventCacheConfig
 from pykmc.event_cache import EventCache, Sphere
@@ -231,58 +232,111 @@ def test_any_orientation_serves_turned_copies_where_the_surroundings_turn_too() 
     assert cache.take_step_info()["entries_without_turns"] == 0
 
 
-def test_any_orientation_skips_site_anchors_on_the_turn_axis() -> None:
-    """With `orientation = any` a site atom on the turn axis is never taken as the anchor that fixes a turn.
+QUARTER_TURN = np.array([[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
 
-    The stored anchor sits 1.2 A off the hop axis, 9.575 A from the move
-    atom; another atom lies on the axis at that distance, so its height along
-    the axis is within the slack of the anchor's. In a quarter-turned copy
-    whose on-axis atom comes first, the lookup is a hit with the stored saddle
-    turned, and storing the copy is refused as a duplicate.
+
+@pytest.mark.parametrize(
+    ("hop", "anchor", "on_axis", "site_tilt"),
+    [
+        # A site atom lies on the turn axis at the stored anchor's distance,
+        # and comes first: it fixes no frame.
+        pytest.param([1.2, 0, 0], [9.5, 1.2, 0], True, 0.0, id="atom_on_the_axis"),
+        # The site's final displacement differs from the stored one by
+        # 0.0085 A (within COPY_ATOL), which tilts its axis so that the true
+        # anchor lies 0.881 A from it: still the anchor.
+        pytest.param([0.55, 0, 0], [9.0, 1.02, 0], False, -0.0085, id="tilted_axis"),
+    ],
+)
+def test_any_orientation_takes_site_anchors_by_their_part_off_the_turn_axis(
+    hop: list, anchor: list, on_axis: bool, site_tilt: float
+) -> None:
+    """With `orientation = any` a site atom fixes a turn exactly when its part normal to the site's axis is more than rounding.
+
+    The stored anchor sits off the hop axis near the edge of the sphere. In a
+    quarter-turned copy, the lookup is a hit with the stored saddle turned,
+    and storing the copy is refused as a duplicate.
 
     Gap: the examples ratchet's `any` variant is a lone bcc vacancy. Its
     anchor is a first neighbour 2.5 A from the move atom and 2.3 A off the
-    <111> hop axis, so the only on-axis atom at that distance (the opposite
-    first neighbour) fails the height test.
+    <111> hop axis: the only on-axis atom at that distance (the opposite
+    first neighbour) fails the height test, and a tilt of the axis within
+    COPY_ATOL moves the anchor by hundredths of an A, not to within 1 A of it.
     """
-    hop = np.array([1.2, 0.0, 0.0])
-    positions = np.array(
-        [
-            [0.0, 0.0, 0.0],  # move atom
-            [np.hypot(9.5, 1.2), 0.0, 0.0],  # on the hop axis
-            [9.5, 1.2, 0.0],  # the anchor
-            [1.0, 9.9, 0.3],
-            [-3.0, 2.0, 9.2],
-            [-9.8, -1.5, -0.7],
-        ]
-    )
-    quarter_turn = np.array([[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    hop = np.array(hop, dtype=float)
+    anchor = np.array(anchor, dtype=float)
+    around = [[1.0, 9.9, 0.3], [-3.0, 2.0, 9.2], [-9.8, -1.5, -0.7]]
+    rows = [[0.0, 0.0, 0.0]]  # move atom
+    if on_axis:
+        rows.append(np.linalg.norm(anchor) * hop / np.linalg.norm(hop))
+    positions = np.array(rows + [anchor] + around)
     types = np.array(["Fe"] * len(positions))
     saddle = np.zeros_like(positions)
     saddle[0] = 0.5 * hop
-    saddle[4] = [0.011, -0.007, 0.004]
+    saddle[-2] = [0.011, -0.007, 0.004]
     cache = EventCache(
         EventCacheConfig(enabled=True, radius=10.0, orientation="any"),
         saddle_disp_thr=0.001,
         cell=np.eye(3) * 40.0,
         pbc=np.array([False, False, False]),
     )
-    for turn, first in ((np.eye(3), 0), (quarter_turn, 100)):
+    for turn, first, tilt in ((np.eye(3), 0, 0.0), (QUARTER_TURN, 100, site_tilt)):
         sphere = Sphere(
             indices=np.arange(len(positions)) + first,
             positions=positions @ turn,
             species=types,
         )
         final = np.zeros_like(sphere.positions)
-        final[0] = hop @ turn
+        final[0] = hop @ turn + [tilt, 0.0, 0.0]
         full = np.zeros((first + len(positions), 3))  # full-system saddle
         full[first:] = saddle @ turn
         cache.store(7, sphere, sphere.indices, final, full, barrier=0.65)
     hit = cache.lookup(7, sphere, sphere.indices, final)
     assert hit is not None
-    assert hit.atoms.tolist() == [100, 104]
+    moved = [0, len(positions) - 2]
+    assert hit.atoms.tolist() == [100 + i for i in moved]
+    # The turn is re-fitted on the positions alone, which are turned exactly.
     np.testing.assert_allclose(
-        hit.displacements, saddle[[0, 4]] @ quarter_turn, atol=1e-9
+        hit.displacements, saddle[moved] @ QUARTER_TURN, atol=1e-9
     )
     info = cache.take_step_info()
-    assert (info["stored"], info["not_stored_duplicate"]) == (1, 1)
+    assert (info["stored"], info["not_stored_duplicate"], info["turned_hits"]) == (
+        1,
+        1,
+        1,
+    )
+
+
+def test_any_orientation_gives_no_turns_to_an_entry_with_no_atom_off_its_axis_at_any_radius() -> (
+    None
+):
+    """With `orientation = any` an entry whose atoms all lie on its turn axis gets no turns, however far out they lie.
+
+    At a radius of 1e9 A, r**2 - h**2 for a point on the axis cancels to a
+    16 A remainder; its part normal to the axis is zero. The entry is counted
+    as getting no turns, and a lookup at a quarter-turned site whose axis is
+    tilted by about 1e-5 rad is a miss.
+
+    Gap: the examples ratchet's spheres are a few A wide, where r**2 - h**2
+    does not cancel.
+    """
+    hop = np.array([1.0, 8.0, 3.0])
+    positions = np.array([[0.0, 0.0, 0.0], 1e8 * hop])
+    types = np.array(["Fe", "Fe"])
+    cache = EventCache(
+        EventCacheConfig(enabled=True, radius=1e9, orientation="any"),
+        saddle_disp_thr=0.001,
+        cell=np.eye(3) * 4e9,
+        pbc=np.array([False, False, False]),
+    )
+    full = np.zeros((2, 3))
+    full[0] = 0.5 * hop
+    sphere = Sphere(indices=np.arange(2), positions=positions, species=types)
+    cache.store(7, sphere, sphere.indices, np.array([hop, [0.0] * 3]), full, 0.65)
+    turned = Sphere(
+        indices=np.arange(2) + 100, positions=positions @ QUARTER_TURN, species=types
+    )
+    final = np.zeros((2, 3))
+    final[0] = hop @ QUARTER_TURN + [1e-4, 0.0, 0.0]
+    assert cache.lookup(7, turned, turned.indices, final) is None
+    info = cache.take_step_info()
+    assert (info["stored"], info["entries_without_turns"], info["misses"]) == (1, 1, 1)

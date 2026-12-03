@@ -52,6 +52,13 @@ COPY_ATOL = 1e-2
 TURN_PAIR_RADIUS = 0.5
 TURN_SLACK = 0.1
 TURN_OFF_AXIS = 1.0
+# The part of a point normal to a unit axis carries the rounding of a few ulp
+# of the point's distance from the centre (about 1e-15 of it). A part no longer
+# than FRAME_RTOL of that distance is rounding: it has no direction to fix a
+# frame by, and zero gives none at all. A longer part is at least ~1000 times
+# its rounding, so the frame it fixes is orthonormal to ~1e-3, well within what
+# a starting turn needs before it is re-fitted.
+FRAME_RTOL = 1e-12
 
 
 def _radial_key(positions: np.ndarray, species: np.ndarray) -> tuple:
@@ -65,10 +72,24 @@ def _radial_key(positions: np.ndarray, species: np.ndarray) -> tuple:
     return species[order], radii[order]
 
 
-def _frame(axis: np.ndarray, off_axis: np.ndarray) -> np.ndarray:
-    """Return the right-handed frame (rows) of a unit axis and a point off it."""
-    second = off_axis - (off_axis @ axis) * axis
-    second /= np.linalg.norm(second)
+def _off_axis(axis: np.ndarray, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return the parts of `points` (rows) normal to a unit axis, and their lengths.
+
+    A length is 0 where the part is no longer than `FRAME_RTOL` times the
+    point's distance from the centre: that part is rounding and fixes no frame.
+    """
+    normal = points - np.outer(points @ axis, axis)
+    lengths = np.linalg.norm(normal, axis=1)
+    lengths[lengths <= FRAME_RTOL * np.linalg.norm(points, axis=1)] = 0.0
+    return normal, lengths
+
+
+def _frame(axis: np.ndarray, normal: np.ndarray) -> np.ndarray:
+    """Return the right-handed frame (rows) of a unit axis and a part normal to it.
+
+    `normal` is a row of :func:`_off_axis` whose length there is not 0.
+    """
+    second = normal / np.linalg.norm(normal)
     return np.array([axis, second, np.cross(axis, second)])
 
 
@@ -78,17 +99,19 @@ def _turn_atoms(
     """Return what fixes an entry's turns, or None if the entry gets none.
 
     The atom with the largest final displacement gives the axis, and the
-    nearest atom more than TURN_OFF_AXIS from that axis gives the turn about
-    it. An entry whose largest final displacement is TURN_SLACK or less, or
-    with no atom off the axis, gets no turns: with `orientation = any` it is
-    still tried as it stands, in the lab frame only.
+    nearest atom more than TURN_OFF_AXIS from that axis (by its part normal
+    to it, :func:`_off_axis`) gives the turn about it. An entry whose largest
+    final displacement is TURN_SLACK or less, or with no atom off the axis,
+    gets no turns: with `orientation = any` it is still tried as it stands, in
+    the lab frame only.
 
     Returns
     -------
     tuple or None
-        (mover, anchor, axis, lengths, radii, heights): the two atoms, the
-        unit axis, and per atom the length of the final displacement, the
-        distance from the centre and the height along the axis.
+        (mover, anchor, frame, lengths, radii, heights): the two atoms, the
+        frame they fix (:func:`_frame`), and per atom the length of the final
+        displacement, the distance from the centre and the height along the
+        axis.
 
     """
     lengths = np.linalg.norm(entry.final_displacements, axis=1)
@@ -98,13 +121,13 @@ def _turn_atoms(
     axis = entry.final_displacements[mover] / lengths[mover]
     radii = np.linalg.norm(entry.positions, axis=1)
     heights = entry.positions @ axis
-    off_axis = np.flatnonzero(
-        np.sqrt(np.maximum(radii**2 - heights**2, 0.0)) > TURN_OFF_AXIS
-    )
+    normal, distances = _off_axis(axis, entry.positions)
+    off_axis = np.flatnonzero(distances > TURN_OFF_AXIS)
     if len(off_axis) == 0:
         return None
     anchor = int(off_axis[np.argmin(radii[off_axis])])
-    return mover, anchor, axis, lengths, radii, heights
+    frame = _frame(axis, normal[anchor])
+    return mover, anchor, frame, lengths, radii, heights
 
 
 @dataclass
@@ -341,8 +364,7 @@ class EventCache:
         fixed = _turn_atoms(entry)
         if fixed is None:
             return []
-        mover, anchor, axis, lengths, radii, heights = fixed
-        frame = _frame(axis, entry.positions[anchor])
+        mover, anchor, frame, lengths, radii, heights = fixed
 
         site_lengths = np.linalg.norm(field, axis=1)
         site_radii = np.linalg.norm(sphere.positions, axis=1)
@@ -354,23 +376,20 @@ class EventCache:
         near = (np.abs(site_radii - radii[anchor]) < slack) & (
             sphere.species == entry.species[anchor]
         )
-        # The stored anchor lies more than TURN_OFF_AXIS from its axis, and a
-        # site atom within `slack` of it more than TURN_OFF_AXIS - slack.
-        # Nearer the axis (on it, the frame has no second axis) is no anchor.
-        least_off_axis = max(TURN_OFF_AXIS - slack, 0.0)
         turns = []
         for site_mover in movers:
             site_axis = field[site_mover] / site_lengths[site_mover]
             site_heights = sphere.positions @ site_axis
+            # A site atom on the axis (its normal part is rounding) fixes no
+            # frame. One near it may: the site's axis can tilt from the
+            # entry's by the `COPY_ATOL` its final displacement may differ by.
+            site_normal, site_distances = _off_axis(site_axis, sphere.positions)
             for site_anchor in np.flatnonzero(
-                near & (np.abs(site_heights - heights[anchor]) < slack)
+                near
+                & (np.abs(site_heights - heights[anchor]) < slack)
+                & (site_distances > 0.0)
             ):
-                point = sphere.positions[site_anchor]
-                if np.linalg.norm(point - (point @ site_axis) * site_axis) <= (
-                    least_off_axis
-                ):
-                    continue
-                site_frame = _frame(site_axis, point)
+                site_frame = _frame(site_axis, site_normal[site_anchor])
                 turns.append(frame.T @ site_frame)
                 turns.append(frame.T @ (site_frame * [[1.0], [1.0], [-1.0]]))
         return turns
