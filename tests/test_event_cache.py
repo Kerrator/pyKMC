@@ -1,5 +1,7 @@
 """Tests for ``pykmc.event_cache``."""
 
+import itertools
+
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
@@ -93,6 +95,8 @@ def test_any_orientation_serves_turned_copies_where_the_surroundings_turn_too() 
 
     - the copy is a hit whose saddle displacements are the stored ones
       turned by that operation, and a miss with `orientation = same`;
+    - storing the copy is refused as a duplicate, where `orientation =
+      same` stores it as a new entry;
     - a registered final displacement off by 0.008 A a component (inside
       `COPY_ATOL`) still hits: the turn is re-fitted over the sphere and
       the final displacements, which tilts the saddle by under 1e-3 A;
@@ -184,6 +188,10 @@ def test_any_orientation_serves_turned_copies_where_the_surroundings_turn_too() 
         assert hit is not None and hit.barrier == 0.65
         check_saddle(hit, stored, turn, saddle)
         assert caches["same"].lookup(reference, sphere, sphere.indices, final) is None
+        copy = np.zeros_like(there)
+        copy[nearest(there, image(vacancy - hop, turn))] = 0.5 * hop @ turn
+        for each in caches.values():
+            each.store(reference, sphere, sphere.indices, final, copy, barrier=0.65)
 
         off = final + (np.linalg.norm(final, axis=1) > 0)[:, None] * [
             0.008,
@@ -227,6 +235,9 @@ def test_any_orientation_serves_turned_copies_where_the_surroundings_turn_too() 
         np.testing.assert_allclose(hit.displacements, [0.5 * small @ turn], atol=1e-6)
     info = cache.take_step_info()
     assert (info["turned_hits"], info["entries_without_turns"]) == (9, 0)
+    assert (info["not_stored_duplicate"], info["entries"]) == (2, 3)
+    info = caches["same"].take_step_info()
+    assert (info["not_stored_duplicate"], info["entries"]) == (0, 3)
 
 
 NI = 3.52  # fcc Ni lattice parameter, A
@@ -237,6 +248,16 @@ TILT = Rotation.from_rotvec([0.0, np.deg2rad(2.0), 0.0]).as_matrix().T @ QUARTER
 OBLIQUE = Rotation.from_rotvec(np.deg2rad(50) * np.array([1, 2, 3]) / np.sqrt(14))
 OBLIQUE = OBLIQUE.as_matrix().T
 ABOUT_X = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]])
+ODD = Rotation.from_rotvec([0.74, -0.86, 0.41]).as_matrix().T
+TWOFOLD = np.diag([-1.0, -1.0, 1.0])
+
+
+def _unit_noise(seed: int, shape: tuple, amplitude: float) -> np.ndarray:
+    """Return random vectors of length `amplitude`, none on the first row."""
+    noise = np.random.default_rng(seed).normal(size=shape)
+    noise *= amplitude / np.linalg.norm(noise, axis=1, keepdims=True)
+    noise[0] = 0.0
+    return noise
 
 
 def _crystal(a: float, fcc: bool) -> np.ndarray:
@@ -259,12 +280,32 @@ def _entry(kind: str) -> tuple:
     Shapes from the IRA-hybrid benchmark of `orientation = any`.
     """
     hop = np.array([NI / 2, NI / 2, 0.0])
-    if kind in ("ni", "nicr", "small"):
+    species = None
+    if kind in ("ni", "nicr", "small", "weak"):
         positions = _crystal(NI, fcc=True)
-        hop = [0.11, 0.0, 0.0] if kind == "small" else hop
+        hop = {"small": [0.11, 0.0, 0.0], "weak": [0.009, 0.0, 0.0]}.get(kind, hop)
     elif kind == "fe":
         positions = _crystal(A, fcc=False)
         hop = 0.5 * A * np.ones(3)
+    elif kind == "fe_vacancy":  # the hop's target empty; distorted 0.004 A
+        hop = 0.5 * A * np.ones(3)
+        positions = _crystal(A, fcc=False)
+        positions = positions[np.linalg.norm(positions - hop, axis=1) > 1e-6]
+        positions = positions + _unit_noise(3, positions.shape, 0.004)
+    elif kind == "twofold":  # a twofold axis along the hop, distorted 0.001 A
+        half = [[1.2, 0.01, 0.4], [0.13, 1.25, 0.4], [1.1, 1.1, 0.6]]
+        half = np.array(half + [[8.7, 1.2, 0.19], [8.7, 1.26, 0.19]])
+        positions = np.vstack([np.zeros(3), half, half @ TWOFOLD])
+        positions = positions + _unit_noise(13, positions.shape, 0.001)
+        hop = [0.0, 0.0, 0.7]
+    elif kind == "cross":  # four atoms 2 A out, in a plane
+        positions = np.array([[0, 0, 0], [2, 0, 0], [0, 2, 0], [-2, 0, 0], [0, -2, 0]])
+        species = np.array(list("ABCDE"))
+        hop = [0.4, -0.1, 0.2]
+    elif kind == "flow":  # every atom moves 3 A along x
+        positions = np.array([[0, 0, 0], [2, 0, 0], [0, 2, 0], [0, 0, 2]])
+        positions = np.vstack([positions, [[3, 0, 0], [0, 3, 0]]])
+        species = np.array(list("ABCDEF"))
     elif kind == "plane":  # one (001) plane; the hop leaves it by 0.04 A
         positions = _crystal(NI, fcc=True)
         positions = positions[np.abs(positions[:, 2]) < 1e-9]
@@ -289,15 +330,26 @@ def _entry(kind: str) -> tuple:
             positions = np.vstack([positions, [0, 0, np.hypot(1.6, 0.8)]])
         hop = [0.0, 0.0, 2.4]
     positions = np.asarray(positions, dtype=float)
-    species = np.array(["Ni"] * len(positions))
+    if species is None:
+        species = np.array(["Ni"] * len(positions))
     if kind == "nicr":  # 20% Cr: no turn but the planted one fits
         species[np.random.default_rng(0).random(len(positions)) < 0.2] = "Cr"
         species[0] = "Ni"
     field = np.zeros_like(positions)
     field[0] = hop
+    if kind == "flow":
+        field[:] = [3.0, 0.0, 0.0]
     saddle = 0.5 * field
     if kind == "nicr":
         saddle[1] = [0.011, -0.007, 0.004]
+    elif kind == "twofold":
+        saddle[1] = [0.25, 0.13, 0.0]
+    elif kind == "fe_vacancy":  # a second neighbour
+        saddle[np.argmin(np.linalg.norm(positions - [A, 0, 0], axis=1))] = [
+            0.08,
+            -0.02,
+            0.03,
+        ]
     return positions, species, field, saddle
 
 
@@ -332,7 +384,9 @@ def _cache_with(stored: tuple) -> EventCache:
         pytest.param("plane", MIRROR_Z, None, True, 0, id="coplanar_mirror"),
         pytest.param("plane", np.eye(3), None, True, 0, id="coplanar_identity"),
         pytest.param("boundary", TILT, None, True, 0, id="boundary_anchor_tilted"),
-        pytest.param("small", THIRD, "noise", True, 0, id="small_displacement_0.11"),
+        pytest.param(
+            "small", THIRD, "tilted_field", True, 0, id="small_displacement_0.11"
+        ),
         # The site has an atom more than the entry: unpaired, so a miss.
         pytest.param(
             "degenerate", np.eye(3), "axis_atom", False, 0, id="site_atom_on_axis"
@@ -344,6 +398,19 @@ def _cache_with(stored: tuple) -> EventCache:
         # the entry as it stands; a turn off the line misses.
         pytest.param("line", QUARTER, None, True, 1, id="all_on_axis_turned_about_it"),
         pytest.param("line", ABOUT_X, None, False, 1, id="all_on_axis_turned_off_it"),
+        # A hit needs only some turn within the tolerances: no least-squares
+        # fit is, but the minimax fit is (0.019 A) ...
+        pytest.param("cross", QUARTER, "tangential", True, 0, id="minimax_fit_0.019"),
+        # ... and the fit of the positions alone is (0.009 A a component).
+        pytest.param("flow", QUARTER, "skewed_field", True, 0, id="positions_fit"),
+        # Two hits; the planted turn fits better (0.008 against 0.009 A) and
+        # puts the saddle on another atom: the unturned entry pairs too ...
+        pytest.param("fe_vacancy", THIRD, "noise", True, 0, id="unturned_fits_worse"),
+        # ... and only a later seed gives the planted turn.
+        pytest.param("twofold", ODD, "noise", True, 0, id="later_seed_fits_better"),
+        # A 0.009 A hop in a perfect crystal: every turn of the crystal pairs
+        # the atoms, and many the final displacements.
+        pytest.param("weak", OBLIQUE, None, True, 0, id="weak_field_oblique"),
     ],
 )
 def test_any_orientation_serves_a_copy_when_a_turn_fits_the_sphere_and_the_final_displacements(
@@ -352,15 +419,26 @@ def test_any_orientation_serves_a_copy_when_a_turn_fits_the_sphere_and_the_final
     """With `orientation = any` a lookup hits when some turn maps the stored sphere onto the site's within `position_tol` and the final displacements within `COPY_ATOL`, with the stored saddle turned by it.
 
     The saddle of a hit is the planted turn applied to the stored saddle, on
-    the site atoms the turn carries the moved atoms to, within 1e-3 A. The
-    entry is counted in `entries_without_turns` exactly when no two of its
-    atoms are out of line with the centre, and leaves the count when purged.
+    the site atoms the turn carries the moved atoms to, within 1e-3 A; where
+    other turns, or the entry as it stands, fit too, the planted turn fits
+    best. The entry is counted in `entries_without_turns` exactly when no
+    two of its atoms are out of line with the centre, and leaves the count
+    when purged.
+
+    Rows earlier matchers got wrong: turns seeded from the largest final
+    displacement missed the flat sphere's mirror, the 0.11 A hop leaning
+    0.0085 A across, and the 0.009 A hop; the least-squares re-fit alone
+    missed `minimax_fit_0.019` and `positions_fit`; taking the unturned
+    entry, or the first seed's turns, as soon as they fit put the saddle of
+    `unturned_fits_worse` and `later_seed_fits_better` on the wrong atom.
+    The boundary-anchor and on-axis rows keep shapes that broke older
+    seedings.
 
     Gap: the examples ratchet's `any` variant is a lone bcc vacancy with a
     proper rotation and full symmetry, and its audit compares barriers only.
     No ratchet cell has a flat sphere, an atom near the old single-anchor
-    cutoff, a 0.1 A displacement, an atom on the hop axis or an all-on-axis
-    entry.
+    cutoff, a 0.1 A displacement, an atom on the hop axis, an all-on-axis
+    entry, a copy only a minimax fit maps, or two turns that both fit.
     """
     stored = _entry(kind)
     cache = _cache_with(stored)
@@ -370,6 +448,13 @@ def test_any_orientation_serves_a_copy_when_a_turn_fits_the_sphere_and_the_final
         noise = np.random.default_rng(1).normal(size=there.shape)
         noise *= 0.008 / np.linalg.norm(noise, axis=1, keepdims=True)
         there = there + noise * (np.arange(len(there)) > 0)[:, None]
+    elif change == "tilted_field":  # across the 0.11 A hop, within COPY_ATOL
+        final[0] += [0.0, 0.0085, 0.0085]
+    elif change == "tangential":  # 0.019 A round the axis, one atom back
+        tangent = there @ np.array([[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0, 0, 0]])
+        there = there + 0.019 * tangent / 2.0 * np.array([[1], [1], [1], [1], [-1]])
+    elif change == "skewed_field":
+        final = final + 0.009 * np.array([[1, 0, 0]] * 5 + [[-1, 0, 0]])
     elif change == "shift":
         there[-1] += [0.03, 0.0, 0.0]
     elif change == "wrong_field":
@@ -396,36 +481,90 @@ def test_any_orientation_serves_a_copy_when_a_turn_fits_the_sphere_and_the_final
     assert cache.take_step_info()["entries_without_turns"] == 0
 
 
-def test_any_orientation_picks_one_turn_whatever_the_atom_order() -> None:
-    """With `orientation = any`, when several turns fit the sphere and the final displacements, the hit's saddle does not depend on the order of the atoms.
+def _tie_turn(first: np.ndarray, second: np.ndarray) -> np.ndarray:
+    """Return the turn with these first two columns (made orthonormal)."""
+    first = np.asarray(first, dtype=float)
+    second = np.asarray(second, dtype=float) - (first @ second) * first
+    second /= np.linalg.norm(second)
+    return np.column_stack([first, second, np.cross(first, second)])
 
-    A vacancy hop in a perfect fcc Ni sphere, turned by 120 degrees about
-    [111]: four turns map the sphere and the hop onto the site (the hop's own
-    symmetry), and as the saddle also moves a first neighbour, each puts a
-    different saddle there. Over eight orders of the non-centre atoms, of the
-    entry and of the site together, the lookup gives one saddle: the same
-    atoms, by position, with the same displacements.
+
+@pytest.mark.parametrize("shape", ["triangle", "twofold", "ni"])
+@pytest.mark.parametrize("permuted", ["site", "stored", "both"])
+def test_any_orientation_picks_one_turn_whatever_the_atom_order(
+    shape: str, permuted: str
+) -> None:
+    """With `orientation = any`, when several turns fit the sphere and the final displacements, the hit's saddle does not depend on the order of the atoms in the site, in the stored entry, or in either independently.
+
+    Each shape has several turns that fit equally, and a saddle that also
+    moves a neighbour of the centre, so each puts a different saddle on the
+    site:
+
+    - a centre and an equilateral triangle 2 A out, the hop normal to its
+      plane (six turns);
+    - eight random atoms and their copies half a turn about the hop (two
+      turns);
+    - the fcc Ni sphere turned 120 degrees about [111] (four turns).
+
+    The first two are turned so that the fitting turns' matrix elements
+    differ by about 1e-6, where a pick that compared them pairwise within
+    1e-6 depended on the order they came in. Over six orders of the atoms
+    (all of the triangle's; twelve of the twofold shape's), the lookup gives
+    one saddle: the same atoms, by position, with the same displacements.
 
     Gap: the examples ratchet runs one atom order, and its audit compares
     barriers only.
     """
-    positions, species, field, saddle = _entry("ni")
-    saddle[1] = [0.011, -0.007, 0.004]
-    there = positions @ THIRD
+    if shape == "ni":
+        positions, species, field, saddle = _entry("ni")
+        saddle[1] = [0.011, -0.007, 0.004]
+        turn = THIRD
+    else:
+        if shape == "triangle":
+            angles = 2 * np.pi * np.arange(3) / 3
+            ring = 2.0 * np.column_stack([np.cos(angles), np.sin(angles), 0 * angles])
+            positions = np.vstack([np.zeros(3), ring])
+            out = np.array([np.cos(np.pi / 6), np.sin(np.pi / 6), 0.0])
+            delta, up = 0.9e-6, np.array([0.0, 0.0, 1.0])
+            turn = _tie_turn(
+                delta * out + np.sqrt(1 - delta**2) * up,
+                -np.sqrt(1 - delta**2) * out + delta * up,
+            )
+        else:
+            side = 2.0 * np.random.default_rng(19).normal(size=(8, 3))
+            positions = np.vstack([np.zeros(3), side, side @ TWOFOLD])
+            delta = 0.5e-6 - 1e-16
+            turn = _tie_turn(
+                [delta, 0.6, np.sqrt(1 - delta**2 - 0.36)], [-1.0, 0.0, 0.0]
+            )
+        species = np.array(["Ni"] * len(positions))
+        field = np.zeros_like(positions)
+        field[0] = [0.0, 0.0, 1.0]
+        saddle = 0.5 * field
+        saddle[1] = [0.12, 0.24, 0.36]
+    if shape == "triangle":
+        orders = [np.array([0, *rest]) for rest in itertools.permutations([1, 2, 3])]
+    else:
+        orders = [
+            np.random.default_rng(seed).permutation(len(positions))
+            for seed in range(12 if shape == "twofold" else 6)
+        ]
+    plain = np.arange(len(positions))
     saddles = set()
-    for seed in range(8):
-        order = np.concatenate(
-            [[0], 1 + np.random.default_rng(seed).permutation(len(positions) - 1)]
+    for i, order in enumerate(orders):
+        stored = order if permuted != "site" else plain
+        site = {"site": order, "stored": plain}.get(permuted, orders[i - 1])
+        cache = _cache_with(
+            (positions[stored], species[stored], field[stored], saddle[stored])
         )
-        cache = _cache_with((positions[order], species, field[order], saddle[order]))
         sphere = Sphere(
-            indices=np.arange(len(there)), positions=there[order[::-1]], species=species
+            indices=plain, positions=(positions @ turn)[site], species=species[site]
         )
-        hit = cache.lookup(7, sphere, sphere.indices, (field @ THIRD)[order[::-1]])
+        hit = cache.lookup(7, sphere, sphere.indices, (field @ turn)[site])
         saddles.add(
             tuple(
                 sorted(
-                    (tuple(np.round(sphere.positions[atom], 6)), tuple(np.round(d, 9)))
+                    (int(site[atom]), tuple(np.round(d, 6)))
                     for atom, d in zip(hit.atoms, hit.displacements, strict=True)
                 )
             )
