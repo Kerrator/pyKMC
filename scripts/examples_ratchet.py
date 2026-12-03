@@ -46,7 +46,9 @@ A variant's ``require`` can also hold it to another entry's counters:
 that entry's tolerances of its values (for a variant that changes how forces
 are computed, not what they are). A variant with ``needs`` runs only where
 that optional part of pyKMC is built, and is skipped elsewhere with the reason:
-``rust_eam`` is the Rust EAM library (``PYKMC_BUILD_RUST_EAM=1``).
+``rust_eam`` is the Rust EAM library (``PYKMC_BUILD_RUST_EAM=1``). A library
+file that is there but does not load, or lacks a function pyKMC calls, fails
+the variant instead.
 
 A variant with ``[Frozen_Atoms] indices`` must leave those atoms where they
 are in ``initial_config.xyz``, in every frame of ``trajkmc.xyz``; this is a
@@ -164,8 +166,13 @@ def is_known(name: str) -> bool:
     return (EXAMPLES / (variant["base"] if variant else name)).is_dir()
 
 
-def missing_need(name: str) -> str | None:
-    """Return why a variant's ``needs`` is not met in this checkout, else None."""
+def missing_need(name: str) -> tuple[str, str] | None:
+    """Return whether a variant's ``needs`` is unmet in this checkout, and why.
+
+    ``("skip", reason)`` when the optional part is not built, ``("error",
+    reason)`` when it is there but unusable (a library that does not load or
+    lacks a function pyKMC calls), None when the need is met or there is none.
+    """
     need = load_variants().get(name, {}).get("needs")
     if need is None:
         return None
@@ -177,7 +184,10 @@ def missing_need(name: str) -> str | None:
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.missing_library_message()
+    reason = module.missing_library_message()
+    if reason is None:
+        return None
+    return ("skip" if not module.library_path().is_file() else "error", reason)
 
 
 def set_keys(parser: configparser.ConfigParser, keys: dict[str, dict]) -> None:
@@ -793,11 +803,12 @@ def main() -> int:
     entries: dict[str, dict] = data["examples"]
     names = args.examples or (sorted(entries) if args.all else data["default"])
     unknown = [n for n in names if not is_known(n)]
-    skipped = {n: missing_need(n) for n in names if n not in unknown}
-    for name, reason in skipped.items():
-        if reason:
-            print(f"{name}: skipped. {reason}")
-    names = [n for n in names if not skipped.get(n)]
+    unmet = {n: missing_need(n) for n in names if n not in unknown}
+    unmet = {n: why for n, why in unmet.items() if why is not None}
+    for name, (kind, reason) in unmet.items():
+        print(f"{name}: {'skipped' if kind == 'skip' else 'FAILED'}. {reason}")
+    names = [n for n in names if n not in unmet]
+    broken = any(kind == "error" for kind, _ in unmet.values())
     unknown += [n for n in names if n not in entries and not args.update]
     if unknown:
         print(
@@ -806,7 +817,7 @@ def main() -> int:
         return 2
 
     scratch = args.keep or Path(tempfile.mkdtemp(prefix="pykmc-examples-"))
-    failed = differs = False
+    failed, differs = broken, False
     for name in names:
         if not args.update:
             bad, different = check(name, entries[name], scratch, args)

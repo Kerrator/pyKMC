@@ -164,14 +164,13 @@ UNITS = "metal"
 _MIN_POINTS = 4
 
 
-def _declared_units(comments: list[str]) -> Optional[str]:
-    """Return the units a ``UNITS:`` tag in the setfl comment lines declares, if any."""
+def _declared_units(comments: list[str]) -> list[str]:
+    """Return the units every ``UNITS:`` tag in the setfl comment lines declares."""
+    declared = []
     for line in comments:
         words = line.split()
-        for i, word in enumerate(words[:-1]):
-            if word == "UNITS:":
-                return words[i + 1]
-    return None
+        declared += [words[i + 1] for i, w in enumerate(words[:-1]) if w == "UNITS:"]
+    return declared
 
 
 def read_setfl(path: str | Path, header_only: bool = False) -> Setfl:
@@ -179,8 +178,9 @@ def read_setfl(path: str | Path, header_only: bool = False) -> Setfl:
 
     The header is checked whatever is read: positive point counts (at least
     four, which the interpolation needs), positive finite spacings and cutoff,
-    and no ``UNITS:`` tag other than ``metal`` in the comment lines (LAMMPS
-    would convert such a file; this reader does not). For one element the
+    and no ``UNITS:`` tag other than ``metal`` in the comment lines, so
+    conflicting tags are refused too (in a metal run LAMMPS converts a
+    ``real`` file and rejects other units; this reader converts nothing). For one element the
     table must hold exactly ``nrho`` embedding values and ``nr`` density and
     ``nr`` r*phi values, all finite.
 
@@ -201,11 +201,11 @@ def read_setfl(path: str | Path, header_only: bool = False) -> Setfl:
             count = -1
         if count < 1 or len(words) != count + 1 or len(grid) != 5:
             raise ValueError(f"{path} is not a setfl (eam/alloy) file")
-        units = _declared_units(lines[:3])
-        if units is not None and units != UNITS:
+        declared = _declared_units(lines[:3])
+        if any(units != UNITS for units in declared):
             raise ValueError(
                 f"{_BACKEND} reads potentials in {UNITS} units, as pyKMC runs "
-                f"LAMMPS; {path} declares UNITS: {units}"
+                f"LAMMPS; {path} declares UNITS: {', '.join(declared)}"
             )
         for name, points in (("nrho", nrho), ("nr", nr)):
             if points < _MIN_POINTS:
@@ -215,7 +215,9 @@ def read_setfl(path: str | Path, header_only: bool = False) -> Setfl:
                 )
         for name, value in (("drho", drho), ("dr", dr), ("cutoff", cutoff)):
             if not (np.isfinite(value) and value > 0):
-                raise ValueError(f"{path}: {name} = {value}; it must be positive")
+                raise ValueError(
+                    f"{path}: {name} = {value}; it must be positive and finite"
+                )
         elements = words[1:]
         if header_only or len(elements) != 1:
             return Setfl(elements, cutoff, None, None)

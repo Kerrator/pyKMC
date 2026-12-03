@@ -1617,7 +1617,7 @@ class Config(BaseModel):
             raise ValueError(
                 f"{RUST_BACKEND} does not support py_artn_forces = av (the active "
                 "volume whose buffer atoms move; the default on a KOKKOS GPU search "
-                "instance): set py_artn_forces = full or leave it unset"
+                "instance): set py_artn_forces = full"
             )
         if self.lammps is None:
             raise ValueError(f"{RUST_BACKEND} reads the potential from [Lammps]")

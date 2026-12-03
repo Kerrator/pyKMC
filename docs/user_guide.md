@@ -473,8 +473,9 @@ pyKMC refuses an input the backend cannot run when it reads the input, before an
 reason. The backend needs:
 
 - one species, in the initial configuration and in the potential file;
-- a well-formed setfl file in `metal` units: a `UNITS:` tag naming other units in its comment lines is refused
-  (LAMMPS would convert such a file; the Rust evaluator does not);
+- a well-formed setfl file in `metal` units: a `UNITS:` tag naming other units in its comment lines is refused,
+  and so are conflicting tags (in a `metal` run LAMMPS's EAM reader converts a `real` file and rejects other unit
+  styles; the Rust evaluator converts nothing);
 - `pair_style eam/alloy` on the search instance (`search_pair_style` if set, else `pair_style`) with one
   `pair_coeff = * * <file> <element>`; not `eam/fs`, `hybrid` or several tables;
 - an orthorhombic cell, periodic along x, y and z, with the potential's cutoff plus 0.5 Å under half its shortest

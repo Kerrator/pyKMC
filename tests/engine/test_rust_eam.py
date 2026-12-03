@@ -48,12 +48,17 @@ def test_rust_matches_lammps_through_list_refreshes_and_rebuilds() -> None:
     half the skin (the movable pairs are listed again) and with a background
     atom moved (the evaluator is rebuilt). Background atoms get zero force.
 
+    Skipped only where the library file is absent; a file that does not load
+    fails.
+
     Gap: lint runs no code, and the ratchet variant compares step-1 counters
     of a whole run, only where the library is built.
     """
     missing = rust_eam.missing_library_message()
-    if missing:
+    if missing and not rust_eam.library_path().is_file():
         pytest.skip(missing)
+    if missing:  # a file is there but unusable: a broken build, not a skip
+        pytest.fail(missing)
     lammps = pytest.importorskip("lammps", reason="needs LAMMPS's Python module")
     from mpi4py import MPI
 
@@ -166,6 +171,15 @@ def _with_header(tmp_path: Path, line: int, text: str) -> Path:
     return path
 
 
+def _conflicting_units(tmp_path: Path) -> Path:
+    """The Ni potential tagged ``UNITS: metal`` on its first line, ``real`` on its second."""
+    lines = POTENTIAL.read_text().splitlines()
+    lines[:2] = ["UNITS: metal", "UNITS: real"]
+    path = tmp_path / "conflicting_units.eam"
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
 def _offset_counts(tmp_path: Path) -> Path:
     # nrho + 2 nr = 30 - 10 = 20 values: a negative count offsets the other.
     lines = POTENTIAL.read_text().splitlines()
@@ -204,6 +218,13 @@ def _short_table(tmp_path: Path) -> Path:
             "stub",
             "metal units, .* declares UNITS: real",
         ),
+        (
+            2,
+            _ni,
+            _conflicting_units,
+            "stub",
+            "metal units, .* declares UNITS: metal, real",
+        ),
         (2, _two_species, None, "stub", "one species; .* has 2 \\(Cr Ni\\)"),
         (2, _skewed, None, "stub", "orthorhombic cell, periodic along x, y and z"),
         (2, _slab, None, "stub", "orthorhombic cell, periodic along x, y and z"),
@@ -219,6 +240,7 @@ def _short_table(tmp_path: Path) -> Path:
         "zero_dr",
         "short_table",
         "units_real",
+        "units_conflicting",
         "two_species",
         "skewed",
         "slab",
