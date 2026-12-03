@@ -1001,12 +1001,15 @@ class KMC:
         symmetric copy whose final positions are `initial_positions`.
 
         Nothing is stored, and the case is counted, when the executed row was
-        not refined in this step (``unrefined``), or when the backward row is
-        not identified (``no_row``): the row or its backward row is gone, the
-        backward row does not register at that atom, or not exactly one of its
-        copies leads back within `[PSR] matching_score_thr`. A row that is its
-        own `idx_backward` is tried like any other, so one that is not its own
-        reverse fails here.
+        not refined in this step (``unrefined``); when the backward row is not
+        identified: the row or its backward row is gone (``no_row``), the
+        backward row does not register at that atom or none of its copies leads
+        back within `[PSR] matching_score_thr` (``no_match``), or more than one
+        does (``ambiguous``); and when the reverse barrier is further from the
+        backward row's than `refined_energy_thr` (``energy``), as a refined
+        event is not stored then either. A row that is its own `idx_backward`
+        is tried like any other, so one that is not its own reverse gives
+        ``no_match``.
 
         Parameters
         ----------
@@ -1030,6 +1033,13 @@ class KMC:
             cache.reverse_not_stored("no_row")
             return
         backward = row.iloc[0]
+        barrier = executed.at["energy_barrier"] - (self.total_energy - initial_energy)
+        if (
+            abs(barrier - backward.at["energy_barrier"])
+            > self.config.eventsearch.refined_energy_thr
+        ):
+            cache.reverse_not_stored("energy")
+            return
 
         # The saddle, full system: the row holds it on the rcut atoms and on
         # the atoms outside rcut that it displaces.
@@ -1067,7 +1077,7 @@ class KMC:
                 <= self.config.psr.matching_score_thr
             ]
         if len(leads_back) != 1:
-            cache.reverse_not_stored("no_row")
+            cache.reverse_not_stored("ambiguous" if leads_back else "no_match")
             return
         cache.store(
             int(backward.at["idx_ref"]),
@@ -1075,7 +1085,7 @@ class KMC:
             neighbors,
             leads_back[0] - mapped_initial,
             saddle_displacements,
-            executed.at["energy_barrier"] - (self.total_energy - initial_energy),
+            barrier,
             source="reverse",
         )
 

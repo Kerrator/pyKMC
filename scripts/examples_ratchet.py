@@ -127,6 +127,9 @@ REVERSE_KEYS = (
     "reverse_not_stored_duplicate",
     "reverse_not_stored_full",
     "reverse_not_stored_no_row",
+    "reverse_not_stored_no_match",
+    "reverse_not_stored_ambiguous",
+    "reverse_not_stored_energy",
     "reverse_not_stored_unrefined",
     "reverse_not_stored_basin",
 )
@@ -609,8 +612,12 @@ def cache_summary(result: dict) -> str:
             f"\n    reverse entries: hits {cache['hits_reverse']} (by step "
             f"{cache['reverse_hits_by_step']}), stored {cache['reverse_stored']} "
             f"({cache['reverse_stored_outer_dropped']} left out atoms beyond the "
-            "radius), not stored (no backward row/not refined/basin/outside/"
-            f"duplicate/full) {cache['reverse_not_stored_no_row']}/"
+            "radius), not stored (no backward row/no match/ambiguous/barrier/"
+            "not refined/basin/outside/duplicate/full) "
+            f"{cache['reverse_not_stored_no_row']}/"
+            f"{cache['reverse_not_stored_no_match']}/"
+            f"{cache['reverse_not_stored_ambiguous']}/"
+            f"{cache['reverse_not_stored_energy']}/"
             f"{cache['reverse_not_stored_unrefined']}/"
             f"{cache['reverse_not_stored_basin']}/"
             f"{cache['reverse_not_stored_outside']}/"

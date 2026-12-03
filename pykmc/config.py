@@ -1041,7 +1041,10 @@ class EventCacheConfig(BaseModel):
         description="Also store the reverse of each executed event, at the state it "
         "leads to: the same saddle, and the forward barrier less the energy "
         "difference of the two minima. Only an event refined in the step it is "
-        "executed in gives one.",
+        "executed in gives one. With the active volume on, the barrier is an "
+        "active-volume one and the energy difference a full-system one, so the "
+        "stored barrier is off by the difference of the active volume's error on "
+        "the two barriers.",
     )
 
 

@@ -44,6 +44,9 @@ REVERSE_KEYS = (
     "reverse_not_stored_duplicate",
     "reverse_not_stored_full",
     "reverse_not_stored_no_row",
+    "reverse_not_stored_no_match",
+    "reverse_not_stored_ambiguous",
+    "reverse_not_stored_energy",
     "reverse_not_stored_unrefined",
     "reverse_not_stored_basin",
 )
@@ -402,9 +405,13 @@ class EventCache:
     def reverse_not_stored(self, reason: str) -> None:
         """Count an executed event whose reverse is not stored, by ``reason``.
 
-        ``"no_row"``: its backward reference row was not identified;
-        ``"unrefined"``: it was not refined in this step; ``"basin"``: the step
-        left a basin.
+        Its backward reference row was not identified: ``"no_row"`` (the row is
+        not in the table), ``"no_match"`` (it does not lead back from the new
+        minimum) or ``"ambiguous"`` (more than one of its copies does). Or:
+        ``"energy"`` (the reverse barrier is further from the row's than
+        `refined_energy_thr`, so a hit would be refused), ``"unrefined"`` (the
+        event was not refined in this step), ``"basin"`` (the step explored a
+        basin, whichever event it executed in the end).
         """
         self.counts[f"reverse_not_stored_{reason}"] += 1
 
