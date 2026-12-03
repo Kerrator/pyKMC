@@ -280,6 +280,254 @@
         }
       }
     },
+    "Fe_bcc_1999at_monovacancy+py_artn+event_cache+search+audit": {
+      "steps": 3,
+      "runs": 3,
+      "first_barrier": 0.6494,
+      "searches": 210,
+      "search_successes": 157,
+      "refinements": 178,
+      "refinement_successes": 178,
+      "counters": {
+        "energy_1": {
+          "value": -8019.2334894,
+          "tolerance": 1e-06,
+          "runs": 3
+        },
+        "k_ratio_1": {
+          "value": 7.995051,
+          "tolerance": 0.007413,
+          "runs": 3
+        },
+        "nmoved_1": {
+          "value": 10,
+          "tolerance": 0,
+          "runs": 3
+        },
+        "drmax_1": {
+          "value": 1.17,
+          "tolerance": 0.01,
+          "runs": 3
+        },
+        "force_calls_per_search": {
+          "value": 474.17,
+          "tolerance": 60.273026,
+          "runs": 3
+        },
+        "refinement_attempts": {
+          "value": 62,
+          "tolerance": 84.28523,
+          "runs": 3
+        },
+        "refinements_run": {
+          "value": 2,
+          "tolerance": 1.732051,
+          "runs": 3
+        },
+        "cache_hits": {
+          "value": 16,
+          "tolerance": 1.732051,
+          "runs": 3
+        },
+        "cache_misses": {
+          "value": 2,
+          "tolerance": 1.732051,
+          "runs": 3
+        },
+        "cache_worst_audit_error": {
+          "value": 8.43e-05,
+          "tolerance": 0.0001,
+          "runs": 3
+        }
+      },
+      "wall_seconds": 22.5,
+      "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 6 ranks",
+      "seeds": {
+        "2": {
+          "exact": true,
+          "first_barrier": 0.6494,
+          "record": {
+            "rows": [
+              "1 1.937359e-04 1.937359e-04 -8019.2334894 0.6494192 0 1.230933e-10 9.841372e-10 1.17 2.09 10",
+              "2 6.470553e-12 1.937360e-04 -8019.7863368 0.0965456 1 2.388383e-01 4.777660e-01 1.17 2.09 10",
+              "3 1.328271e-03 1.522006e-03 -8019.2334894 0.6494199 0 1.230899e-10 9.841372e-10 1.17 2.09 10"
+            ],
+            "searches": 70,
+            "search_successes": 54,
+            "refinements": 86,
+            "refinement_successes": 86,
+            "force_calls": 35164,
+            "cache": {
+              "hits": 16,
+              "misses": 2,
+              "stored": 2,
+              "stored_outer_dropped": 2,
+              "not_stored_outside": 0,
+              "not_stored_duplicate": 0,
+              "not_stored_full": 0,
+              "failed_cached": 0,
+              "purged": 0,
+              "audited": 16,
+              "audit_failed": 0,
+              "hits_after_step_1": 10,
+              "worst_audit_error": 8.923234418034554e-05,
+              "entries": 10,
+              "largest_outside_displacement": 0.006871,
+              "hits_search": 14,
+              "search_stored": 8,
+              "search_stored_outer_dropped": 8,
+              "search_not_stored_outside": 0,
+              "search_not_stored_duplicate": 40,
+              "search_not_stored_full": 0,
+              "search_not_stored_centre": 0,
+              "search_not_stored_minimum": 0,
+              "search_not_stored_energy": 0,
+              "search_not_stored_unmatched": 6,
+              "search_hits_by_step": [
+                6,
+                2,
+                6
+              ],
+              "search_stored_by_step": [
+                6,
+                2,
+                0
+              ],
+              "refinements_run_by_step": [
+                2,
+                0,
+                0
+              ],
+              "worst_search_audit_error": 8.923234418034554e-05
+            },
+            "refinements_run": 2
+          },
+          "kept": true
+        },
+        "3": {
+          "exact": true,
+          "first_barrier": 0.6494,
+          "record": {
+            "rows": [
+              "1 9.175617e-04 9.175617e-04 -8019.2334895 0.6494324 2 1.230305e-10 9.844024e-10 1.17 2.09 10",
+              "2 7.544156e-12 9.175617e-04 -8019.7863368 0.0965001 3 2.392598e-01 4.781989e-01 1.17 2.09 10",
+              "3 3.215088e-04 1.239071e-03 -8019.2334894 0.6493875 2 1.232443e-10 9.844024e-10 1.17 2.09 10"
+            ],
+            "searches": 70,
+            "search_successes": 50,
+            "refinements": 62,
+            "refinement_successes": 62,
+            "force_calls": 32441,
+            "cache": {
+              "hits": 15,
+              "misses": 3,
+              "stored": 3,
+              "stored_outer_dropped": 3,
+              "not_stored_outside": 0,
+              "not_stored_duplicate": 0,
+              "not_stored_full": 0,
+              "failed_cached": 0,
+              "purged": 0,
+              "audited": 15,
+              "audit_failed": 0,
+              "hits_after_step_1": 10,
+              "worst_audit_error": 8.332686411449686e-05,
+              "entries": 10,
+              "largest_outside_displacement": 0.006844,
+              "hits_search": 12,
+              "search_stored": 7,
+              "search_stored_outer_dropped": 7,
+              "search_not_stored_outside": 0,
+              "search_not_stored_duplicate": 37,
+              "search_not_stored_full": 0,
+              "search_not_stored_centre": 0,
+              "search_not_stored_minimum": 0,
+              "search_not_stored_energy": 0,
+              "search_not_stored_unmatched": 6,
+              "search_hits_by_step": [
+                5,
+                2,
+                5
+              ],
+              "search_stored_by_step": [
+                5,
+                2,
+                0
+              ],
+              "refinements_run_by_step": [
+                3,
+                0,
+                0
+              ],
+              "worst_search_audit_error": 8.332686411449686e-05
+            },
+            "refinements_run": 3
+          },
+          "kept": true
+        },
+        "1": {
+          "exact": true,
+          "first_barrier": 0.6494,
+          "record": {
+            "rows": [
+              "1 7.620452e-04 7.620452e-04 -8019.2334894 0.6493940 1 1.232132e-10 9.841824e-10 1.17 2.09 10",
+              "2 1.162631e-12 7.620452e-04 -8019.7863368 0.0964994 2 2.392662e-01 4.776097e-01 1.17 2.09 10",
+              "3 2.073090e-03 2.835135e-03 -8019.2334894 0.6494328 1 1.230285e-10 9.841824e-10 1.17 2.09 10"
+            ],
+            "searches": 70,
+            "search_successes": 53,
+            "refinements": 30,
+            "refinement_successes": 30,
+            "force_calls": 33192,
+            "cache": {
+              "hits": 16,
+              "misses": 2,
+              "stored": 2,
+              "stored_outer_dropped": 2,
+              "not_stored_outside": 0,
+              "not_stored_duplicate": 0,
+              "not_stored_full": 0,
+              "failed_cached": 0,
+              "purged": 0,
+              "audited": 16,
+              "audit_failed": 0,
+              "hits_after_step_1": 10,
+              "worst_audit_error": 8.431420155829983e-05,
+              "entries": 10,
+              "largest_outside_displacement": 0.006815,
+              "hits_search": 14,
+              "search_stored": 8,
+              "search_stored_outer_dropped": 8,
+              "search_not_stored_outside": 0,
+              "search_not_stored_duplicate": 40,
+              "search_not_stored_full": 0,
+              "search_not_stored_centre": 0,
+              "search_not_stored_minimum": 0,
+              "search_not_stored_energy": 0,
+              "search_not_stored_unmatched": 5,
+              "search_hits_by_step": [
+                6,
+                2,
+                6
+              ],
+              "search_stored_by_step": [
+                6,
+                2,
+                0
+              ],
+              "refinements_run_by_step": [
+                2,
+                0,
+                0
+              ],
+              "worst_search_audit_error": 8.431420155829983e-05
+            },
+            "refinements_run": 2
+          },
+          "kept": true
+        }
+      }
+    },
     "Fe_bcc_6746at_bivacancies+py_artn": {
       "steps": 3,
       "runs": 1,
