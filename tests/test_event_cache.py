@@ -3,7 +3,7 @@
 import numpy as np
 
 from pykmc.config import EventCacheConfig
-from pykmc.event_cache import EventCache
+from pykmc.event_cache import EventCache, Sphere
 
 A = 2.855  # bcc Fe lattice parameter, A
 CELLS = 8  # 8 x 8 x 8 cubic cells: 1024 sites, 22.84 A, two vacancies 11.42 A apart
@@ -229,3 +229,60 @@ def test_any_orientation_serves_turned_copies_where_the_surroundings_turn_too() 
     assert (info["turned_hits"], info["entries_without_turns"]) == (8, 1)
     cache.purge([still])
     assert cache.take_step_info()["entries_without_turns"] == 0
+
+
+def test_any_orientation_skips_site_anchors_on_the_turn_axis() -> None:
+    """With `orientation = any` a site atom on the turn axis is never taken as the anchor that fixes a turn.
+
+    The stored anchor sits 1.2 A off the hop axis, 9.575 A from the move
+    atom; another atom lies on the axis at that distance, so its height along
+    the axis is within the slack of the anchor's. In a quarter-turned copy
+    whose on-axis atom comes first, the lookup is a hit with the stored saddle
+    turned, and storing the copy is refused as a duplicate.
+
+    Gap: the examples ratchet's `any` variant is a lone bcc vacancy. Its
+    anchor is a first neighbour 2.5 A from the move atom and 2.3 A off the
+    <111> hop axis, so the only on-axis atom at that distance (the opposite
+    first neighbour) fails the height test.
+    """
+    hop = np.array([1.2, 0.0, 0.0])
+    positions = np.array(
+        [
+            [0.0, 0.0, 0.0],  # move atom
+            [np.hypot(9.5, 1.2), 0.0, 0.0],  # on the hop axis
+            [9.5, 1.2, 0.0],  # the anchor
+            [1.0, 9.9, 0.3],
+            [-3.0, 2.0, 9.2],
+            [-9.8, -1.5, -0.7],
+        ]
+    )
+    quarter_turn = np.array([[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    types = np.array(["Fe"] * len(positions))
+    saddle = np.zeros_like(positions)
+    saddle[0] = 0.5 * hop
+    saddle[4] = [0.011, -0.007, 0.004]
+    cache = EventCache(
+        EventCacheConfig(enabled=True, radius=10.0, orientation="any"),
+        saddle_disp_thr=0.001,
+        cell=np.eye(3) * 40.0,
+        pbc=np.array([False, False, False]),
+    )
+    for turn, first in ((np.eye(3), 0), (quarter_turn, 100)):
+        sphere = Sphere(
+            indices=np.arange(len(positions)) + first,
+            positions=positions @ turn,
+            species=types,
+        )
+        final = np.zeros_like(sphere.positions)
+        final[0] = hop @ turn
+        full = np.zeros((first + len(positions), 3))  # full-system saddle
+        full[first:] = saddle @ turn
+        cache.store(7, sphere, sphere.indices, final, full, barrier=0.65)
+    hit = cache.lookup(7, sphere, sphere.indices, final)
+    assert hit is not None
+    assert hit.atoms.tolist() == [100, 104]
+    np.testing.assert_allclose(
+        hit.displacements, saddle[[0, 4]] @ quarter_turn, atol=1e-9
+    )
+    info = cache.take_step_info()
+    assert (info["stored"], info["not_stored_duplicate"]) == (1, 1)

@@ -354,6 +354,10 @@ class EventCache:
         near = (np.abs(site_radii - radii[anchor]) < slack) & (
             sphere.species == entry.species[anchor]
         )
+        # The stored anchor lies more than TURN_OFF_AXIS from its axis, and a
+        # site atom within `slack` of it more than TURN_OFF_AXIS - slack.
+        # Nearer the axis (on it, the frame has no second axis) is no anchor.
+        least_off_axis = max(TURN_OFF_AXIS - slack, 0.0)
         turns = []
         for site_mover in movers:
             site_axis = field[site_mover] / site_lengths[site_mover]
@@ -361,7 +365,12 @@ class EventCache:
             for site_anchor in np.flatnonzero(
                 near & (np.abs(site_heights - heights[anchor]) < slack)
             ):
-                site_frame = _frame(site_axis, sphere.positions[site_anchor])
+                point = sphere.positions[site_anchor]
+                if np.linalg.norm(point - (point @ site_axis) * site_axis) <= (
+                    least_off_axis
+                ):
+                    continue
+                site_frame = _frame(site_axis, point)
                 turns.append(frame.T @ site_frame)
                 turns.append(frame.T @ (site_frame * [[1.0], [1.0], [-1.0]]))
         return turns
