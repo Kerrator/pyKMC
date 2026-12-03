@@ -68,7 +68,9 @@ class Reconstruction:
         if neighbors is None:  # len min1 == len min2 == len saddle pos
             neighbors = np.arange(len(saddle_positions))
 
-        # Saddle positions
+        # Own copy of the saddle: callers pass their live system and put it back
+        # in place once this returns, which would change the returned saddle.
+        saddle_positions = copy.deepcopy(saddle_positions)
         tmp_positions = copy.deepcopy(saddle_positions)
 
         # Move toward min1 positions
