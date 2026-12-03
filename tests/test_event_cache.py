@@ -220,9 +220,9 @@ def test_any_orientation_serves_turned_copies_where_the_surroundings_turn_too() 
         final = np.zeros_like(sphere.positions)
         final[sphere.local([mover])[0]] = small @ turn
         if served:
-            saddle = np.zeros_like(there)
-            saddle[mover] = 0.5 * small
-            cache.store(still, sphere, sphere.indices, final, saddle, barrier=0.3)
+            small_saddle = np.zeros_like(there)
+            small_saddle[mover] = 0.5 * small
+            cache.store(still, sphere, sphere.indices, final, small_saddle, barrier=0.3)
         hit = cache.lookup(still, sphere, sphere.indices, final)
         assert (hit is not None) == served
     info = cache.take_step_info()

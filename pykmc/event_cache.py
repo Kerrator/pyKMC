@@ -19,8 +19,9 @@ turns: the largest final displacement fixes an axis, and each site atom that
 could be the entry's nearest atom off that axis fixes the turn about it, with
 and without a mirror. Each turn is re-fitted over the whole sphere before the
 tolerance test, and the saddle displacements of a hit are turned with it. An
-entry whose largest final displacement is 0.1 A or less gets no turns; the
-step record counts those entries (`entries_without_turns`).
+entry whose largest final displacement is `TURN_SLACK` or less, or with no
+atom off that axis, gets no turns; the step record counts those entries
+(`entries_without_turns`).
 """
 
 from __future__ import annotations
@@ -71,7 +72,9 @@ def _frame(axis: np.ndarray, off_axis: np.ndarray) -> np.ndarray:
     return np.array([axis, second, np.cross(axis, second)])
 
 
-def _turn_atoms(entry: Entry) -> Optional[tuple]:
+def _turn_atoms(
+    entry: Entry,
+) -> Optional[tuple[int, int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
     """Return what fixes an entry's turns, or None if the entry gets none.
 
     The atom with the largest final displacement gives the axis, and the
@@ -591,8 +594,8 @@ class EventCache:
             # Hits that needed a turn. Not a `same` run's misses: that run
             # stores the turned copies this one refuses as duplicates.
             info["turned_hits"] = int(self.counts["turned_hits"])
-            # Entries now in the store that get no turns (largest final
-            # displacement TURN_SLACK or less): served in the lab frame only.
+            # Entries now in the store that get no turns (`_turn_atoms` is
+            # None for them): served in the lab frame only.
             info["entries_without_turns"] = sum(self.without_turns.values())
         info["entries"] = len(self)
         info["largest_outside_displacement"] = round(self.largest_outside, 6)

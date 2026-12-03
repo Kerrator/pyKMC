@@ -180,7 +180,7 @@
       ]
     },
     "Fe_bcc_1999at_monovacancy+py_artn+event_cache+any+audit": {
-      "about": "The one-vacancy event cache run with audit, with orientation = any: a rotated or mirrored copy of a stored event is a hit. The hops of the vacancy's neighbours are copies of one event, so hits that needed a turn must occur. Every audited hit must be within 2.5 meV of its fresh refinement, and no cached event may fail endpoint validation. The step record must count the entries that get no turns (entries_without_turns); the count is part of each seed's record.",
+      "about": "The one-vacancy event cache run with audit, with orientation = any: a rotated or mirrored copy of a stored event is a hit. The hops of the vacancy's neighbours are copies of one event, so hits that needed a turn must occur. Every audited hit must be within 2.5 meV of its fresh refinement, and no cached event may fail endpoint validation. The step record must carry entries_without_turns, the stored entries that get no turns; the most at any step is part of each seed's record.",
       "base": "Fe_bcc_1999at_monovacancy",
       "set": {
         "Control": {
