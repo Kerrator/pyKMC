@@ -10,7 +10,6 @@ import re
 import tempfile
 from typing import Any, Optional
 
-import ase.geometry
 import numpy as np
 from ase.cell import Cell
 from mpi4py import MPI
@@ -19,6 +18,7 @@ from pykmc._core.result import Err, ErrorInfo, Ok, Result
 from pykmc.constants import ESKM_METAL_CONVERSION
 from pykmc.engine.base import Engine, EngineExtension
 from pykmc.engine.lammps import LammpsEngine
+from pykmc.utils.geometry import minimum_image
 
 from .errors import PrefactorError
 from .modes import Spectrum, minimum_error, saddle_error, spectrum, vineyard_thz
@@ -399,5 +399,5 @@ class HTSTLammpsExtension(EngineExtension):
         body = None
         if n_zero_modes == 3:
             # every atom is displaced: the atoms as one body, around the first one
-            body, _ = ase.geometry.find_mic(positions - positions[0], cell, pbc=pbc)
+            body, _ = minimum_image(positions - positions[0], cell, pbc)
         return spectrum(hessian.ok_value(), n_zero_modes, sqrt_masses, body)

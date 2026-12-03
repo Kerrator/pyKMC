@@ -19,7 +19,6 @@ from typing import TYPE_CHECKING, Any, Mapping, Optional, cast
 
 import numpy as np
 from ase.cell import Cell
-from ase.geometry import find_mic
 from mpi4py import MPI
 
 from ..py_artn import EnergyAndForces, RefineResult
@@ -32,6 +31,7 @@ from ..config import (
 )
 from ..dimer import DimerResult, _minimum_image
 from ..search_rules import map_to_full_system
+from ..utils.geometry import minimum_image
 from .base import EngineExtension
 from .dimer_forces import _NEIGHBOR_SKIN, configure_neighbor_reuse
 from .dimer_search import DimerSearchExtension, _movable_mask
@@ -590,9 +590,7 @@ def _av_force_path(
     atoms in ``frozen`` (full-system indices). When reuse is
     enabled, LAMMPS updates its neighbor list on short steps.
     """
-    _, distance = find_mic(
-        positions[atom_map] - positions[central_atom], cell, pbc=True
-    )
+    _, distance = minimum_image(positions[atom_map] - positions[central_atom], cell)
     buffer = np.abs(distance) > rmov
     in_movable = mask[atom_map] & ~buffer
     zero_force = ~in_movable
