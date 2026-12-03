@@ -16,9 +16,17 @@ argument; other choices raise ``NotImplementedError``.
 
 Positions are always compared relative to the move atom, so a hit is a
 translation that brings the two move atoms together. The centre only decides
-which atoms are compared. With `midpoint` an entry keeps its centre relative
-to its move atom, and a lookup cuts the site's sphere around that same point:
-the two spheres cannot differ by how the centre was worked out at each site.
+which atoms are compared. An entry keeps its centre relative to its move atom
+and the radius of its sphere: `radius`, raised to `rcut` plus the centre's
+distance from the move atom when that is larger, so no rcut atom is outside.
+
+A lookup takes the site's sphere in one of two ways (`lookup_centre`).
+`stored`: around each entry's own centre, with the entry's radius, so the two
+spheres cannot differ by how the centre was worked out at each site, and every
+atom must pair. `mapped`: around the site's own centre, worked out from the
+reference event mapped onto it as at the store; the two centres then differ a
+little, and atoms near the surface of either sphere may go unpaired
+(:meth:`EventCache._pair_edge`).
 """
 
 from __future__ import annotations
@@ -105,6 +113,9 @@ class Entry:
     centre : np.ndarray
         The sphere's centre relative to the move atom, (3,): zero with
         `centre = move_atom`.
+    radius : float
+        The sphere's radius, A: `radius`, or `rcut` plus the length of
+        `centre` if that is larger.
 
     """
 
@@ -116,6 +127,7 @@ class Entry:
     saddle_displacements: np.ndarray
     barrier: float
     centre: np.ndarray = dataclass_field(default_factory=lambda: np.zeros(3))
+    radius: float = 0.0
 
 
 @dataclass
@@ -152,6 +164,10 @@ class EventCache:
         The simulation cell, (3, 3).
     pbc : np.ndarray
         Periodicity per axis.
+    rcut : float, optional
+        `[AtomicEnvironment] rcut`, the radius of the atoms a reference event
+        carries. An entry's sphere is never smaller than `rcut` plus its
+        centre's distance from the move atom. None: no such floor.
 
     Raises
     ------
@@ -167,10 +183,17 @@ class EventCache:
         saddle_disp_thr: float,
         cell: np.ndarray,
         pbc: np.ndarray,
+        rcut: Optional[float] = None,
     ) -> None:
         self.radius = config.radius
         self.position_tol = config.position_tol
         self.centre = config.centre
+        self.lookup_centre = config.lookup_centre
+        self.rcut = 0.0 if rcut is None else float(rcut)
+        # The atoms held around a move atom (:meth:`sphere`) lie within this of it
+        self.reach = max(self.radius, self.rcut)
+        if self.centre != "move_atom":
+            self.reach *= 2
         self.orientation = config.orientation
         self.audit = config.audit
         self.max_entries = config.max_entries
@@ -207,9 +230,10 @@ class EventCache:
         """Return the atoms around a move atom, relative to it.
 
         With `centre = move_atom` these are the atoms within `radius` of the
-        move atom. With `centre = midpoint` they are the atoms within two
-        radii: an event's centre lies less than a radius from its move atom
-        (:meth:`event_centre`), and its sphere is cut from them around it.
+        move atom (within `rcut` if that is larger). With `centre = midpoint`
+        they are the atoms within twice that: an event's sphere is cut from
+        them around its centre, and an event whose sphere would reach further
+        is not stored (:meth:`_own`).
 
         Parameters
         ----------
@@ -224,8 +248,7 @@ class EventCache:
         relative, distances = ase.geometry.find_mic(
             positions - positions[central_atom], self.cell, pbc=self.pbc
         )
-        reach = self.radius if self.centre == "move_atom" else 2 * self.radius
-        inside = np.flatnonzero(distances < reach)
+        inside = np.flatnonzero(distances < self.reach)
         return Sphere(
             indices=inside,
             positions=relative[inside],
@@ -270,7 +293,7 @@ class EventCache:
         )
         return centre if np.linalg.norm(centre) < self.radius else None
 
-    def _cut(self, around: Sphere, centre: np.ndarray) -> Sphere:
+    def _cut(self, around: Sphere, centre: np.ndarray, radius: float) -> Sphere:
         """Return the atoms of `around` within `radius` of `centre`.
 
         `centre` is relative to the move atom, and so are the positions
@@ -278,24 +301,46 @@ class EventCache:
         """
         if self.centre == "move_atom":
             return around
-        key = centre.tobytes()
+        key = (centre.tobytes(), float(radius))
         if key not in around.cuts:
             positions = around.positions
             from_centre = positions - centre
-            if 2 * (self.radius + np.linalg.norm(centre)) >= self.narrowest:
+            if 2 * (radius + np.linalg.norm(centre)) >= self.narrowest:
                 # An atom's nearest image to the centre may not be its nearest
                 # image to the move atom.
                 from_centre = ase.geometry.find_mic(
                     from_centre, self.cell, pbc=self.pbc
                 )[0]
                 positions = from_centre + centre
-            inside = np.flatnonzero(np.linalg.norm(from_centre, axis=1) < self.radius)
+            inside = np.flatnonzero(np.linalg.norm(from_centre, axis=1) < radius)
             around.cuts[key] = Sphere(
                 indices=around.indices[inside],
                 positions=positions[inside],
                 species=around.species[inside],
             )
         return around.cuts[key]
+
+    def _own(
+        self, around: Sphere, neighbors: np.ndarray, final_displacements: np.ndarray
+    ) -> Optional[tuple[Sphere, Optional[np.ndarray], np.ndarray, float]]:
+        """Return a site's own sphere for an event, its field, centre and radius.
+
+        The centre is :meth:`event_centre`. The radius is `radius`, raised to
+        `rcut` plus the centre's distance from the move atom when that is
+        larger, so no rcut atom is outside the sphere. None if the centre is
+        out of reach, or the sphere would reach past the atoms held around the
+        site or across half the cell.
+        """
+        centre = self.event_centre(around, neighbors, final_displacements)
+        if centre is None:
+            return None
+        offset = float(np.linalg.norm(centre))
+        radius = max(self.radius, self.rcut + offset)
+        if radius + offset > self.reach or 2 * radius >= self.narrowest:
+            return None
+        sphere = self._cut(around, centre, radius)
+        field = self.final_field(sphere, neighbors, final_displacements)
+        return sphere, field, centre, radius
 
     def final_field(
         self, sphere: Sphere, neighbors: np.ndarray, final_displacements: np.ndarray
@@ -340,30 +385,125 @@ class EventCache:
             return None
         return pairing
 
+    def _pair_edge(
+        self,
+        entry: Entry,
+        sphere: Sphere,
+        field: np.ndarray,
+        centre: np.ndarray,
+        radius: float,
+    ) -> Optional[np.ndarray]:
+        """Pair an entry's atoms with a sphere cut around the site's own centre.
+
+        As :meth:`_pair`, but the two spheres have different centres, so an
+        atom near the surface of one may lie outside the other. An atom of
+        either sphere may go unpaired if it lies within an edge band of its
+        own sphere's surface. The band is `position_tol`, plus the distance
+        between the two centres, plus the difference of the two radii: an atom
+        deeper than that has its partner inside the other sphere whatever the
+        offset between the centres. An unpaired atom counts as not moved on
+        the other side: its final displacement may not exceed `COPY_ATOL`,
+        and an unpaired atom the saddle displaces by more than `position_tol`
+        refuses the pairing (below that, a hit leaves it at the minimum, as
+        for an atom outside the sphere at the store).
+
+        Returns the pairing, with -1 for the unpaired atoms of the entry.
+        """
+        if self.orientation != "same":
+            raise NotImplementedError(f"[EventCache] orientation = {self.orientation}")
+        if len(entry.species) == 0 or len(sphere.species) == 0:
+            return None
+        band = (
+            self.position_tol
+            + np.linalg.norm(centre - entry.centre)
+            + abs(radius - entry.radius)
+        )
+        distances, pairing = sphere.tree.query(
+            entry.positions, distance_upper_bound=self.position_tol
+        )
+        found = np.isfinite(distances)
+        depth = entry.radius - np.linalg.norm(entry.positions - entry.centre, axis=1)
+        if np.any(~found & (depth > band)):
+            return None
+        partners = pairing[found]
+        if len(np.unique(partners)) != len(partners):
+            return None
+        if np.any(sphere.species[partners] != entry.species[found]):
+            return None
+        taken = np.zeros(len(sphere.species), dtype=bool)
+        taken[partners] = True
+        depth = radius - np.linalg.norm(sphere.positions - centre, axis=1)
+        if np.any(~taken & (depth > band)):
+            return None
+        if np.any(
+            np.abs(entry.final_displacements[found] - field[partners]) > COPY_ATOL
+        ):
+            return None
+        if np.any(np.abs(entry.final_displacements[~found]) > COPY_ATOL):
+            return None
+        if np.any(np.abs(field[~taken]) > COPY_ATOL):
+            return None
+        lost = ~found[entry.saddle_atoms]
+        if np.any(
+            np.linalg.norm(entry.saddle_displacements[lost], axis=1) > self.position_tol
+        ):
+            return None
+        return np.where(found, pairing, -1)
+
+    def _match(
+        self,
+        entry: Entry,
+        around: Sphere,
+        neighbors: np.ndarray,
+        final_displacements: np.ndarray,
+        memo: Optional[dict] = None,
+    ) -> Optional[tuple[Sphere, np.ndarray]]:
+        """Pair one entry with a site; return the site's sphere and the pairing.
+
+        `lookup_centre = stored`: the site's sphere is cut around the entry's
+        own centre with the entry's radius, and every atom must pair
+        (:meth:`_pair`). `mapped`: it is the site's own sphere (:meth:`_own`),
+        paired with the edge rule (:meth:`_pair_edge`). `memo` keeps the
+        site's spheres and fields over the entries of one lookup.
+        """
+        memo = {} if memo is None else memo
+        if self.lookup_centre == "mapped":
+            if "own" not in memo:
+                memo["own"] = self._own(around, neighbors, final_displacements)
+            own = memo["own"]
+            if own is None or own[1] is None:
+                return None
+            sphere, field, centre, radius = own
+            pairing = self._pair_edge(entry, sphere, field, centre, radius)
+        else:
+            sphere = self._cut(around, entry.centre, entry.radius)
+            if id(sphere) not in memo:
+                memo[id(sphere)] = self.final_field(
+                    sphere, neighbors, final_displacements
+                )
+            field = memo[id(sphere)]
+            if field is None:
+                return None
+            pairing = self._pair(entry, sphere, field)
+        return None if pairing is None else (sphere, pairing)
+
     def _find(
         self,
         reference: int,
         around: Sphere,
         neighbors: np.ndarray,
         final_displacements: np.ndarray,
+        own: Optional[tuple] = None,
     ) -> Optional[tuple[Entry, Sphere, np.ndarray]]:
         """Return the first entry that pairs with the site, its sphere and the pairing.
 
-        The site's sphere is cut around each entry's own centre.
+        `own` is the site's own sphere if the caller has it (:meth:`_own`).
         """
-        fields: dict[int, Optional[np.ndarray]] = {}
+        memo: dict = {} if own is None else {"own": own}
         for entry in self.entries.get(reference, []):
-            sphere = self._cut(around, entry.centre)
-            if id(sphere) not in fields:
-                fields[id(sphere)] = self.final_field(
-                    sphere, neighbors, final_displacements
-                )
-            field = fields[id(sphere)]
-            if field is None:
-                continue
-            pairing = self._pair(entry, sphere, field)
-            if pairing is not None:
-                return entry, sphere, pairing
+            found = self._match(entry, around, neighbors, final_displacements, memo)
+            if found is not None:
+                return entry, found[0], found[1]
         return None
 
     def lookup(
@@ -398,10 +538,12 @@ class EventCache:
             return None
         self.counts["hits"] += 1
         entry, cut, pairing = found
+        # -1: an atom near the sphere's surface with no partner (`_pair_edge`)
+        partners = pairing[entry.saddle_atoms]
         return Hit(
             barrier=entry.barrier,
-            atoms=cut.indices[pairing[entry.saddle_atoms]],
-            displacements=entry.saddle_displacements.copy(),
+            atoms=cut.indices[partners[partners >= 0]],
+            displacements=entry.saddle_displacements[partners >= 0].copy(),
         )
 
     def store(
@@ -415,8 +557,8 @@ class EventCache:
     ) -> None:
         """Store a refined event, unless it moves an atom outside the sphere.
 
-        The sphere is the one around the event's centre (:meth:`event_centre`);
-        an event whose centre is out of reach is not stored either.
+        The sphere is the site's own (:meth:`_own`); an event whose centre or
+        sphere is out of reach is not stored either.
         Inside the sphere, every atom the saddle displaces by more than
         `saddle_disp_thr` is kept. Outside it, an atom displaced by more than
         `position_tol` refuses the event; smaller displacements there are
@@ -436,12 +578,11 @@ class EventCache:
             The refined forward barrier, eV.
 
         """
-        centre = self.event_centre(sphere, neighbors, final_displacements)
-        if centre is None:
+        site = self._own(sphere, neighbors, final_displacements)
+        if site is None:
             self.counts["not_stored_outside"] += 1
             return
-        own = self._cut(sphere, centre)
-        field = self.final_field(own, neighbors, final_displacements)
+        own, field, centre, radius = site
         lengths = np.linalg.norm(saddle_displacements, axis=1)
         moved = np.flatnonzero(lengths > self.saddle_disp_thr)
         local = own.local(moved)
@@ -451,7 +592,10 @@ class EventCache:
         if field is None or largest > self.position_tol:
             self.counts["not_stored_outside"] += 1
             return
-        if self._find(reference, sphere, neighbors, final_displacements) is not None:
+        if (
+            self._find(reference, sphere, neighbors, final_displacements, site)
+            is not None
+        ):
             self.counts["not_stored_duplicate"] += 1
             return
         if len(self) >= self.max_entries:
@@ -470,6 +614,7 @@ class EventCache:
                 saddle_displacements=saddle_displacements[moved].copy(),
                 barrier=float(barrier),
                 centre=centre,
+                radius=radius,
             )
         )
         self.counts["stored"] += 1

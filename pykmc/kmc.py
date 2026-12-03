@@ -169,6 +169,7 @@ class KMC:
                 self.config.reconstruction.saddle_disp_thr,
                 self.system.cell,
                 self.system.pbc,
+                self.config.atomicenvironment.rcut,
             )
         # Set new positions to all sessions/engine :
         self.manager.broadcast("set_positions", positions=self.system.positions)
