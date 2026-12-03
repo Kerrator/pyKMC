@@ -59,17 +59,43 @@ def library_path() -> Path:
     return Path(__file__).resolve().parents[1] / name
 
 
+#: The functions the adapter calls; a library without them is not this one.
+REQUIRED_SYMBOLS = (
+    "eam_create",
+    "eam_eval",
+    "eam_destroy",
+    "eam_set_threads",
+    "eam_worker_pairs",
+    "eam_refresh_mobile",
+)
+
+
 def missing_library_message() -> Optional[str]:
-    """Return why the Rust EAM library cannot be used, or None if it is built."""
+    """Return why the Rust EAM library cannot be used, or None if it loads.
+
+    The library must exist, load (``ctypes.CDLL``: not empty, the right
+    architecture) and export :data:`REQUIRED_SYMBOLS`.
+    """
     path = library_path()
-    if path.is_file():
+    problem = None
+    if not path.is_file():
+        problem = "which is not built in this pyKMC install"
+    else:
+        try:
+            lib = ct.CDLL(str(path.resolve()))
+        except OSError as err:
+            problem = f"which does not load ({err})"
+        else:
+            absent = [name for name in REQUIRED_SYMBOLS if not hasattr(lib, name)]
+            if absent:
+                problem = f"which does not export {', '.join(absent)}"
+    if problem is None:
         return None
     return (
-        f"{_BACKEND} needs the Rust EAM library {path.name}, which is not built in "
-        f"this pyKMC install ({path.parent}). Install pyKMC with "
-        f"{BUILD_VARIABLE}=1 and Rust's cargo on PATH, e.g. "
-        f"`{BUILD_VARIABLE}=1 pip install -e .` in the pyKMC checkout "
-        "(user guide, 'Python ARTn forces from Rust')."
+        f"{_BACKEND} needs the Rust EAM library {path.name}, {problem} "
+        f"({path.parent}). Install pyKMC with {BUILD_VARIABLE}=1 and Rust's cargo "
+        f"on PATH, e.g. `{BUILD_VARIABLE}=1 pip install -e .` in the pyKMC "
+        "checkout (user guide, 'Python ARTn forces from Rust')."
     )
 
 
@@ -113,22 +139,55 @@ def _bind(path: Path) -> ct.CDLL:
     return lib
 
 
+class EamTable(NamedTuple):
+    """One element's setfl tables, as ``eam_create`` takes them."""
+
+    embedding: np.ndarray  # F(rho), eV, on rho = 0, drho, ...
+    drho: float
+    density: np.ndarray  # rho(r) on r = 0, dr, ...
+    dr: float
+    rphi: np.ndarray  # r * phi(r), eV Å, on the same r grid as density
+
+
 class Setfl(NamedTuple):
     """The parts of a setfl (``eam/alloy``) file the evaluator reads."""
 
     elements: list[str]
     cutoff: float  # Å
     mass: Optional[float]  # amu; None unless the file has one element
-    table: Optional[tuple]  # eam_create's table arguments; None as for mass
+    table: Optional[EamTable]  # None as for mass
+
+
+#: Units the evaluator works in: pyKMC runs LAMMPS with ``units metal``.
+UNITS = "metal"
+# Fewest knots a table can have: the cubic interpolation needs four.
+_MIN_POINTS = 4
+
+
+def _declared_units(comments: list[str]) -> Optional[str]:
+    """Return the units a ``UNITS:`` tag in the setfl comment lines declares, if any."""
+    for line in comments:
+        words = line.split()
+        for i, word in enumerate(words[:-1]):
+            if word == "UNITS:":
+                return words[i + 1]
+    return None
 
 
 def read_setfl(path: str | Path, header_only: bool = False) -> Setfl:
     """Read a setfl file: its elements and cutoff, and the table if it has one element.
 
+    The header is checked whatever is read: positive point counts (at least
+    four, which the interpolation needs), positive finite spacings and cutoff,
+    and no ``UNITS:`` tag other than ``metal`` in the comment lines (LAMMPS
+    would convert such a file; this reader does not). For one element the
+    table must hold exactly ``nrho`` embedding values and ``nr`` density and
+    ``nr`` r*phi values, all finite.
+
     Raises
     ------
     ValueError
-        If the file is not a setfl file, or its one-element table is malformed.
+        Naming what is wrong with the file.
 
     """
     with Path(path).open() as source:
@@ -142,6 +201,21 @@ def read_setfl(path: str | Path, header_only: bool = False) -> Setfl:
             count = -1
         if count < 1 or len(words) != count + 1 or len(grid) != 5:
             raise ValueError(f"{path} is not a setfl (eam/alloy) file")
+        units = _declared_units(lines[:3])
+        if units is not None and units != UNITS:
+            raise ValueError(
+                f"{_BACKEND} reads potentials in {UNITS} units, as pyKMC runs "
+                f"LAMMPS; {path} declares UNITS: {units}"
+            )
+        for name, points in (("nrho", nrho), ("nr", nr)):
+            if points < _MIN_POINTS:
+                raise ValueError(
+                    f"{path}: {name} = {points}; a table needs at least "
+                    f"{_MIN_POINTS} points"
+                )
+        for name, value in (("drho", drho), ("dr", dr), ("cutoff", cutoff)):
+            if not (np.isfinite(value) and value > 0):
+                raise ValueError(f"{path}: {name} = {value}; it must be positive")
         elements = words[1:]
         if header_only or len(elements) != 1:
             return Setfl(elements, cutoff, None, None)
@@ -149,19 +223,27 @@ def read_setfl(path: str | Path, header_only: bool = False) -> Setfl:
         mass = float(element[1]) if len(element) > 1 else float("nan")
         if not (np.isfinite(mass) and mass > 0):
             raise ValueError(f"{path}: the element line has no positive mass")
-        table = np.array(source.read().split(), dtype=np.float64)
-    if table.size != nrho + 2 * nr or not np.isfinite(table).all():
+        values = np.array(source.read().split(), dtype=np.float64)
+    if values.size != nrho + 2 * nr or not np.isfinite(values).all():
         raise ValueError(
-            f"{path}: expected {nrho + 2 * nr} finite table values for one element, "
-            f"found {table.size}"
+            f"{path}: expected {nrho} + 2 x {nr} = {nrho + 2 * nr} finite table "
+            f"values for one element, found {values.size}"
         )
-    embedding, density, rphi = np.split(table, [nrho, nrho + nr])
-    return Setfl(
-        elements,
-        cutoff,
-        mass,
-        (nrho, drho, embedding, nr, dr, density, rphi, cutoff),
+    table = EamTable(
+        np.ascontiguousarray(values[:nrho]),
+        drho,
+        np.ascontiguousarray(values[nrho : nrho + nr]),
+        dr,
+        np.ascontiguousarray(values[nrho + nr :]),
     )
+    for name, array, points in (
+        ("embedding", table.embedding, nrho),
+        ("density", table.density, nr),
+        ("r*phi", table.rphi, nr),
+    ):
+        if len(array) != points:  # guards the FFI lengths taken from the arrays
+            raise ValueError(f"{path}: {name} has {len(array)} values, not {points}")
+    return Setfl(elements, cutoff, mass, table)
 
 
 class FixedBackgroundEAM:
@@ -336,6 +418,9 @@ class FixedBackgroundEAM:
         self.stats["pair_list_s"] += elapsed
         self.stats["full_pair_list_s"] += elapsed
         t = perf_counter()
+        table = self.table
+        if len(table.rphi) != len(table.density):
+            raise ValueError("r*phi and density must share the r grid")
         handle = self.lib.eam_create(
             len(xyz),
             xyz,
@@ -343,7 +428,14 @@ class FixedBackgroundEAM:
             self.mask,
             len(pairs),
             pairs,
-            *self.table,
+            len(table.embedding),
+            table.drho,
+            table.embedding,
+            len(table.density),
+            table.dr,
+            table.density,
+            table.rphi,
+            self.cutoff,
             self.skin,
         )
         if handle is None:
@@ -465,11 +557,12 @@ def check_force_backend(config: Any, world_size: int) -> None:
 
     Called once the input is read, on every rank, before any engine starts;
     `Config` has already refused what the input alone rules out. Does nothing
-    with the default backend. Checks, in order: one MPI rank per search; one
+    with the default backend. Checks, in order: one MPI rank per search; a
+    well-formed potential file in metal units (:func:`read_setfl`); one
     species in the potential file and in the initial configuration, the
     potential's element; a fully periodic orthorhombic cell; the cutoff plus
-    :data:`SKIN` under half the shortest box length; and that the library is
-    built.
+    :data:`SKIN` under half the shortest box length; and that the library
+    loads and exports what the adapter calls (:func:`missing_library_message`).
 
     Parameters
     ----------
@@ -498,7 +591,7 @@ def check_force_backend(config: Any, world_size: int) -> None:
             f"n_sessions + 1 = {n_sessions + 1} ranks"
         )
     potential, element = rust_eam_potential(config.lammps)
-    setfl = read_setfl(potential, header_only=True)
+    setfl = read_setfl(potential)
     if len(setfl.elements) != 1:
         raise ValueError(
             f"{_BACKEND} needs one species; {potential} has "

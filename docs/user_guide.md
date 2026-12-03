@@ -458,10 +458,11 @@ The library is not built by default: `pip install` needs no Rust unless you ask 
    Cargo builds the crate offline (it has no dependencies) and the install puts the library,
    `libfixed_background_eam.so` (`.dylib` on macOS), into the `pykmc` package folder: the checkout's `pykmc/`
    for `pip install -e .`, the environment's `site-packages/pykmc/` for `pip install .`.
-3. Check that pyKMC finds it:
+3. Check that pyKMC loads it, with the check pyKMC makes at start-up (the library must load and export the
+   functions pyKMC calls):
 
    ```bash
-   python -c "from pykmc.engine.rust_eam import missing_library_message as m; print(m() or 'Rust EAM library found')"
+   python -c "from pykmc.engine.rust_eam import missing_library_message as m; print(m() or 'Rust EAM library loads')"
    ```
 
 Run the same install command again after updating a checkout whose `native/` folder changed. An install without
@@ -472,15 +473,18 @@ pyKMC refuses an input the backend cannot run when it reads the input, before an
 reason. The backend needs:
 
 - one species, in the initial configuration and in the potential file;
+- a well-formed setfl file in `metal` units: a `UNITS:` tag naming other units in its comment lines is refused
+  (LAMMPS would convert such a file; the Rust evaluator does not);
 - `pair_style eam/alloy` on the search instance (`search_pair_style` if set, else `pair_style`) with one
   `pair_coeff = * * <file> <element>`; not `eam/fs`, `hybrid` or several tables;
 - an orthorhombic cell, periodic along x, y and z, with the potential's cutoff plus 0.5 Å under half its shortest
   edge;
 - one MPI rank per session: launch `n_sessions + 1` ranks, e.g. `mpirun -n 8` for `n_sessions = 7`;
-- `style` or `refine_style` set to `py_artn`, and `py_artn_forces` not `av` (with the active volume on and a KOKKOS
-  GPU search instance, set `py_artn_forces = full`).
+- `style` or `refine_style` set to `py_artn`, and `py_artn_forces` not set to `av`, even with the active volume off
+  (with the active volume on and a KOKKOS GPU search instance, set `py_artn_forces = full`).
 
-If the library was not built, pyKMC stops at start-up with a message naming `PYKMC_BUILD_RUST_EAM=1`.
+If the library was not built, or does not load, pyKMC stops at start-up with a message naming
+`PYKMC_BUILD_RUST_EAM=1`.
 
 ```ini
 [EventSearch]

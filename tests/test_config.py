@@ -27,6 +27,11 @@ _PY_ARTN = "style = py_artn\nrefine_style = py_artn\npy_artn_force_backend = rus
             {},
             "does not support py_artn_forces = av",
         ),
+        (
+            _PY_ARTN + "py_artn_forces = av\n",
+            {},
+            "does not support py_artn_forces = av",
+        ),
         (_PY_ARTN, {"pair_style": "eam/fs"}, "the search pair style is 'eam/fs'"),
         (
             _PY_ARTN,
@@ -35,7 +40,15 @@ _PY_ARTN = "style = py_artn\nrefine_style = py_artn\npy_artn_force_backend = rus
         ),
         (_PY_ARTN, {"pair_coeff": "* * a.eam Ni Cr"}, "one species"),
     ],
-    ids=["supported", "no_py_artn", "av", "eam_fs", "two_tables", "two_species"],
+    ids=[
+        "supported",
+        "no_py_artn",
+        "av",
+        "av_with_active_volume_off",
+        "eam_fs",
+        "two_tables",
+        "two_species",
+    ],
 )
 def test_rust_force_backend_is_refused_when_the_input_is_read(
     tmp_path: Path, event_search: str, lammps: dict, refused: str | None

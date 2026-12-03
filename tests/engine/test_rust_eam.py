@@ -4,6 +4,7 @@ The agreement test needs the library, built with ``PYKMC_BUILD_RUST_EAM=1``,
 and LAMMPS with ``pair_style eam/alloy``. The start-up checks need neither.
 """
 
+import re
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -156,25 +157,74 @@ def _slab() -> Atoms:
     return atoms
 
 
+def _with_header(tmp_path: Path, line: int, text: str) -> Path:
+    """The Ni potential with header line ``line`` (0-based) replaced by ``text``."""
+    lines = POTENTIAL.read_text().splitlines()
+    lines[line] = text
+    path = tmp_path / f"header{line}.eam"
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+def _offset_counts(tmp_path: Path) -> Path:
+    # nrho + 2 nr = 30 - 10 = 20 values: a negative count offsets the other.
+    lines = POTENTIAL.read_text().splitlines()
+    path = tmp_path / "offset.eam"
+    header = [*lines[:4], "30 0.002 -5 0.00065 6.5", lines[5]]
+    path.write_text("\n".join(header) + "\n" + "1.0\n" * 20)
+    return path
+
+
+def _short_table(tmp_path: Path) -> Path:
+    lines = POTENTIAL.read_text().splitlines()
+    path = tmp_path / "short.eam"
+    path.write_text("\n".join(lines[:-1]) + "\n")
+    return path
+
+
 @pytest.mark.parametrize(
-    ("world_size", "atoms", "potential", "refused"),
+    ("world_size", "atoms", "potential", "library", "refused"),
     [
-        (2, _ni, None, None),
-        (3, _ni, None, "up to 2 ranks"),
-        (2, _ni, _two_element_setfl, "one species; .* has 2 \\(Ni Cr\\)"),
-        (2, _two_species, None, "one species; .* has 2 \\(Cr Ni\\)"),
-        (2, _skewed, None, "orthorhombic cell, periodic along x, y and z"),
-        (2, _slab, None, "orthorhombic cell, periodic along x, y and z"),
-        (2, lambda: _ni(repeat=3), None, "under half the shortest box length"),
+        (2, _ni, None, "stub", None),
+        (3, _ni, None, "stub", "up to 2 ranks"),
+        (2, _ni, _two_element_setfl, "stub", "one species; .* has 2 \\(Ni Cr\\)"),
+        (2, _ni, _offset_counts, "stub", "nr = -5; a table needs at least 4 points"),
+        (
+            2,
+            _ni,
+            lambda tmp: _with_header(tmp, 4, "10001 0.002 10001 0 6.5"),
+            "stub",
+            "dr = 0.0; it must be positive",
+        ),
+        (2, _ni, _short_table, "stub", "expected 10001 \\+ 2 x 10001 = 30003"),
+        (
+            2,
+            _ni,
+            lambda tmp: _with_header(tmp, 0, "UNITS: real"),
+            "stub",
+            "metal units, .* declares UNITS: real",
+        ),
+        (2, _two_species, None, "stub", "one species; .* has 2 \\(Cr Ni\\)"),
+        (2, _skewed, None, "stub", "orthorhombic cell, periodic along x, y and z"),
+        (2, _slab, None, "stub", "orthorhombic cell, periodic along x, y and z"),
+        (2, lambda: _ni(repeat=3), None, "stub", "under half the shortest box length"),
+        (2, _ni, None, "absent", "is not built .*PYKMC_BUILD_RUST_EAM=1"),
+        (2, _ni, None, "empty", "does not load .*PYKMC_BUILD_RUST_EAM=1"),
     ],
     ids=[
         "supported",
         "two_ranks",
         "two_element_file",
+        "offset_counts",
+        "zero_dr",
+        "short_table",
+        "units_real",
         "two_species",
         "skewed",
         "slab",
         "small_box",
+        "library_absent",
+        "library_empty",
     ],
 )
 def test_start_up_refuses_what_the_rust_backend_cannot_run(
@@ -183,35 +233,32 @@ def test_start_up_refuses_what_the_rust_backend_cannot_run(
     world_size: int,
     atoms,  # noqa: ANN001
     potential,  # noqa: ANN001
+    library: str,
     refused: str | None,
 ) -> None:
     """Start-up passes a supported Rust-backend run and names why it refuses the rest.
 
-    Gap: the ratchet runs supported inputs only, and these need the structure
-    and potential files or the MPI size, which `Config` does not read.
+    ``library``: "stub" passes the library check, "absent" and "empty" put no
+    file, or an empty one, where the library should be; the message must then
+    name PYKMC_BUILD_RUST_EAM=1.
+
+    Gap: the ratchet runs supported inputs only, and skips the Rust variant
+    without the library; these need the structure, potential and library files
+    or the MPI size, which `Config` does not read.
     """
-    library = tmp_path / "library"
-    library.touch()  # the library check passes; it has its own test
-    monkeypatch.setattr(rust_eam, "library_path", lambda: library)
+    if library == "stub":
+        monkeypatch.setattr(rust_eam, "missing_library_message", lambda: None)
+    else:
+        path = tmp_path / "libfixed_background_eam.so"
+        if library == "empty":
+            path.touch()
+        monkeypatch.setattr(rust_eam, "library_path", lambda: path)
     config = _start_up(
         tmp_path, atoms(), POTENTIAL if potential is None else potential(tmp_path)
     )
     if refused is None:
         rust_eam.check_force_backend(config, world_size)
         return
-    with pytest.raises(ValueError, match=refused):
+    with pytest.raises(ValueError) as refusal:
         rust_eam.check_force_backend(config, world_size)
-
-
-def test_start_up_without_the_library_names_the_build_variable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Without the built library, start-up refuses the Rust backend and names PYKMC_BUILD_RUST_EAM=1.
-
-    Gap: without the library the ratchet variant is skipped, so no run reaches
-    this message.
-    """
-    monkeypatch.setattr(rust_eam, "library_path", lambda: tmp_path / "absent.so")
-    config = _start_up(tmp_path, _ni())
-    with pytest.raises(ValueError, match="PYKMC_BUILD_RUST_EAM=1"):
-        rust_eam.check_force_backend(config, 2)
+    assert re.search(refused, str(refusal.value), re.S), str(refusal.value)

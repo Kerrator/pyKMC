@@ -1611,11 +1611,13 @@ class Config(BaseModel):
                 f"{RUST_BACKEND} sets the forces of Python ARTn, and neither style "
                 "nor refine_style is py_artn"
             )
-        if self.py_artn_force_region == "av":
+        if es.py_artn_forces == "av" or self.py_artn_force_region == "av":
+            # The explicit key too: with the active volume off it is unused today,
+            # and would take effect, unrefused, if the active volume were turned on.
             raise ValueError(
                 f"{RUST_BACKEND} does not support py_artn_forces = av (the active "
                 "volume whose buffer atoms move; the default on a KOKKOS GPU search "
-                "instance): set py_artn_forces = full"
+                "instance): set py_artn_forces = full or leave it unset"
             )
         if self.lammps is None:
             raise ValueError(f"{RUST_BACKEND} reads the potential from [Lammps]")

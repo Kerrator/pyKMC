@@ -95,8 +95,9 @@ class PyArtnSearchExtension(DimerSearchExtension):
         uses: pyKMC sets them from ASE's table, and an EAM file read by
         ``pair_coeff`` replaces them with its own. The worker option
         ``force_backend = "rust"`` (default ``"lammps"``) runs the search on the
-        Rust EAM evaluator instead (:meth:`_rust_search`); it reads neither
-        neighbour-list option, and refuses ``av_radii`` and a multi-rank worker.
+        Rust EAM evaluator instead (:meth:`_rust_search`); it ignores
+        ``reuse_neighbor_list``, and refuses ``eam_force_crop = True``,
+        ``av_radii`` and a multi-rank worker (:func:`_rust_worker_options`).
 
         Returns
         -------
@@ -241,7 +242,7 @@ class PyArtnSearchExtension(DimerSearchExtension):
         refine_options = dict(options or {})
         rust = _force_backend(refine_options) == "rust"
         if rust:
-            _check_rust_worker(self.engine.comm, refine_options)
+            _rust_worker_options(self.engine.comm, refine_options)
         else:
             refine_options.setdefault(
                 "reuse_neighbor_list",
@@ -385,7 +386,7 @@ class PyArtnSearchExtension(DimerSearchExtension):
         The full cell, the atoms outside ``movable`` held as a fixed background.
         FIRE gets the potential file's mass, as LAMMPS sets it from the file.
         """
-        _check_rust_worker(self.engine.comm, options)
+        _rust_worker_options(self.engine.comm, options)
         mask = _movable_mask(movable, len(positions))
         with closing(self._rust_query(cell, pbc, types, mask)) as query:
             return run_py_artn(
@@ -648,17 +649,31 @@ def _force_backend(options: dict[str, Any]) -> str:
     return backend
 
 
-def _check_rust_worker(comm: Optional[MPI.Comm], options: Mapping[str, Any]) -> None:
-    """Refuse the Rust force backend on a multi-rank worker or the active volume.
+def _rust_worker_options(comm: Optional[MPI.Comm], options: dict[str, Any]) -> None:
+    """Check a Rust-backend request and remove the LAMMPS instance's own options.
 
-    The input checks refuse both at start-up
-    (:func:`pykmc.engine.rust_eam.check_force_backend` and `Config`); this
-    guards a direct call.
+    Refuses a multi-rank worker and ``av_radii``; the input checks refuse both
+    at start-up (:func:`pykmc.engine.rust_eam.check_force_backend` and
+    `Config`), so this guards a direct call. ``reuse_neighbor_list`` and
+    ``eam_force_crop`` belong to the LAMMPS search instance and are removed:
+    either value of ``reuse_neighbor_list`` gives the same numbers, since the
+    evaluator keeps its own neighbour list, while ``eam_force_crop = True``
+    cannot be honoured and is refused.
     """
     if comm is not None and comm.Get_size() > 1:
         raise ValueError("The Rust force backend runs on a single-rank worker")
     if options.get("av_radii") is not None:
         raise ValueError("The Rust force backend does not support av_radii")
+    for name in ("reuse_neighbor_list", "eam_force_crop"):
+        value = options.pop(name, False)
+        if not isinstance(value, (bool, np.bool_)):
+            raise ValueError(f"{name} must be a boolean")
+        if name == "eam_force_crop" and value:
+            raise ValueError(
+                "eam_force_crop = True crops the LAMMPS search instance; the Rust "
+                "force backend evaluates the full cell and cannot honour it: set it "
+                "to False"
+            )
 
 
 def _av_cell(cell: Cell | np.ndarray) -> np.ndarray:
