@@ -101,11 +101,18 @@ def test_any_orientation_serves_turned_copies_where_the_surroundings_turn_too() 
       that also carries a second atom's final displacement puts the saddle
       on that atom's image.
 
+    One more row, rotation only: an event whose largest final displacement is
+    0.05 A gets no turns. Its entry is counted in `entries_without_turns`,
+    hits as it stands, misses in the turned crystal, and leaves the count
+    when its reference row is purged.
+
     Gap: the examples ratchet's `any` variant is a lone vacancy. Every turned
     copy there has a proper rotation and surroundings with the full symmetry,
     and its audit compares barriers only: a wrong mirror, a turn accepted
     against surroundings it does not map, or a saddle put on a symmetric
-    twin of the right atom passes it.
+    twin of the right atom passes it. No ratchet cell stores an entry that
+    gets no turns, so the ratchet reads that count as 0 whether or not it
+    counts.
     """
     positions, cell, movers, hop = _bcc_with_two_vacancies()
     vacancy = positions[movers[0]] + hop
@@ -202,4 +209,23 @@ def test_any_orientation_serves_turned_copies_where_the_surroundings_turn_too() 
         sphere, final = site(cache, image(positions, turn), turn, second)
         hit = cache.lookup(reference + 1, sphere, sphere.indices, final)
         check_saddle(hit, positions, turn, twin_saddle)
-    assert cache.take_step_info()["turned_hits"] == 8
+
+    still = reference + 2
+    small = 0.05 * hop / np.linalg.norm(hop)
+    types = np.array(["Fe"] * len(stored))
+    for turn, served in ((np.eye(3), True), (quarter_turn, False)):
+        there = image(stored, turn)
+        mover = nearest(there, image(vacancy - hop, turn))
+        sphere = cache.sphere(there, types, mover)
+        final = np.zeros_like(sphere.positions)
+        final[sphere.local([mover])[0]] = small @ turn
+        if served:
+            saddle = np.zeros_like(there)
+            saddle[mover] = 0.5 * small
+            cache.store(still, sphere, sphere.indices, final, saddle, barrier=0.3)
+        hit = cache.lookup(still, sphere, sphere.indices, final)
+        assert (hit is not None) == served
+    info = cache.take_step_info()
+    assert (info["turned_hits"], info["entries_without_turns"]) == (8, 1)
+    cache.purge([still])
+    assert cache.take_step_info()["entries_without_turns"] == 0

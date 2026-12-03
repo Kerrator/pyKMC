@@ -18,7 +18,9 @@ centre. The site's registered copy of the reference event gives the starting
 turns: the largest final displacement fixes an axis, and each site atom that
 could be the entry's nearest atom off that axis fixes the turn about it, with
 and without a mirror. Each turn is re-fitted over the whole sphere before the
-tolerance test, and the saddle displacements of a hit are turned with it.
+tolerance test, and the saddle displacements of a hit are turned with it. An
+entry whose largest final displacement is 0.1 A or less gets no turns; the
+step record counts those entries (`entries_without_turns`).
 """
 
 from __future__ import annotations
@@ -67,6 +69,39 @@ def _frame(axis: np.ndarray, off_axis: np.ndarray) -> np.ndarray:
     second = off_axis - (off_axis @ axis) * axis
     second /= np.linalg.norm(second)
     return np.array([axis, second, np.cross(axis, second)])
+
+
+def _turn_atoms(entry: Entry) -> Optional[tuple]:
+    """Return what fixes an entry's turns, or None if the entry gets none.
+
+    The atom with the largest final displacement gives the axis, and the
+    nearest atom more than TURN_OFF_AXIS from that axis gives the turn about
+    it. An entry whose largest final displacement is TURN_SLACK or less, or
+    with no atom off the axis, gets no turns: with `orientation = any` it is
+    still tried as it stands, in the lab frame only.
+
+    Returns
+    -------
+    tuple or None
+        (mover, anchor, axis, lengths, radii, heights): the two atoms, the
+        unit axis, and per atom the length of the final displacement, the
+        distance from the centre and the height along the axis.
+
+    """
+    lengths = np.linalg.norm(entry.final_displacements, axis=1)
+    mover = int(np.argmax(lengths))
+    if lengths[mover] <= TURN_SLACK:
+        return None
+    axis = entry.final_displacements[mover] / lengths[mover]
+    radii = np.linalg.norm(entry.positions, axis=1)
+    heights = entry.positions @ axis
+    off_axis = np.flatnonzero(
+        np.sqrt(np.maximum(radii**2 - heights**2, 0.0)) > TURN_OFF_AXIS
+    )
+    if len(off_axis) == 0:
+        return None
+    anchor = int(off_axis[np.argmin(radii[off_axis])])
+    return mover, anchor, axis, lengths, radii, heights
 
 
 @dataclass
@@ -208,6 +243,8 @@ class EventCache:
                     f"width {width:.3f} A along periodic axis {axis}"
                 )
         self.entries: dict[int, list[Entry]] = {}
+        # Per reference row, the entries that get no turns (`orientation = any`)
+        self.without_turns: Counter = Counter()
         self.counts: Counter = Counter()
         self.audit_errors: list[tuple[int, int, float]] = []
         # Largest saddle displacement of an atom outside the sphere, this step
@@ -298,19 +335,10 @@ class EventCache:
         vectors: site = entry @ turn.
         """
         slack = max(TURN_SLACK, self.position_tol)
-        lengths = np.linalg.norm(entry.final_displacements, axis=1)
-        mover = int(np.argmax(lengths))
-        if lengths[mover] <= TURN_SLACK:
+        fixed = _turn_atoms(entry)
+        if fixed is None:
             return []
-        axis = entry.final_displacements[mover] / lengths[mover]
-        radii = np.linalg.norm(entry.positions, axis=1)
-        heights = entry.positions @ axis
-        off_axis = np.flatnonzero(
-            np.sqrt(np.maximum(radii**2 - heights**2, 0.0)) > TURN_OFF_AXIS
-        )
-        if len(off_axis) == 0:
-            return []
-        anchor = int(off_axis[np.argmin(radii[off_axis])])
+        mover, anchor, axis, lengths, radii, heights = fixed
         frame = _frame(axis, entry.positions[anchor])
 
         site_lengths = np.linalg.norm(field, axis=1)
@@ -494,17 +522,18 @@ class EventCache:
         if np.any(outside):
             self.counts["stored_outer_dropped"] += 1
             moved, local = moved[~outside], local[~outside]
-        self.entries.setdefault(int(reference), []).append(
-            Entry(
-                num_reference_event=int(reference),
-                positions=sphere.positions.copy(),
-                species=sphere.species.copy(),
-                final_displacements=field,
-                saddle_atoms=local,
-                saddle_displacements=saddle_displacements[moved].copy(),
-                barrier=float(barrier),
-            )
+        entry = Entry(
+            num_reference_event=int(reference),
+            positions=sphere.positions.copy(),
+            species=sphere.species.copy(),
+            final_displacements=field,
+            saddle_atoms=local,
+            saddle_displacements=saddle_displacements[moved].copy(),
+            barrier=float(barrier),
         )
+        self.entries.setdefault(int(reference), []).append(entry)
+        if self.orientation == "any" and _turn_atoms(entry) is None:
+            self.without_turns[int(reference)] += 1
         self.counts["stored"] += 1
 
     def purge(self, references: Iterable[int]) -> int:
@@ -512,6 +541,7 @@ class EventCache:
         removed = 0
         for reference in references:
             removed += len(self.entries.pop(int(reference), []))
+            self.without_turns.pop(int(reference), None)
         self.counts["purged"] += removed
         return removed
 
@@ -561,6 +591,9 @@ class EventCache:
             # Hits that needed a turn. Not a `same` run's misses: that run
             # stores the turned copies this one refuses as duplicates.
             info["turned_hits"] = int(self.counts["turned_hits"])
+            # Entries now in the store that get no turns (largest final
+            # displacement TURN_SLACK or less): served in the lab frame only.
+            info["entries_without_turns"] = sum(self.without_turns.values())
         info["entries"] = len(self)
         info["largest_outside_displacement"] = round(self.largest_outside, 6)
         self.largest_outside = 0.0
