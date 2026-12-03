@@ -1036,6 +1036,13 @@ class EventCacheConfig(BaseModel):
         gt=0,
         description="Stored events at most; later events are not stored.",
     )
+    reverse: bool = Field(
+        default=False,
+        description="Also store the reverse of each executed event, at the state it "
+        "leads to: the same saddle, and the forward barrier less the energy "
+        "difference of the two minima. Only an event refined in the step it is "
+        "executed in gives one.",
+    )
 
 
 class RegionConfig(BaseModel):

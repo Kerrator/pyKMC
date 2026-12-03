@@ -53,6 +53,11 @@ audited barrier error. They join the counters and a seed's record. A variant's
 stay under, and ``same_rows`` names another seeded entry whose ``pykmc.out``
 step rows for the same seed the run must repeat.
 
+With ``[EventCache] reverse`` too, the counts of the reverse entries are read
+as well (``hits_reverse``, ``reverse_stored``, ``reverse_not_stored_*``, and
+``reverse_hits_by_step``): the hits by source. A run without it has none of
+these keys, so its record is unchanged.
+
 Usage, from anywhere in the repository::
 
     python scripts/examples_ratchet.py                # the default examples
@@ -112,6 +117,18 @@ CACHE_KEYS = (
     "purged",
     "audited",
     "audit_failed",
+)
+# Written by pyKMC only with [EventCache] reverse: the reverse entries' counts
+REVERSE_KEYS = (
+    "hits_reverse",
+    "reverse_stored",
+    "reverse_stored_outer_dropped",
+    "reverse_not_stored_outside",
+    "reverse_not_stored_duplicate",
+    "reverse_not_stored_full",
+    "reverse_not_stored_no_row",
+    "reverse_not_stored_unrefined",
+    "reverse_not_stored_basin",
 )
 # Counters compared with a tolerance, and how each tolerance is measured:
 # "spread" = largest deviation from the median, at least the printed precision;
@@ -425,6 +442,17 @@ def read_outputs(folder: Path) -> dict:
             worst = info_cache.get("worst_audit_error")
             if worst is not None:
                 cache["worst_audit_error"] = max(cache["worst_audit_error"] or 0, worst)
+            if "hits_reverse" in info_cache:
+                for key in REVERSE_KEYS:
+                    cache[key] = cache.get(key, 0) + info_cache.get(key, 0)
+                cache.setdefault("reverse_hits_by_step", []).append(
+                    info_cache["hits_reverse"]
+                )
+                worst = info_cache.get("worst_reverse_audit_error")
+                if worst is not None:
+                    cache["worst_reverse_audit_error"] = max(
+                        cache.get("worst_reverse_audit_error", 0), worst
+                    )
             # [step, atom, reference event, |cached - refined| eV]
             cache["over_line"] += [
                 [step["step"], *audit]
@@ -575,6 +603,24 @@ def cache_summary(result: dict) -> str:
             text += (
                 f"\n    over {1000 * AUDIT_LINE} meV: step {step}, atom {atom}, "
                 f"reference event {reference}, {1000 * error:.3f} meV"
+            )
+    if "hits_reverse" in cache:
+        text += (
+            f"\n    reverse entries: hits {cache['hits_reverse']} (by step "
+            f"{cache['reverse_hits_by_step']}), stored {cache['reverse_stored']} "
+            f"({cache['reverse_stored_outer_dropped']} left out atoms beyond the "
+            "radius), not stored (no backward row/not refined/basin/outside/"
+            f"duplicate/full) {cache['reverse_not_stored_no_row']}/"
+            f"{cache['reverse_not_stored_unrefined']}/"
+            f"{cache['reverse_not_stored_basin']}/"
+            f"{cache['reverse_not_stored_outside']}/"
+            f"{cache['reverse_not_stored_duplicate']}/"
+            f"{cache['reverse_not_stored_full']}"
+        )
+        if "worst_reverse_audit_error" in cache:
+            text += (
+                ", worst audited reverse hit "
+                f"{1000 * cache['worst_reverse_audit_error']:.4f} meV"
             )
     return text
 

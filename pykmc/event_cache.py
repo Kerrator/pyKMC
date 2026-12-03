@@ -8,6 +8,10 @@ entry whose atoms pair one to one with the atoms around the new site. On a hit
 the event goes into the active table with the cached saddle and barrier, and no
 refinement runs.
 
+With `reverse`, an executed event also gives an entry: its reverse, at the
+state it leads to, under the backward reference row (:meth:`EventCache.store`
+with ``source="reverse"``).
+
 The entries live in memory for one run. The centre (`move_atom`: the move atom
 at the initial minimum) and the orientation (`same`: translation and periodic
 wrap only) are the matcher's arguments; other choices raise
@@ -30,6 +34,19 @@ from .config import EventCacheConfig
 # their final displacements differs by more than this, in A: the tolerance
 # `pykmc.symmetries.unique_symmetries` tells copies apart with.
 COPY_ATOL = 1e-2
+
+# Per-step counts written only with `[EventCache] reverse`
+REVERSE_KEYS = (
+    "hits_reverse",
+    "reverse_stored",
+    "reverse_stored_outer_dropped",
+    "reverse_not_stored_outside",
+    "reverse_not_stored_duplicate",
+    "reverse_not_stored_full",
+    "reverse_not_stored_no_row",
+    "reverse_not_stored_unrefined",
+    "reverse_not_stored_basin",
+)
 
 
 @dataclass
@@ -89,6 +106,9 @@ class Entry:
         Their minimum-image displacement from the initial minimum, (k, 3).
     barrier : float
         The refined forward barrier, eV.
+    source : str
+        Where the entry came from: ``"refined"`` (a refinement at this site)
+        or ``"reverse"`` (the reverse of an executed event).
 
     """
 
@@ -99,6 +119,7 @@ class Entry:
     saddle_atoms: np.ndarray
     saddle_displacements: np.ndarray
     barrier: float
+    source: str = "refined"
 
 
 @dataclass
@@ -113,12 +134,15 @@ class Hit:
         Full-system indices of the atoms the saddle displaces.
     displacements : np.ndarray
         Their displacement from the current minimum to the saddle, (k, 3).
+    source : str
+        The source of the entry that gave the hit (:class:`Entry`).
 
     """
 
     barrier: float
     atoms: np.ndarray
     displacements: np.ndarray
+    source: str = "refined"
 
 
 class EventCache:
@@ -157,6 +181,7 @@ class EventCache:
         self.orientation = config.orientation
         self.audit = config.audit
         self.max_entries = config.max_entries
+        self.reverse = config.reverse
         self.saddle_disp_thr = saddle_disp_thr
         self.cell = np.asarray(cell, dtype=float)
         self.pbc = np.broadcast_to(np.asarray(pbc, dtype=bool), (3,)).copy()
@@ -172,7 +197,7 @@ class EventCache:
                 )
         self.entries: dict[int, list[Entry]] = {}
         self.counts: Counter = Counter()
-        self.audit_errors: list[tuple[int, int, float]] = []
+        self.audit_errors: list[tuple[int, int, float, str]] = []
         # Largest saddle displacement of an atom outside the sphere, this step
         self.largest_outside = 0.0
 
@@ -292,10 +317,13 @@ class EventCache:
             return None
         self.counts["hits"] += 1
         entry, pairing = found
+        if entry.source != "refined":
+            self.counts[f"hits_{entry.source}"] += 1
         return Hit(
             barrier=entry.barrier,
             atoms=sphere.indices[pairing[entry.saddle_atoms]],
             displacements=entry.saddle_displacements.copy(),
+            source=entry.source,
         )
 
     def store(
@@ -306,6 +334,7 @@ class EventCache:
         final_displacements: np.ndarray,
         saddle_displacements: np.ndarray,
         barrier: float,
+        source: str = "refined",
     ) -> None:
         """Store a refined event, unless it moves an atom outside the sphere.
 
@@ -317,6 +346,11 @@ class EventCache:
         minimum. The largest displacement outside the sphere is kept for the
         step's counts.
 
+        An entry of another ``source`` than ``"refined"`` is counted under its
+        own names (``reverse_stored``, ``reverse_not_stored_outside``, ...), so
+        the counts of refined events keep their meaning, and it leaves the
+        largest displacement alone.
+
         Parameters
         ----------
         reference, sphere, neighbors, final_displacements
@@ -326,26 +360,30 @@ class EventCache:
             to the refined saddle, (N, 3).
         barrier : float
             The refined forward barrier, eV.
+        source : str
+            Where the event came from (:class:`Entry`).
 
         """
+        prefix = "" if source == "refined" else f"{source}_"
         field = self.final_field(sphere, neighbors, final_displacements)
         lengths = np.linalg.norm(saddle_displacements, axis=1)
         moved = np.flatnonzero(lengths > self.saddle_disp_thr)
         local = sphere.local(moved)
         outside = local < 0
         largest = float(lengths[moved[outside]].max()) if np.any(outside) else 0.0
-        self.largest_outside = max(self.largest_outside, largest)
+        if source == "refined":
+            self.largest_outside = max(self.largest_outside, largest)
         if field is None or largest > self.position_tol:
-            self.counts["not_stored_outside"] += 1
+            self.counts[f"{prefix}not_stored_outside"] += 1
             return
         if self._find(reference, sphere, field) is not None:
-            self.counts["not_stored_duplicate"] += 1
+            self.counts[f"{prefix}not_stored_duplicate"] += 1
             return
         if len(self) >= self.max_entries:
-            self.counts["not_stored_full"] += 1
+            self.counts[f"{prefix}not_stored_full"] += 1
             return
         if np.any(outside):
-            self.counts["stored_outer_dropped"] += 1
+            self.counts[f"{prefix}stored_outer_dropped"] += 1
             moved, local = moved[~outside], local[~outside]
         self.entries.setdefault(int(reference), []).append(
             Entry(
@@ -356,9 +394,19 @@ class EventCache:
                 saddle_atoms=local,
                 saddle_displacements=saddle_displacements[moved].copy(),
                 barrier=float(barrier),
+                source=source,
             )
         )
-        self.counts["stored"] += 1
+        self.counts[f"{prefix}stored"] += 1
+
+    def reverse_not_stored(self, reason: str) -> None:
+        """Count an executed event whose reverse is not stored, by ``reason``.
+
+        ``"no_row"``: its backward reference row was not identified;
+        ``"unrefined"``: it was not refined in this step; ``"basin"``: the step
+        left a basin.
+        """
+        self.counts[f"reverse_not_stored_{reason}"] += 1
 
     def purge(self, references: Iterable[int]) -> int:
         """Remove the entries of purged reference rows; return how many went."""
@@ -378,18 +426,24 @@ class EventCache:
         self.purge([reference])
 
     def record_audit(
-        self, atom: int, reference: int, cached: float, refined: Optional[float]
+        self,
+        atom: int,
+        reference: int,
+        cached: float,
+        refined: Optional[float],
+        source: str = "refined",
     ) -> None:
         """Record an audited hit: its cached barrier and the fresh refinement's.
 
         ``refined`` is None when the audit refinement did not converge.
+        ``source`` is the hit's (:class:`Hit`).
         """
         if refined is None:
             self.counts["audit_failed"] += 1
             return
         self.counts["audited"] += 1
         self.audit_errors.append(
-            (int(atom), int(reference), float(abs(cached - refined)))
+            (int(atom), int(reference), float(abs(cached - refined)), source)
         )
 
     def take_step_info(self) -> dict:
@@ -414,11 +468,19 @@ class EventCache:
         info["largest_outside_displacement"] = round(self.largest_outside, 6)
         self.largest_outside = 0.0
         if self.audit_errors:
-            info["worst_audit_error"] = max(e for _, _, e in self.audit_errors)
+            info["worst_audit_error"] = max(e for _, _, e, _ in self.audit_errors)
             # [atom, reference event, |cached - refined| eV], one per audited hit
             info["audit_errors"] = [
-                [a, r, round(e, 7)] for a, r, e in self.audit_errors
+                [a, r, round(e, 7)] for a, r, e, _ in self.audit_errors
             ]
+        if self.reverse:
+            # `hits` and the audit lists above cover every source; these are
+            # the reverse entries' share.
+            info.update({key: int(self.counts[key]) for key in REVERSE_KEYS})
+            errors = [e for _, _, e, source in self.audit_errors if source == "reverse"]
+            if errors:
+                info["worst_reverse_audit_error"] = max(errors)
+                info["reverse_audit_errors"] = [round(e, 7) for e in errors]
         self.counts.clear()
         self.audit_errors = []
         return info

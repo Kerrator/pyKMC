@@ -178,6 +178,38 @@
       "seeds": [
         1
       ]
+    },
+    "Fe_bcc_1999at_monovacancy+py_artn+event_cache+reverse+audit": {
+      "about": "The one-vacancy event cache run with audit, and the reverse of each executed event stored as well ([EventCache] reverse). Step 1's hop ends in the split state; the hop back from there is the reverse entry, so step 2 must have a hit from it. Every audited hit, from either source, must be within 2.5 meV of its fresh refinement.",
+      "base": "Fe_bcc_1999at_monovacancy",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True",
+          "reverse": "True"
+        }
+      },
+      "seeds": [
+        2,
+        3,
+        1
+      ],
+      "require": {
+        "max": {
+          "cache_worst_audit_error": 0.0025
+        },
+        "min": {
+          "cache_audited": 1,
+          "cache_hits_reverse": 1
+        }
+      }
     }
   }
 }
