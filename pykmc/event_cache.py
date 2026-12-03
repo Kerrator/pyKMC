@@ -14,13 +14,22 @@ wrap only, or `any`: rotated and mirrored copies as well) are the matcher's
 arguments; another centre raises ``NotImplementedError``.
 
 With `any`, an entry that does not pair as it stands is turned about the
-centre. The site's registered copy of the reference event gives the starting
-turns: the largest final displacement fixes an axis, and each site atom that
-could be the entry's nearest atom off that axis fixes the turn about it, with
-and without a mirror. Each turn is re-fitted over the whole sphere before the
-tolerance test, and the saddle displacements of a hit are turned with it. An
-entry whose largest final displacement is `TURN_SLACK` or less, or with no
-atom off that axis, gets no turns; the step record counts those entries
+centre (a rotation, a mirror, or both). The turns come from the atom positions,
+as in SOFI (Gunde et al., J. Chem. Phys. 161, 062503 (2024)): when an entry is
+stored, a few pairs of its atoms near the centre, not in line with it, are
+kept as seeds. At a lookup, every pair of site atoms with the species, the
+distances from the centre and the distance apart of a seed's atoms gives two
+starting turns, a rotation and its mirror image. A starting turn whose
+largest stored final displacement lands on no site displacement like it is
+dropped. The others pair the turned entry's atoms with the nearest site
+atoms, and the turn is re-fitted over the sphere and the final displacements
+together, so a flat sphere's mirror image is told from the sphere by the
+displacements. A turn is a hit under the conditions of an unturned one. The
+later seeds are tried only when the first gives no hit. All the turns that
+pass are collected, and one is picked by fit and then by the turn itself,
+never by the order of the atoms. The saddle displacements of a hit are the
+stored ones turned by it. An entry with no two atoms out of line with the
+centre has no seeds and gets no turns; the step record counts those entries
 (`entries_without_turns`).
 """
 
@@ -28,11 +37,11 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
+from functools import cmp_to_key
 from typing import Iterable, Optional
 
 import ase.geometry
 import numpy as np
-from scipy.linalg import orthogonal_procrustes
 from scipy.spatial import cKDTree
 
 from .config import EventCacheConfig
@@ -41,24 +50,18 @@ from .config import EventCacheConfig
 # their final displacements differs by more than this, in A: the tolerance
 # `pykmc.symmetries.unique_symmetries` tells copies apart with.
 COPY_ATOL = 1e-2
-# `orientation = any`, in A. A starting turn comes from two vectors about
-# 2.5 A long, so it can be off by a few tenths of an A at the edge of the
-# sphere: a turned atom is first paired with the site atom within
-# TURN_PAIR_RADIUS of it, then the turn is re-fitted and the pairing held to
-# `position_tol`. TURN_SLACK is how far the site atoms that fix a starting
-# turn may sit from where the entry has them. Both grow with a
-# `position_tol` above TURN_SLACK. The atom that fixes the turn about the
-# axis lies at least TURN_OFF_AXIS from it.
-TURN_PAIR_RADIUS = 0.5
-TURN_SLACK = 0.1
-TURN_OFF_AXIS = 1.0
-# The part of a point normal to a unit axis carries the rounding of a few ulp
-# of the point's distance from the centre (about 1e-15 of it). A part no longer
-# than FRAME_RTOL of that distance is rounding: it has no direction to fix a
-# frame by, and zero gives none at all. A longer part is at least ~1000 times
-# its rounding, so the frame it fixes is orthonormal to ~1e-3, well within what
-# a starting turn needs before it is re-fitted.
-FRAME_RTOL = 1e-12
+# `orientation = any`. A seed atom lies at least SEED_MIN_RADIUS (A) from the
+# centre, well beyond rounding and `position_tol`. The sine of the angle
+# between a seed's two atoms, seen from the centre, is at least SEED_MIN_SINE
+# (about 6 degrees); seeds above SEED_GOOD_SINE (30 degrees) come first. An
+# entry keeps up to SEEDS seeds, each from a different first atom.
+SEED_MIN_RADIUS = 1.0
+SEED_MIN_SINE = 0.1
+SEED_GOOD_SINE = 0.5
+SEEDS = 3
+# Turns that fit equally, within TIE_ATOL (A, and per turn-matrix element),
+# are told apart by the turn itself.
+TIE_ATOL = 1e-6
 
 
 def _radial_key(positions: np.ndarray, species: np.ndarray) -> tuple:
@@ -72,62 +75,168 @@ def _radial_key(positions: np.ndarray, species: np.ndarray) -> tuple:
     return species[order], radii[order]
 
 
-def _off_axis(axis: np.ndarray, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Return the parts of `points` (rows) normal to a unit axis, and their lengths.
+def _frames(first: np.ndarray, second: np.ndarray) -> np.ndarray:
+    """Return the right-handed frames (rows) fixed by pairs of points, (k, 3, 3).
 
-    A length is 0 where the part is no longer than `FRAME_RTOL` times the
-    point's distance from the centre: that part is rounding and fixes no frame.
+    The first axis points at `first`, the second lies in the plane of both
+    points. The points (rows of `first` and `second`) are not in line with
+    the centre.
     """
-    normal = points - np.outer(points @ axis, axis)
-    lengths = np.linalg.norm(normal, axis=1)
-    lengths[lengths <= FRAME_RTOL * np.linalg.norm(points, axis=1)] = 0.0
-    return normal, lengths
+    e1 = first / np.linalg.norm(first, axis=-1, keepdims=True)
+    normal = second - np.sum(second * e1, axis=-1, keepdims=True) * e1
+    e2 = normal / np.linalg.norm(normal, axis=-1, keepdims=True)
+    return np.stack([e1, e2, np.cross(e1, e2)], axis=-2)
 
 
-def _frame(axis: np.ndarray, normal: np.ndarray) -> np.ndarray:
-    """Return the right-handed frame (rows) of a unit axis and a part normal to it.
-
-    `normal` is a row of :func:`_off_axis` whose length there is not 0.
-    """
-    second = normal / np.linalg.norm(normal)
-    return np.array([axis, second, np.cross(axis, second)])
+def _sines(first: np.ndarray, second: np.ndarray) -> np.ndarray:
+    """Return the sine of the angle between paired points seen from the centre."""
+    return np.linalg.norm(np.cross(first, second), axis=-1) / (
+        np.linalg.norm(first, axis=-1) * np.linalg.norm(second, axis=-1)
+    )
 
 
-def _turn_atoms(
-    entry: Entry,
-) -> Optional[tuple[int, int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
-    """Return what fixes an entry's turns, or None if the entry gets none.
+@dataclass
+class Seed:
+    """Two stored atoms whose site partners fix a starting turn.
 
-    The atom with the largest final displacement gives the axis, and the
-    nearest atom more than TURN_OFF_AXIS from that axis (by its part normal
-    to it, :func:`_off_axis`) gives the turn about it. An entry whose largest
-    final displacement is TURN_SLACK or less, or with no atom off the axis,
-    gets no turns: with `orientation = any` it is still tried as it stands, in
-    the lab frame only.
-
-    Returns
-    -------
-    tuple or None
-        (mover, anchor, frame, lengths, radii, heights): the two atoms, the
-        frame they fix (:func:`_frame`), and per atom the length of the final
-        displacement, the distance from the centre and the height along the
-        axis.
+    Attributes
+    ----------
+    first, second : int
+        The atoms, as rows of the entry.
+    frame : np.ndarray
+        The frame they fix (:func:`_frames`), (3, 3).
+    distance : float
+        Their distance apart, A.
+    angle : float
+        How far, in rad, a starting turn from site atoms within
+        `position_tol` of the turned seed atoms may be from that turn: twice
+        the first-order bound.
 
     """
-    lengths = np.linalg.norm(entry.final_displacements, axis=1)
-    mover = int(np.argmax(lengths))
-    if lengths[mover] <= TURN_SLACK:
-        return None
-    axis = entry.final_displacements[mover] / lengths[mover]
-    radii = np.linalg.norm(entry.positions, axis=1)
-    heights = entry.positions @ axis
-    normal, distances = _off_axis(axis, entry.positions)
-    off_axis = np.flatnonzero(distances > TURN_OFF_AXIS)
-    if len(off_axis) == 0:
-        return None
-    anchor = int(off_axis[np.argmin(radii[off_axis])])
-    frame = _frame(axis, normal[anchor])
-    return mover, anchor, frame, lengths, radii, heights
+
+    first: int
+    second: int
+    frame: np.ndarray
+    distance: float
+    angle: float
+
+
+def _seeds(positions: np.ndarray, species: np.ndarray, tol: float) -> list[Seed]:
+    """Pick an entry's seeds (`orientation = any`).
+
+    A first atom with the fewest atoms of its species at its distance from
+    the centre (within `tol`) comes first, as in SOFI: it has the fewest site
+    candidates. Its partner is the atom that leaves the fewest candidate
+    pairs, preferring a sine above SEED_GOOD_SINE. Ties go to the nearer atom,
+    then the species, then the coordinates, never the atom order. Returns []
+    when no two atoms SEED_MIN_RADIUS or more from the centre are out of line
+    with it by SEED_MIN_SINE.
+    """
+    radii = np.linalg.norm(positions, axis=1)
+    eligible = np.flatnonzero(radii >= SEED_MIN_RADIUS)
+    if len(eligible) < 2:
+        return []
+    points, radii, kinds = positions[eligible], radii[eligible], species[eligible]
+    shell = (kinds[:, None] == kinds[None, :]) & (
+        np.abs(radii[:, None] - radii[None, :]) <= tol
+    )
+
+    def order(*first: np.ndarray, atoms: np.ndarray) -> np.ndarray:
+        """Sort `atoms` by the `first` keys, then distance, species, coordinates."""
+        rounded = np.round(points[atoms], 6)
+        keys = (*first, np.round(radii[atoms], 3), kinds[atoms].astype(str))
+        return atoms[np.lexsort((*rounded.T[::-1], *keys[::-1]))]
+
+    everyone = np.arange(len(points))
+    seeds = []
+    for first in order(shell.sum(axis=1), atoms=everyone):
+        sines = _sines(points[first][None, :], points)
+        partners = np.flatnonzero(sines >= SEED_MIN_SINE)
+        if len(partners) == 0:
+            continue
+        # Candidate pairs per partner: atoms of its shell at its distance
+        # from the first atom.
+        apart = np.linalg.norm(points - points[first], axis=1)
+        pairs = (
+            shell[partners]
+            & (np.abs(apart[None, :] - apart[partners][:, None]) <= 2 * tol)
+        ).sum(axis=1)
+        second = int(order(sines[partners] < SEED_GOOD_SINE, pairs, atoms=partners)[0])
+        sine = float(sines[second])
+        seeds.append(
+            Seed(
+                first=int(eligible[first]),
+                second=int(eligible[second]),
+                frame=_frames(points[first], points[second]),
+                distance=float(apart[second]),
+                angle=2.0
+                * tol
+                * (
+                    1.0 / radii[first]
+                    + (1.0 / radii[first] + 1.0 / radii[second]) / sine
+                ),
+            )
+        )
+        if len(seeds) == SEEDS:
+            break
+    return seeds
+
+
+@dataclass
+class Turns:
+    """What an entry's turns need, set when it is stored (`orientation = any`).
+
+    Attributes
+    ----------
+    key : tuple
+        The entry's :func:`_radial_key`.
+    seeds : list of Seed
+        Empty when the entry gets no turns.
+    lead : int
+        The atom with the largest final displacement.
+    reach : float
+        The entry's largest distance from the centre, A.
+
+    """
+
+    key: tuple
+    seeds: list
+    lead: int
+    reach: float
+
+
+@dataclass
+class Solution:
+    """A turn that maps an entry onto a site (site = entry @ turn)."""
+
+    turn: np.ndarray
+    pairing: np.ndarray
+    position_error: float
+    field_error: float
+
+
+def _turn_order(a: Solution, b: Solution) -> int:
+    """Order turns that fit equally: rotations first, then by matrix element."""
+    proper_a, proper_b = np.linalg.det(a.turn) > 0, np.linalg.det(b.turn) > 0
+    if proper_a != proper_b:
+        return -1 if proper_a else 1
+    for x, y in zip(a.turn.ravel(), b.turn.ravel(), strict=True):
+        if abs(x - y) > TIE_ATOL:
+            return -1 if x < y else 1
+    return 0
+
+
+def _pick(solutions: list[Solution]) -> Solution:
+    """Pick one turn, whatever the atom order.
+
+    The smallest largest position error first, then the smallest largest
+    final-displacement error, each within TIE_ATOL, then :func:`_turn_order`.
+    """
+    best = min(s.position_error for s in solutions)
+    solutions = [s for s in solutions if s.position_error <= best + TIE_ATOL]
+    best = min(s.field_error for s in solutions)
+    solutions = [s for s in solutions if s.field_error <= best + TIE_ATOL]
+    return min(solutions, key=cmp_to_key(_turn_order))
 
 
 @dataclass
@@ -149,6 +258,7 @@ class Sphere:
     positions: np.ndarray
     species: np.ndarray
     _tree: Optional[cKDTree] = None
+    _radii: Optional[np.ndarray] = None
 
     @property
     def tree(self) -> cKDTree:
@@ -156,6 +266,13 @@ class Sphere:
         if self._tree is None:
             self._tree = cKDTree(self.positions)
         return self._tree
+
+    @property
+    def radii(self) -> np.ndarray:
+        """The distances from the centre, computed on first use."""
+        if self._radii is None:
+            self._radii = np.linalg.norm(self.positions, axis=1)
+        return self._radii
 
     def local(self, atoms: np.ndarray) -> np.ndarray:
         """Return the sphere positions of full-system `atoms`, -1 for those outside."""
@@ -187,6 +304,8 @@ class Entry:
         Their minimum-image displacement from the initial minimum, (k, 3).
     barrier : float
         The refined forward barrier, eV.
+    turns : Turns or None
+        What its turns need, with `orientation = any`.
 
     """
 
@@ -197,6 +316,7 @@ class Entry:
     saddle_atoms: np.ndarray
     saddle_displacements: np.ndarray
     barrier: float
+    turns: Optional[Turns] = None
 
 
 @dataclass
@@ -348,51 +468,159 @@ class EventCache:
             return None
         return pairing
 
+    def _turns(self, entry: Entry) -> Turns:
+        """Return what an entry's turns need (`orientation = any`)."""
+        lengths = np.linalg.norm(entry.final_displacements, axis=1)
+        return Turns(
+            key=_radial_key(entry.positions, entry.species),
+            seeds=_seeds(entry.positions, entry.species, self.position_tol),
+            lead=int(np.argmax(lengths)),
+            reach=float(np.linalg.norm(entry.positions, axis=1).max()),
+        )
+
     def _starting_turns(
-        self, entry: Entry, sphere: Sphere, field: np.ndarray
-    ) -> list[np.ndarray]:
-        """List the turns that carry the entry's event onto the site's.
+        self, entry: Entry, seed: Seed, sphere: Sphere, field: np.ndarray
+    ) -> np.ndarray:
+        """Return the starting turns one seed gives at a site, (k, 3, 3).
 
-        The entry's largest final displacement must go onto a site atom's of
-        the same length, and the entry's nearest atom off that axis onto a
-        site atom at the same distance from the centre and the same height
-        along the axis. Each such pair of site atoms gives a rotation and its
-        mirror image. A turn is a (3, 3) orthogonal matrix applied to row
-        vectors: site = entry @ turn.
+        Each pair of site atoms with the species of the seed's atoms, their
+        distances from the centre within `position_tol`, and their distance
+        apart within twice it, gives a rotation and its mirror image. A turn
+        is a (3, 3) orthogonal matrix applied to row vectors: site = entry @
+        turn. A turn is dropped unless it carries the entry's largest final
+        displacement onto a site atom's of the same species and length, within
+        the seed's `angle` of it: the site's final displacements are a turn of
+        the entry's within `COPY_ATOL`.
         """
-        slack = max(TURN_SLACK, self.position_tol)
-        fixed = _turn_atoms(entry)
-        if fixed is None:
-            return []
-        mover, anchor, frame, lengths, radii, heights = fixed
+        tol = self.position_tol
+        radii = np.linalg.norm(entry.positions[[seed.first, seed.second]], axis=1)
+        candidates = [
+            np.flatnonzero(
+                (sphere.species == entry.species[atom])
+                & (np.abs(sphere.radii - radius) <= tol)
+            )
+            for atom, radius in zip((seed.first, seed.second), radii, strict=True)
+        ]
+        firsts, seconds = (sphere.positions[c] for c in candidates)
+        apart = np.linalg.norm(firsts[:, None, :] - seconds[None, :, :], axis=2)
+        rows, cols = np.nonzero(np.abs(apart - seed.distance) <= 2 * tol)
+        firsts, seconds = firsts[rows], seconds[cols]
+        # A pair in line with the centre fixes no frame. Under a hit the site
+        # pair's sine is within a few `position_tol` / SEED_MIN_RADIUS of the
+        # seed's, which is SEED_MIN_SINE or more.
+        upright = _sines(firsts, seconds) >= 0.5 * SEED_MIN_SINE
+        frames = _frames(firsts[upright], seconds[upright])
+        mirrored = frames * np.array([[1.0], [1.0], [-1.0]])
+        starts = seed.frame.T @ np.concatenate([frames, mirrored])
 
+        lead = entry.turns.lead
+        length = float(np.linalg.norm(entry.final_displacements[lead]))
+        if len(starts) == 0 or length <= np.sqrt(3.0) * COPY_ATOL:
+            return starts
         site_lengths = np.linalg.norm(field, axis=1)
-        site_radii = np.linalg.norm(sphere.positions, axis=1)
-        movers = np.flatnonzero(
-            (np.abs(site_lengths - lengths[mover]) <= np.sqrt(3.0) * COPY_ATOL)
-            & (np.abs(site_radii - radii[mover]) < slack)
-            & (sphere.species == entry.species[mover])
+        leads = np.flatnonzero(
+            (sphere.species == entry.species[lead])
+            & (np.abs(site_lengths - length) <= np.sqrt(3.0) * COPY_ATOL)
+            & (np.abs(sphere.radii - np.linalg.norm(entry.positions[lead])) <= tol)
         )
-        near = (np.abs(site_radii - radii[anchor]) < slack) & (
-            sphere.species == entry.species[anchor]
+        moved = entry.positions[lead] @ starts  # (k, 3)
+        turned = entry.final_displacements[lead] @ starts
+        near = (
+            np.linalg.norm(
+                moved[:, None, :] - sphere.positions[leads][None, :, :], axis=2
+            )
+            <= seed.angle * np.linalg.norm(entry.positions[lead]) + tol
         )
-        turns = []
-        for site_mover in movers:
-            site_axis = field[site_mover] / site_lengths[site_mover]
-            site_heights = sphere.positions @ site_axis
-            # A site atom on the axis (its normal part is rounding) fixes no
-            # frame. One near it may: the site's axis can tilt from the
-            # entry's by the `COPY_ATOL` its final displacement may differ by.
-            site_normal, site_distances = _off_axis(site_axis, sphere.positions)
-            for site_anchor in np.flatnonzero(
-                near
-                & (np.abs(site_heights - heights[anchor]) < slack)
-                & (site_distances > 0.0)
-            ):
-                site_frame = _frame(site_axis, site_normal[site_anchor])
-                turns.append(frame.T @ site_frame)
-                turns.append(frame.T @ (site_frame * [[1.0], [1.0], [-1.0]]))
-        return turns
+        alike = (
+            np.linalg.norm(turned[:, None, :] - field[leads][None, :, :], axis=2)
+            <= seed.angle * length + np.sqrt(3.0) * COPY_ATOL
+        )
+        return starts[np.any(near & alike, axis=1)]
+
+    def _refit(
+        self,
+        entry: Entry,
+        sphere: Sphere,
+        field: np.ndarray,
+        pairing: np.ndarray,
+        start: np.ndarray,
+    ) -> np.ndarray:
+        """Re-fit a turn over the paired positions and final displacements.
+
+        The least-squares turn (Kabsch) of the stacked positions and final
+        displacements, the latter weighted by `position_tol` / `COPY_ATOL`: an
+        error at either tolerance weighs the same. The fit keeps the starting
+        turn's hand, a rotation or a mirror image: each pair of site atoms
+        gives both, so a hand the positions leave open (a flat sphere) is
+        settled by the final displacements, not by rounding or noise.
+        """
+        weight = (self.position_tol / COPY_ATOL) ** 2
+        overlap = entry.positions.T @ sphere.positions[pairing] + weight * (
+            entry.final_displacements.T @ field[pairing]
+        )
+        u, _, vt = np.linalg.svd(overlap)
+        hand = np.sign(np.linalg.det(u @ vt) * np.linalg.det(start))
+        return u @ (vt * np.array([[1.0], [1.0], [hand]]))
+
+    def _nearest(
+        self, entry: Entry, sphere: Sphere, turn: np.ndarray, bound: float
+    ) -> Optional[tuple[np.ndarray, np.ndarray]]:
+        """Pair each turned stored atom with the nearest site atom within `bound`.
+
+        Returns the distances and the pairing, or None unless every stored
+        atom has a site atom of its species and no site atom is taken twice.
+        """
+        distances, pairing = sphere.tree.query(
+            entry.positions @ turn, distance_upper_bound=bound
+        )
+        if not np.all(np.isfinite(distances)):
+            return None
+        if np.bincount(pairing, minlength=len(sphere.species)).max() > 1:
+            return None
+        if np.any(sphere.species[pairing] != entry.species):
+            return None
+        return distances, pairing
+
+    def _solve(
+        self,
+        entry: Entry,
+        sphere: Sphere,
+        field: np.ndarray,
+        start: np.ndarray,
+        bound: float,
+    ) -> Optional[Solution]:
+        """Turn a starting turn into a hit, or None.
+
+        The turned entry is paired with the site atoms within `bound` and the
+        turn is re-fitted (:meth:`_refit`). If a pair is then `position_tol`
+        or more apart, the entry is paired again from the re-fitted turn,
+        within `position_tol`, and re-fitted once more. The conditions of a
+        hit are those of :meth:`_pair`, on the turned entry.
+        """
+        paired = self._nearest(entry, sphere, start, bound)
+        if paired is None:
+            return None
+        pairing = paired[1]
+        for again in (False, True):
+            turn = self._refit(entry, sphere, field, pairing, start)
+            apart = np.linalg.norm(
+                entry.positions @ turn - sphere.positions[pairing], axis=1
+            )
+            if np.all(apart < self.position_tol):
+                break
+            repaired = self._nearest(entry, sphere, turn, self.position_tol)
+            if again or repaired is None or np.array_equal(repaired[1], pairing):
+                return None
+            pairing = repaired[1]
+        field_error = np.abs(entry.final_displacements @ turn - field[pairing])
+        if np.any(field_error > COPY_ATOL):
+            return None
+        return Solution(
+            turn=turn,
+            pairing=pairing,
+            position_error=float(apart.max()),
+            field_error=float(field_error.max()),
+        )
 
     def _pair_turned(
         self,
@@ -404,41 +632,34 @@ class EventCache:
         """Pair a rotated or mirrored entry with the sphere (`orientation = any`).
 
         Returns the pairing and the turn (site = entry @ turn), or None. The
-        conditions are those of :meth:`_pair`, on the turned entry: one site
-        atom of the same species within `position_tol` of each stored atom,
-        after the turn is re-fitted over every atom of the sphere, and final
-        displacements that agree within `COPY_ATOL` once turned. `site_key`
-        is the sphere's :func:`_radial_key`, if the caller has it.
+        seeds are tried in order, and the first that gives any hit gives all
+        its hits; :func:`_pick` picks one. `site_key` is the sphere's
+        :func:`_radial_key`, if the caller has it.
         """
+        turns = entry.turns
+        if turns is None or not turns.seeds:
+            return None
         if len(entry.species) != len(sphere.species):
             return None
         if site_key is None:
             site_key = _radial_key(sphere.positions, sphere.species)
-        species, radii = _radial_key(entry.positions, entry.species)
+        species, radii = turns.key
         if np.any(species != site_key[0]):
             return None
         if np.any(np.abs(radii - site_key[1]) >= self.position_tol):
             return None
-        pair_radius = TURN_PAIR_RADIUS + max(0.0, self.position_tol - TURN_SLACK)
-        for start in self._starting_turns(entry, sphere, field):
-            distances, pairing = sphere.tree.query(
-                entry.positions @ start, distance_upper_bound=pair_radius
-            )
-            if not np.all(np.isfinite(distances)):
-                continue
-            if len(np.unique(pairing)) != len(pairing):
-                continue
-            if np.any(sphere.species[pairing] != entry.species):
-                continue
-            paired = sphere.positions[pairing]
-            turn, _ = orthogonal_procrustes(entry.positions, paired)
-            apart = np.linalg.norm(entry.positions @ turn - paired, axis=1)
-            if np.any(apart >= self.position_tol):
-                continue
-            turned_field = entry.final_displacements @ turn
-            if np.any(np.abs(turned_field - field[pairing]) > COPY_ATOL):
-                continue
-            return pairing, turn
+        for seed in turns.seeds:
+            bound = seed.angle * turns.reach + self.position_tol
+            solutions = {}
+            for start in self._starting_turns(entry, seed, sphere, field):
+                solution = self._solve(entry, sphere, field, start, bound)
+                if solution is not None:
+                    # One pairing and hand re-fits to one turn.
+                    hand = bool(np.linalg.det(solution.turn) > 0)
+                    solutions.setdefault((solution.pairing.tobytes(), hand), solution)
+            if solutions:
+                chosen = _pick(list(solutions.values()))
+                return chosen.pairing, chosen.turn
         return None
 
     def _find(
@@ -562,9 +783,11 @@ class EventCache:
             saddle_displacements=saddle_displacements[moved].copy(),
             barrier=float(barrier),
         )
+        if self.orientation == "any":
+            entry.turns = self._turns(entry)
+            if not entry.turns.seeds:
+                self.without_turns[int(reference)] += 1
         self.entries.setdefault(int(reference), []).append(entry)
-        if self.orientation == "any" and _turn_atoms(entry) is None:
-            self.without_turns[int(reference)] += 1
         self.counts["stored"] += 1
 
     def purge(self, references: Iterable[int]) -> int:
@@ -622,8 +845,8 @@ class EventCache:
             # Hits that needed a turn. Not a `same` run's misses: that run
             # stores the turned copies this one refuses as duplicates.
             info["turned_hits"] = int(self.counts["turned_hits"])
-            # Entries now in the store that get no turns (`_turn_atoms` is
-            # None for them): served in the lab frame only.
+            # Entries now in the store that get no turns (no seeds: no two
+            # atoms out of line with the centre): served as they stand only.
             info["entries_without_turns"] = sum(self.without_turns.values())
         info["entries"] = len(self)
         info["largest_outside_displacement"] = round(self.largest_outside, 6)
