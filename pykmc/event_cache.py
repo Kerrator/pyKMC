@@ -43,11 +43,23 @@ COPY_ATOL = 1e-2
 # sphere: a turned atom is first paired with the site atom within
 # TURN_PAIR_RADIUS of it, then the turn is re-fitted and the pairing held to
 # `position_tol`. TURN_SLACK is how far the site atoms that fix a starting
-# turn may sit from where the entry has them. The atom that fixes the turn
-# about the axis lies at least TURN_OFF_AXIS from it.
+# turn may sit from where the entry has them. Both grow with a
+# `position_tol` above TURN_SLACK. The atom that fixes the turn about the
+# axis lies at least TURN_OFF_AXIS from it.
 TURN_PAIR_RADIUS = 0.5
 TURN_SLACK = 0.1
 TURN_OFF_AXIS = 1.0
+
+
+def _radial_key(positions: np.ndarray, species: np.ndarray) -> tuple:
+    """Return the species and the distances from the centre, sorted by both.
+
+    Two spheres that pair atom by atom within a tolerance, under any turn
+    about the centre, have equal species here and distances within it.
+    """
+    radii = np.linalg.norm(positions, axis=1)
+    order = np.lexsort((radii, species))
+    return species[order], radii[order]
 
 
 def _frame(axis: np.ndarray, off_axis: np.ndarray) -> np.ndarray:
@@ -285,6 +297,7 @@ class EventCache:
         mirror image. A turn is a (3, 3) orthogonal matrix applied to row
         vectors: site = entry @ turn.
         """
+        slack = max(TURN_SLACK, self.position_tol)
         lengths = np.linalg.norm(entry.final_displacements, axis=1)
         mover = int(np.argmax(lengths))
         if lengths[mover] <= TURN_SLACK:
@@ -304,10 +317,10 @@ class EventCache:
         site_radii = np.linalg.norm(sphere.positions, axis=1)
         movers = np.flatnonzero(
             (np.abs(site_lengths - lengths[mover]) <= np.sqrt(3.0) * COPY_ATOL)
-            & (np.abs(site_radii - radii[mover]) < TURN_SLACK)
+            & (np.abs(site_radii - radii[mover]) < slack)
             & (sphere.species == entry.species[mover])
         )
-        near = (np.abs(site_radii - radii[anchor]) < TURN_SLACK) & (
+        near = (np.abs(site_radii - radii[anchor]) < slack) & (
             sphere.species == entry.species[anchor]
         )
         turns = []
@@ -315,7 +328,7 @@ class EventCache:
             site_axis = field[site_mover] / site_lengths[site_mover]
             site_heights = sphere.positions @ site_axis
             for site_anchor in np.flatnonzero(
-                near & (np.abs(site_heights - heights[anchor]) < TURN_SLACK)
+                near & (np.abs(site_heights - heights[anchor]) < slack)
             ):
                 site_frame = _frame(site_axis, sphere.positions[site_anchor])
                 turns.append(frame.T @ site_frame)
@@ -323,26 +336,34 @@ class EventCache:
         return turns
 
     def _pair_turned(
-        self, entry: Entry, sphere: Sphere, field: np.ndarray
+        self,
+        entry: Entry,
+        sphere: Sphere,
+        field: np.ndarray,
+        site_key: Optional[tuple] = None,
     ) -> Optional[tuple[np.ndarray, np.ndarray]]:
         """Pair a rotated or mirrored entry with the sphere (`orientation = any`).
 
         Returns the pairing and the turn (site = entry @ turn), or None. The
-        test is :meth:`_pair`'s, on the turned entry: one site atom of the
-        same species within `position_tol` of each stored atom, after the turn
-        is re-fitted over every atom of the sphere, and final displacements
-        that agree within `COPY_ATOL` once turned.
+        conditions are those of :meth:`_pair`, on the turned entry: one site
+        atom of the same species within `position_tol` of each stored atom,
+        after the turn is re-fitted over every atom of the sphere, and final
+        displacements that agree within `COPY_ATOL` once turned. `site_key`
+        is the sphere's :func:`_radial_key`, if the caller has it.
         """
         if len(entry.species) != len(sphere.species):
             return None
-        # Paired atoms keep their distance from the centre under any turn.
-        radii = np.sort(np.linalg.norm(entry.positions, axis=1))
-        site_radii = np.sort(np.linalg.norm(sphere.positions, axis=1))
-        if np.any(np.abs(radii - site_radii) >= self.position_tol):
+        if site_key is None:
+            site_key = _radial_key(sphere.positions, sphere.species)
+        species, radii = _radial_key(entry.positions, entry.species)
+        if np.any(species != site_key[0]):
             return None
+        if np.any(np.abs(radii - site_key[1]) >= self.position_tol):
+            return None
+        pair_radius = TURN_PAIR_RADIUS + max(0.0, self.position_tol - TURN_SLACK)
         for start in self._starting_turns(entry, sphere, field):
             distances, pairing = sphere.tree.query(
-                entry.positions @ start, distance_upper_bound=TURN_PAIR_RADIUS
+                entry.positions @ start, distance_upper_bound=pair_radius
             )
             if not np.all(np.isfinite(distances)):
                 continue
@@ -368,12 +389,15 @@ class EventCache:
 
         The turn is None when the entry pairs as it stands.
         """
+        site_key = None
         for entry in self.entries.get(reference, []):
             pairing = self._pair(entry, sphere, field)
             if pairing is not None:
                 return entry, pairing, None
             if self.orientation == "any":
-                turned = self._pair_turned(entry, sphere, field)
+                if site_key is None:
+                    site_key = _radial_key(sphere.positions, sphere.species)
+                turned = self._pair_turned(entry, sphere, field, site_key)
                 if turned is not None:
                     return entry, turned[0], turned[1]
         return None
@@ -534,7 +558,8 @@ class EventCache:
             )
         }
         if self.orientation == "any":
-            # Hits that needed a turn: misses with `orientation = same`
+            # Hits that needed a turn. Not a `same` run's misses: that run
+            # stores the turned copies this one refuses as duplicates.
             info["turned_hits"] = int(self.counts["turned_hits"])
         info["entries"] = len(self)
         info["largest_outside_displacement"] = round(self.largest_outside, 6)

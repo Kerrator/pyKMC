@@ -86,20 +86,30 @@ def test_any_orientation_serves_turned_copies_where_the_surroundings_turn_too() 
 
     A third vacancy 4.7 A from the move atom, off every mirror plane through
     the hop, leaves one turn that maps the stored surroundings onto each
-    turned crystal. The copy in a crystal turned by a rotation, and by a
-    mirror, is a hit whose saddle displacements are the stored ones turned
-    by that operation. With the third vacancy at another site the same
-    distance from the move atom, no turn maps the surroundings and the
-    lookup misses. With `orientation = same` the turned copy misses.
+    turned crystal. Rows, each in a crystal turned by a rotation and by a
+    mirror unless it says otherwise:
+
+    - the copy is a hit whose saddle displacements are the stored ones
+      turned by that operation, and a miss with `orientation = same`;
+    - a registered final displacement off by 0.008 A a component (inside
+      `COPY_ATOL`) still hits: the turn is re-fitted over the sphere;
+    - one atom at the edge of the sphere moved 0.01 A still hits, moved
+      0.03 A misses: `position_tol` holds after the re-fit;
+    - with the third vacancy at another site the same distance from the move
+      atom, no turn maps the surroundings and the lookup misses;
+    - without the third vacancy six turns map the surroundings, and the one
+      that also carries a second atom's final displacement puts the saddle
+      on that atom's image.
 
     Gap: the examples ratchet's `any` variant is a lone vacancy. Every turned
     copy there has a proper rotation and surroundings with the full symmetry,
-    so a wrong mirror, or a turn accepted against surroundings it does not
-    map, passes it.
+    and its audit compares barriers only: a wrong mirror, a turn accepted
+    against surroundings it does not map, or a saddle put on a symmetric
+    twin of the right atom passes it.
     """
     positions, cell, movers, hop = _bcc_with_two_vacancies()
     vacancy = positions[movers[0]] + hop
-    types = np.array(["Fe"] * (len(positions) - 1))
+    side = np.array([0.5, 0.5, -0.5]) * A  # from the move atom to a first neighbour
     reference = 7
 
     def without(site: np.ndarray) -> np.ndarray:
@@ -108,47 +118,88 @@ def test_any_orientation_serves_turned_copies_where_the_surroundings_turn_too() 
     def nearest(where: np.ndarray, point: np.ndarray) -> int:
         return int(np.argmin(np.linalg.norm(where - point, axis=1)))
 
-    def lookup(cache: EventCache, crystal: np.ndarray, turn: np.ndarray):
-        there = ((crystal - vacancy) @ turn + vacancy) % (CELLS * A)
-        sphere = cache.sphere(there, types, nearest(there, vacancy - hop @ turn))
-        final = np.zeros_like(sphere.positions)
-        final[np.argmin(np.linalg.norm(sphere.positions, axis=1))] = hop @ turn
-        return there, cache.lookup(reference, sphere, sphere.indices, final)
+    def image(point: np.ndarray, turn: np.ndarray) -> np.ndarray:
+        return ((point - vacancy) @ turn + vacancy) % (CELLS * A)
 
-    stored = without(A * np.array([1.0, 0.0, -1.0]))
-    mover = nearest(stored, vacancy - hop)
-    helper = nearest(stored, vacancy - hop + A * np.array([0.5, 0.5, -0.5]))
-    saddle = np.zeros_like(stored)
-    saddle[mover] = 0.5 * hop
-    saddle[helper] = [0.011, -0.007, 0.004]
-    caches = {}
-    for orientation in ("any", "same"):
-        caches[orientation] = cache = EventCache(
+    def site(cache: EventCache, crystal: np.ndarray, turn: np.ndarray, second=None):
+        """Sphere and final displacements of the hop, turned; `second` moves the helper too."""
+        types = np.array(["Fe"] * len(crystal))
+        mover = nearest(crystal, image(vacancy - hop, turn))
+        sphere = cache.sphere(crystal, types, mover)
+        final = np.zeros_like(sphere.positions)
+        final[sphere.local([mover])[0]] = hop @ turn
+        if second is not None:
+            helper = nearest(crystal, image(vacancy - hop + side, turn))
+            final[sphere.local([helper])[0]] = second @ turn
+        return sphere, final
+
+    def store(cache: EventCache, crystal: np.ndarray, row: int, second=None):
+        mover = nearest(crystal, vacancy - hop)
+        helper = nearest(crystal, vacancy - hop + side)
+        saddle = np.zeros_like(crystal)
+        saddle[mover] = 0.5 * hop
+        saddle[helper] = [0.011, -0.007, 0.004]
+        sphere, final = site(cache, crystal, np.eye(3), second)
+        cache.store(row, sphere, sphere.indices, final, saddle, barrier=0.65)
+        return {mover: saddle[mover], helper: saddle[helper]}
+
+    def check_saddle(hit, crystal: np.ndarray, turn: np.ndarray, saddle: dict) -> None:
+        there = image(crystal, turn)
+        found = dict(zip(hit.atoms.tolist(), hit.displacements, strict=True))
+        for atom, vector in saddle.items():
+            turned_atom = nearest(there, image(crystal[atom], turn))
+            np.testing.assert_allclose(found.pop(turned_atom), vector @ turn, atol=1e-6)
+        assert not found
+
+    caches = {
+        orientation: EventCache(
             EventCacheConfig(enabled=True, radius=6.0, orientation=orientation),
             saddle_disp_thr=0.001,
             cell=cell,
             pbc=np.array([True, True, True]),
         )
-        sphere = cache.sphere(stored, types, mover)
-        final = np.zeros_like(sphere.positions)
-        final[sphere.local([mover])[0]] = hop
-        cache.store(reference, sphere, sphere.indices, final, saddle, barrier=0.65)
+        for orientation in ("any", "same")
+    }
+    stored = without(A * np.array([1.0, 0.0, -1.0]))
+    elsewhere = without(A * np.array([1.0, -1.0, -1.0]))
+    for cache in caches.values():
+        saddle = store(cache, stored, reference)
+    cache = caches["any"]
+    second = np.array([0.05, -0.03, 0.02])
+    twin_saddle = store(cache, positions, reference + 1, second)
 
     quarter_turn = np.array([[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
     mirror = np.diag([-1.0, 1.0, 1.0])
     for turn in (quarter_turn, mirror):
-        there, hit = lookup(caches["any"], stored, turn)
-        assert hit is not None
-        assert hit.barrier == 0.65
-        found = dict(zip(hit.atoms.tolist(), hit.displacements, strict=True))
-        for atom in (mover, helper):
-            image = nearest(
-                there, ((stored[atom] - vacancy) @ turn + vacancy) % (CELLS * A)
-            )
-            np.testing.assert_allclose(found.pop(image), saddle[atom] @ turn, atol=1e-9)
-        assert not found
-        assert lookup(caches["same"], stored, turn)[1] is None
+        there = image(stored, turn)
+        sphere, final = site(cache, there, turn)
+        hit = cache.lookup(reference, sphere, sphere.indices, final)
+        assert hit is not None and hit.barrier == 0.65
+        check_saddle(hit, stored, turn, saddle)
+        assert caches["same"].lookup(reference, sphere, sphere.indices, final) is None
 
-    elsewhere = without(A * np.array([1.0, -1.0, -1.0]))
-    assert lookup(caches["any"], elsewhere, mirror)[1] is None
-    assert caches["any"].take_step_info()["turned_hits"] == 2
+        off = final + (np.linalg.norm(final, axis=1) > 0)[:, None] * [
+            0.008,
+            -0.008,
+            0.0,
+        ]
+        check_saddle(
+            cache.lookup(reference, sphere, sphere.indices, off), stored, turn, saddle
+        )
+
+        edge = sphere.indices[np.argmax(np.linalg.norm(sphere.positions, axis=1))]
+        along = np.cross(there[edge] - there[sphere.indices[0]], [0.3, 0.5, 0.8])
+        for shift, served in ((0.01, True), (0.03, False)):
+            moved = there.copy()
+            moved[edge] += shift * along / np.linalg.norm(along)
+            sphere, final = site(cache, moved, turn)
+            hit = cache.lookup(reference, sphere, sphere.indices, final)
+            assert (hit is not None) == served
+
+        sphere, final = site(cache, image(elsewhere, turn), turn)
+        assert cache.lookup(reference, sphere, sphere.indices, final) is None
+
+        sphere, final = site(cache, image(positions, turn), turn, second)
+        hit = cache.lookup(reference + 1, sphere, sphere.indices, final)
+        check_saddle(hit, positions, turn, twin_saddle)
+    assert cache.take_step_info()["turned_hits"] == 8
