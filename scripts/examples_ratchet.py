@@ -129,6 +129,7 @@ SEARCH_KEYS = (
     "search_not_stored_duplicate",
     "search_not_stored_full",
     "search_not_stored_centre",
+    "search_not_stored_null",
     "search_not_stored_minimum",
     "search_not_stored_energy",
     "search_not_stored_unmatched",
@@ -617,9 +618,10 @@ def cache_summary(result: dict) -> str:
             f"step {cache['search_stored_by_step']}; "
             f"{cache['search_stored_outer_dropped']} left out atoms beyond the "
             f"radius), refinements run by step {cache['refinements_run_by_step']}, "
-            "not stored (other centre/other minimum/barrier/unmatched/outside/"
+            "not stored (other centre/no move/other minimum/barrier/unmatched/outside/"
             "duplicate/full) "
             f"{cache['search_not_stored_centre']}/"
+            f"{cache['search_not_stored_null']}/"
             f"{cache['search_not_stored_minimum']}/"
             f"{cache['search_not_stored_energy']}/"
             f"{cache['search_not_stored_unmatched']}/"

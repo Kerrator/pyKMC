@@ -505,7 +505,8 @@ class Refinement:
         its final displacements of the rcut atoms differs from the copy's by
         more than `COPY_ATOL`, and no rcut atom of its saddle is further than
         the cache's `position_tol` from the copy's. It is then offered to the
-        cache once, with the search's own saddle and barrier, unless an atom
+        cache once, with the search's own saddle and barrier, unless it moves
+        no rcut atom by more than `position_tol` (not an event), an atom
         of its initial minimum is further than `position_tol` from the step's
         minimum (the search's barrier and saddle are measured from its own),
         or its barrier is further from the reference row's than
@@ -549,6 +550,9 @@ class Refinement:
             ):
                 continue
             searched.used = True
+            if np.linalg.norm(final, axis=1).max() <= tolerance:
+                self.event_cache.search_not_stored("null")
+                continue
             # Relative to the move atom: the search's positions are centred.
             off_minimum = ase.geometry.find_mic(
                 (event.min1_positions - event.min1_positions[at_idx])

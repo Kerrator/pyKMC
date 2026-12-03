@@ -44,6 +44,7 @@ SEARCH_KEYS = (
     "search_not_stored_duplicate",
     "search_not_stored_full",
     "search_not_stored_centre",
+    "search_not_stored_null",
     "search_not_stored_minimum",
     "search_not_stored_energy",
     "search_not_stored_unmatched",
@@ -417,7 +418,9 @@ class EventCache:
         """Count an event search of the step that is not stored, by ``reason``.
 
         ``"centre"``: the active volume is on and the search was not centred
-        on its move atom. ``"minimum"``: an atom of its initial minimum is
+        on its move atom. ``"null"``: it moves no rcut atom of its site by more
+        than `position_tol` between its two minima, so it is not an event (a
+        refinement of such a row fails). ``"minimum"``: an atom of its initial minimum is
         further than `position_tol` from the step's minimum. ``"energy"``: its
         barrier is further from the reference row's than `refined_energy_thr`,
         so a hit would be refused. ``"unmatched"``: no reference row and copy
