@@ -48,8 +48,9 @@ def test_rust_matches_lammps_through_list_refreshes_and_rebuilds() -> None:
     half the skin (the movable pairs are listed again) and with a background
     atom moved (the evaluator is rebuilt). Background atoms get zero force.
 
-    Skipped only where the library file is absent; a file that does not load
-    fails.
+    The Rust library check skips only where the library file is absent; a
+    file that does not load fails. The test also skips where LAMMPS's Python
+    module or its eam/alloy pair style is unavailable.
 
     Gap: lint runs no code, and the ratchet variant compares step-1 counters
     of a whole run, only where the library is built.
