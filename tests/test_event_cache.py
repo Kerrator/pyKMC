@@ -79,3 +79,54 @@ def test_failed_cached_event_is_purged_and_counted() -> None:
     assert lookup(movers[1], hop) is None
     info = cache.take_step_info()
     assert (info["failed_cached"], info["purged"], info["entries"]) == (1, 1, 0)
+
+
+def test_search_entry_serves_only_its_own_site_until_released() -> None:
+    """An entry stored from a search is a hit at its own site only, until `release`.
+
+    Within the step it is stored in, the lattice-translated site misses, so
+    the step's hits from searches equal the searches stored. After `release`
+    that site hits too, and both hits are counted as hits from a search.
+
+    Gap: the ratchet's search variant has one vacancy, so no second site
+    matches within a step; the two-vacancy cell would, at 25 minutes a run.
+    """
+    positions, cell, movers, hop = _bcc_with_two_vacancies()
+    types = np.array(["Fe"] * len(positions))
+    cache = EventCache(
+        EventCacheConfig(enabled=True, radius=6.0, search=True),
+        saddle_disp_thr=0.001,
+        cell=cell,
+        pbc=np.array([True, True, True]),
+    )
+    reference = 7
+    spheres = [cache.sphere(positions, types, atom) for atom in movers]
+
+    def lookup(site: int):
+        sphere = spheres[site]
+        final = np.zeros_like(sphere.positions)
+        final[sphere.local([movers[site]])[0]] = hop
+        return cache.lookup(reference, sphere, sphere.indices, final)
+
+    final = np.zeros_like(spheres[0].positions)
+    final[spheres[0].local([movers[0]])[0]] = hop
+    saddle = np.zeros_like(positions)
+    saddle[movers[0]] = 0.5 * hop
+    cache.store_search(
+        reference, spheres[0], spheres[0].indices, final, saddle, barrier=0.65
+    )
+
+    own = lookup(0)
+    assert (own.source, own.barrier, own.atoms.tolist()) == (
+        "search",
+        0.65,
+        [movers[0]],
+    )
+    assert lookup(1) is None
+
+    cache.release()
+
+    assert lookup(1).atoms.tolist() == [movers[1]]
+    info = cache.take_step_info()
+    assert (info["hits"], info["misses"], info["stored"]) == (2, 1, 0)
+    assert (info["hits_search"], info["search_stored"], info["entries"]) == (2, 1, 1)

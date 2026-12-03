@@ -8,6 +8,10 @@ entry whose atoms pair one to one with the atoms around the new site. On a hit
 the event goes into the active table with the cached saddle and barrier, and no
 refinement runs.
 
+With `search`, an event search of the step also gives an entry, at its own
+move atom (:meth:`EventCache.store_search`): the refinement of that atom in
+the same step is then a hit.
+
 The entries live in memory for one run. The centre (`move_atom`: the move atom
 at the initial minimum) and the orientation (`same`: translation and periodic
 wrap only) are the matcher's arguments; other choices raise
@@ -30,6 +34,20 @@ from .config import EventCacheConfig
 # their final displacements differs by more than this, in A: the tolerance
 # `pykmc.symmetries.unique_symmetries` tells copies apart with.
 COPY_ATOL = 1e-2
+
+# Per-step counts written only with `[EventCache] search`
+SEARCH_KEYS = (
+    "hits_search",
+    "search_stored",
+    "search_stored_outer_dropped",
+    "search_not_stored_outside",
+    "search_not_stored_duplicate",
+    "search_not_stored_full",
+    "search_not_stored_centre",
+    "search_not_stored_minimum",
+    "search_not_stored_energy",
+    "search_not_stored_unmatched",
+)
 
 
 @dataclass
@@ -89,6 +107,14 @@ class Entry:
         Their minimum-image displacement from the initial minimum, (k, 3).
     barrier : float
         The refined forward barrier, eV.
+    source : str
+        Where the entry came from: ``"refined"`` (a refinement at this site)
+        or ``"search"`` (an event search that found the event at this site).
+    site : Optional[Sphere]
+        While set, only a lookup of this very sphere takes the entry: the
+        site it was stored at. A search's entry has it until
+        :meth:`EventCache.release`, so within the step it is stored in it
+        serves its own site only.
 
     """
 
@@ -99,6 +125,8 @@ class Entry:
     saddle_atoms: np.ndarray
     saddle_displacements: np.ndarray
     barrier: float
+    source: str = "refined"
+    site: Optional[Sphere] = None
 
 
 @dataclass
@@ -113,12 +141,15 @@ class Hit:
         Full-system indices of the atoms the saddle displaces.
     displacements : np.ndarray
         Their displacement from the current minimum to the saddle, (k, 3).
+    source : str
+        The source of the entry that gave the hit (:class:`Entry`).
 
     """
 
     barrier: float
     atoms: np.ndarray
     displacements: np.ndarray
+    source: str = "refined"
 
 
 class EventCache:
@@ -157,6 +188,7 @@ class EventCache:
         self.orientation = config.orientation
         self.audit = config.audit
         self.max_entries = config.max_entries
+        self.search = config.search
         self.saddle_disp_thr = saddle_disp_thr
         self.cell = np.asarray(cell, dtype=float)
         self.pbc = np.broadcast_to(np.asarray(pbc, dtype=bool), (3,)).copy()
@@ -173,6 +205,11 @@ class EventCache:
         self.entries: dict[int, list[Entry]] = {}
         self.counts: Counter = Counter()
         self.audit_errors: list[tuple[int, int, float]] = []
+        # |cached - refined| of the audited hits that took a search's entry
+        self.search_audit_errors: list[float] = []
+        # With `search`: the step's successful event searches
+        # (`EventSearchOutput`), set by the step and taken by its refinement
+        self.searched: list = []
         # Largest saddle displacement of an atom outside the sphere, this step
         self.largest_outside = 0.0
 
@@ -254,6 +291,8 @@ class EventCache:
         self, reference: int, sphere: Sphere, field: np.ndarray
     ) -> Optional[tuple[Entry, np.ndarray]]:
         for entry in self.entries.get(reference, []):
+            if entry.site is not None and entry.site is not sphere:
+                continue
             pairing = self._pair(entry, sphere, field)
             if pairing is not None:
                 return entry, pairing
@@ -292,10 +331,13 @@ class EventCache:
             return None
         self.counts["hits"] += 1
         entry, pairing = found
+        if entry.source != "refined":
+            self.counts[f"hits_{entry.source}"] += 1
         return Hit(
             barrier=entry.barrier,
             atoms=sphere.indices[pairing[entry.saddle_atoms]],
             displacements=entry.saddle_displacements.copy(),
+            source=entry.source,
         )
 
     def store(
@@ -328,24 +370,73 @@ class EventCache:
             The refined forward barrier, eV.
 
         """
+        self._store(
+            reference,
+            sphere,
+            neighbors,
+            final_displacements,
+            saddle_displacements,
+            barrier,
+            "refined",
+        )
+
+    def store_search(
+        self,
+        reference: int,
+        sphere: Sphere,
+        neighbors: np.ndarray,
+        final_displacements: np.ndarray,
+        saddle_displacements: np.ndarray,
+        barrier: float,
+    ) -> None:
+        """Store an event search at its own site, by the rules of :meth:`store`.
+
+        The arguments are those of :meth:`store`, with the search's saddle and
+        barrier. The entry is counted under its own names (``search_stored``,
+        ``search_not_stored_outside``, ...), so the counts of refined events
+        keep their meaning, and it leaves the largest displacement alone. It
+        is held at ``sphere`` until :meth:`release`.
+        """
+        self._store(
+            reference,
+            sphere,
+            neighbors,
+            final_displacements,
+            saddle_displacements,
+            barrier,
+            "search",
+        )
+
+    def _store(
+        self,
+        reference: int,
+        sphere: Sphere,
+        neighbors: np.ndarray,
+        final_displacements: np.ndarray,
+        saddle_displacements: np.ndarray,
+        barrier: float,
+        source: str,
+    ) -> None:
+        prefix = "" if source == "refined" else f"{source}_"
         field = self.final_field(sphere, neighbors, final_displacements)
         lengths = np.linalg.norm(saddle_displacements, axis=1)
         moved = np.flatnonzero(lengths > self.saddle_disp_thr)
         local = sphere.local(moved)
         outside = local < 0
         largest = float(lengths[moved[outside]].max()) if np.any(outside) else 0.0
-        self.largest_outside = max(self.largest_outside, largest)
+        if source == "refined":
+            self.largest_outside = max(self.largest_outside, largest)
         if field is None or largest > self.position_tol:
-            self.counts["not_stored_outside"] += 1
+            self.counts[f"{prefix}not_stored_outside"] += 1
             return
         if self._find(reference, sphere, field) is not None:
-            self.counts["not_stored_duplicate"] += 1
+            self.counts[f"{prefix}not_stored_duplicate"] += 1
             return
         if len(self) >= self.max_entries:
-            self.counts["not_stored_full"] += 1
+            self.counts[f"{prefix}not_stored_full"] += 1
             return
         if np.any(outside):
-            self.counts["stored_outer_dropped"] += 1
+            self.counts[f"{prefix}stored_outer_dropped"] += 1
             moved, local = moved[~outside], local[~outside]
         self.entries.setdefault(int(reference), []).append(
             Entry(
@@ -356,9 +447,35 @@ class EventCache:
                 saddle_atoms=local,
                 saddle_displacements=saddle_displacements[moved].copy(),
                 barrier=float(barrier),
+                source=source,
+                site=sphere if source == "search" else None,
             )
         )
-        self.counts["stored"] += 1
+        self.counts[f"{prefix}stored"] += 1
+
+    def search_not_stored(self, reason: str) -> None:
+        """Count an event search of the step that is not stored, by ``reason``.
+
+        ``"centre"``: the active volume is on and the search was not centred
+        on its move atom. ``"minimum"``: an atom of its initial minimum is
+        further than `position_tol` from the step's minimum. ``"energy"``: its
+        barrier is further from the reference row's than `refined_energy_thr`,
+        so a hit would be refused. ``"unmatched"``: no reference row and copy
+        refined at its move atom in this step has its final positions and
+        saddle (a row above the refine threshold, a row carried by recycling,
+        an event not in the table).
+
+        With the counts of :meth:`store_search`, every successful search the
+        step hands over (those left after the `[inactive_atoms]` filter) ends
+        in exactly one count.
+        """
+        self.counts[f"search_not_stored_{reason}"] += 1
+
+    def release(self) -> None:
+        """Let the entries stored from this step's searches serve every site."""
+        for entries in self.entries.values():
+            for entry in entries:
+                entry.site = None
 
     def purge(self, references: Iterable[int]) -> int:
         """Remove the entries of purged reference rows; return how many went."""
@@ -392,6 +509,11 @@ class EventCache:
             (int(atom), int(reference), float(abs(cached - refined)))
         )
 
+    def search_audited(self, cached: float, refined: Optional[float]) -> None:
+        """Note that an audited hit (:meth:`record_audit`) took a search's entry."""
+        if refined is not None:
+            self.search_audit_errors.append(float(abs(cached - refined)))
+
     def take_step_info(self) -> dict:
         """Return this step's counts, and reset them."""
         info = {
@@ -419,6 +541,16 @@ class EventCache:
             info["audit_errors"] = [
                 [a, r, round(e, 7)] for a, r, e in self.audit_errors
             ]
+        if self.search:
+            # `hits` and the audit lists above cover every source; these are
+            # the search entries' share.
+            info.update({key: int(self.counts[key]) for key in SEARCH_KEYS})
+            if self.search_audit_errors:
+                info["worst_search_audit_error"] = max(self.search_audit_errors)
+                info["search_audit_errors"] = [
+                    round(e, 7) for e in self.search_audit_errors
+                ]
+            self.search_audit_errors = []
         self.counts.clear()
         self.audit_errors = []
         return info
