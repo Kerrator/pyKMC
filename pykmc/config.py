@@ -1017,10 +1017,12 @@ class EventCacheConfig(BaseModel):
         description="Angstroms. A hit pairs every stored atom with a current atom of "
         "the same species within this distance, and leaves no current atom unpaired.",
     )
-    centre: Literal["move_atom"] = Field(
+    centre: Literal["move_atom", "midpoint"] = Field(
         default="move_atom",
-        description="Centre of the compared sphere: the move atom at the initial "
-        "minimum.",
+        description="Centre of the compared sphere: 'move_atom' = the move atom at "
+        "the initial minimum; 'midpoint' = the mean, weighted by displacement, of the "
+        "initial and final positions of the atoms the reference event moves, as "
+        "mapped onto the site.",
     )
     orientation: Literal["same"] = Field(
         default="same",

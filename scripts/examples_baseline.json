@@ -280,6 +280,176 @@
         }
       }
     },
+    "Fe_bcc_1999at_monovacancy+py_artn+event_cache+midpoint+audit": {
+      "steps": 3,
+      "runs": 3,
+      "first_barrier": 0.6494,
+      "searches": 210,
+      "search_successes": 153,
+      "refinements": 210,
+      "refinement_successes": 210,
+      "counters": {
+        "energy_1": {
+          "value": -8019.2334895,
+          "tolerance": 1e-06,
+          "runs": 3
+        },
+        "k_ratio_1": {
+          "value": 8.000007,
+          "tolerance": 0.0001,
+          "runs": 3
+        },
+        "nmoved_1": {
+          "value": 10,
+          "tolerance": 0,
+          "runs": 3
+        },
+        "drmax_1": {
+          "value": 1.17,
+          "tolerance": 0.01,
+          "runs": 3
+        },
+        "force_calls_per_search": {
+          "value": 509.83,
+          "tolerance": 80.506174,
+          "runs": 3
+        },
+        "refinement_attempts": {
+          "value": 62,
+          "tolerance": 41.569219,
+          "runs": 3
+        },
+        "refinements_run": {
+          "value": 10,
+          "tolerance": 0.0,
+          "runs": 3
+        },
+        "cache_hits": {
+          "value": 8,
+          "tolerance": 0.0,
+          "runs": 3
+        },
+        "cache_misses": {
+          "value": 10,
+          "tolerance": 0.0,
+          "runs": 3
+        },
+        "cache_worst_audit_error": {
+          "value": 2e-07,
+          "tolerance": 0.0001,
+          "runs": 3
+        }
+      },
+      "wall_seconds": 35.6,
+      "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 6 ranks",
+      "seeds": {
+        "2": {
+          "exact": true,
+          "first_barrier": 0.6494,
+          "record": {
+            "rows": [
+              "1 1.937179e-04 1.937179e-04 -8019.2334895 0.6494328 0 1.230283e-10 9.842290e-10 1.17 2.09 10",
+              "2 6.481473e-12 1.937179e-04 -8019.7863369 0.0965843 1 2.384811e-01 4.769611e-01 1.17 2.09 10",
+              "3 1.328147e-03 1.521865e-03 -8019.2334894 0.6494328 0 1.230286e-10 9.842290e-10 1.17 2.09 10"
+            ],
+            "searches": 70,
+            "search_successes": 51,
+            "refinements": 86,
+            "refinement_successes": 86,
+            "force_calls": 35688,
+            "cache": {
+              "hits": 8,
+              "misses": 10,
+              "stored": 10,
+              "stored_outer_dropped": 10,
+              "not_stored_outside": 0,
+              "not_stored_duplicate": 0,
+              "not_stored_full": 0,
+              "failed_cached": 0,
+              "purged": 0,
+              "audited": 8,
+              "audit_failed": 0,
+              "hits_after_step_1": 8,
+              "worst_audit_error": 2.900960680563003e-07,
+              "entries": 10,
+              "largest_outside_displacement": 0.011286
+            },
+            "refinements_run": 10
+          },
+          "kept": true
+        },
+        "3": {
+          "exact": true,
+          "first_barrier": 0.6494,
+          "record": {
+            "rows": [
+              "1 9.177105e-04 9.177105e-04 -8019.2334895 0.6494324 2 1.230305e-10 9.842428e-10 1.17 2.09 10",
+              "2 7.563450e-12 9.177105e-04 -8019.7863369 0.0965834 3 2.384899e-01 4.769790e-01 1.17 2.09 10",
+              "3 3.215609e-04 1.239271e-03 -8019.2334894 0.6494325 2 1.230300e-10 9.842428e-10 1.17 2.09 10"
+            ],
+            "searches": 70,
+            "search_successes": 50,
+            "refinements": 62,
+            "refinement_successes": 62,
+            "force_calls": 32441,
+            "cache": {
+              "hits": 8,
+              "misses": 10,
+              "stored": 10,
+              "stored_outer_dropped": 10,
+              "not_stored_outside": 0,
+              "not_stored_duplicate": 0,
+              "not_stored_full": 0,
+              "failed_cached": 0,
+              "purged": 0,
+              "audited": 8,
+              "audit_failed": 0,
+              "hits_after_step_1": 8,
+              "worst_audit_error": 2.3578922991873696e-07,
+              "entries": 10,
+              "largest_outside_displacement": 0.011308
+            },
+            "refinements_run": 10
+          },
+          "kept": true
+        },
+        "1": {
+          "exact": true,
+          "first_barrier": 0.6494,
+          "record": {
+            "rows": [
+              "1 7.620105e-04 7.620105e-04 -8019.2334895 0.6494328 1 1.230283e-10 9.842273e-10 1.17 2.09 10",
+              "2 1.164183e-12 7.620105e-04 -8019.7863369 0.0965838 2 2.384863e-01 4.769731e-01 1.17 2.09 10",
+              "3 2.072996e-03 2.835006e-03 -8019.2334894 0.6494328 1 1.230285e-10 9.842273e-10 1.17 2.09 10"
+            ],
+            "searches": 70,
+            "search_successes": 52,
+            "refinements": 62,
+            "refinement_successes": 62,
+            "force_calls": 35701,
+            "cache": {
+              "hits": 8,
+              "misses": 10,
+              "stored": 10,
+              "stored_outer_dropped": 10,
+              "not_stored_outside": 0,
+              "not_stored_duplicate": 0,
+              "not_stored_full": 0,
+              "failed_cached": 0,
+              "purged": 0,
+              "audited": 8,
+              "audit_failed": 0,
+              "hits_after_step_1": 8,
+              "worst_audit_error": 2.0953757484676316e-07,
+              "entries": 10,
+              "largest_outside_displacement": 0.011337
+            },
+            "refinements_run": 10
+          },
+          "kept": true
+        }
+      }
+    },
     "Fe_bcc_6746at_bivacancies+py_artn": {
       "steps": 3,
       "runs": 1,

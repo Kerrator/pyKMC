@@ -159,6 +159,37 @@
         }
       }
     },
+    "Fe_bcc_1999at_monovacancy+py_artn+event_cache+midpoint+audit": {
+      "about": "The one-vacancy event cache run above with centre = midpoint: the sphere is centred on the displacement-weighted mean of the initial and final positions of the atoms the mapped reference event moves, not on the move atom. Same seeds, radius and tolerance. Every audited hit must be within 2.5 meV of its fresh refinement.",
+      "base": "Fe_bcc_1999at_monovacancy",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True",
+          "centre": "midpoint"
+        }
+      },
+      "seeds": [
+        2,
+        3,
+        1
+      ],
+      "require": {
+        "max": {
+          "cache_worst_audit_error": 0.0025
+        },
+        "min": {
+          "cache_audited": 1
+        }
+      }
+    },
     "Ni_fcc_4001at_sia+py_artn+event_cache+audit": {
       "about": "The Ni self-interstitial example with the event cache on with audit, Python ARTn search and refinement, a run seed, 5 workers. Hits over 2.5 meV are reported, not failed: passing that line on this cell is the radius and tolerance scan's job.",
       "base": "Ni_fcc_4001at_sia",
