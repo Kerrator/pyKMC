@@ -121,7 +121,8 @@ class Entry:
     saddle_displacements : np.ndarray
         Their minimum-image displacement from the initial minimum, (k, 3).
     barrier : float
-        The refined forward barrier, eV.
+        The forward barrier, eV: refined, or for a reverse entry the executed
+        barrier less the energy difference of the two minima.
     source : str
         Where the entry came from: ``"refined"`` (a refinement at this site),
         ``"reverse"`` (the reverse of an executed event that was refined in
@@ -355,7 +356,7 @@ class EventCache:
         barrier: float,
         source: str = "refined",
     ) -> None:
-        """Store a refined event, unless it moves an atom outside the sphere.
+        """Store an event, unless it moves an atom outside the sphere.
 
         Inside the sphere, every atom the saddle displaces by more than
         `saddle_disp_thr` is kept. Outside it, an atom displaced by more than
@@ -378,7 +379,7 @@ class EventCache:
             Full system, minimum-image displacement from the initial minimum
             to the refined saddle, (N, 3).
         barrier : float
-            The refined forward barrier, eV.
+            The forward barrier, eV (refined, or a reverse entry's).
         source : str
             Where the event came from (:class:`Entry`).
 

@@ -635,7 +635,7 @@ def cache_summary(result: dict) -> str:
             f"{cache['reverse_hits_by_step']}), stored {cache['reverse_stored']} "
             f"({cache['reverse_stored_outer_dropped']} left out atoms beyond the "
             "radius), not stored (no backward row/no match/ambiguous/barrier/"
-            "not refined/basin/outside/duplicate/full) "
+            "not refined nor a stored hit/basin/outside/duplicate/full) "
             f"{cache['reverse_not_stored_no_row']}/"
             f"{cache['reverse_not_stored_no_match']}/"
             f"{cache['reverse_not_stored_ambiguous']}/"
@@ -664,7 +664,7 @@ def cache_summary(result: dict) -> str:
         )
         if "worst_reverse_hit_audit_error" in cache:
             text += (
-                ", worst audited hit on one "
+                ", worst audited hit on such an entry "
                 f"{1000 * cache['worst_reverse_hit_audit_error']:.4f} meV"
             )
     return text
