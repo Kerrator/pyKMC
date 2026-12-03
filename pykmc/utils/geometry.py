@@ -6,10 +6,15 @@ __all__ = [
     "push_towards",
     "compute_delr",
     "per_atom_displacement",
+    "minimum_image",
     "minimum_image_distance",
     "minimum_image_vector",
     "unwrap_relative_to",
 ]
+import functools
+import itertools
+from collections.abc import Sequence
+
 import ase.geometry
 import numpy as np
 
@@ -69,12 +74,17 @@ def translate(
     return positions
 
 
-def push_towards(current_positions, target_positions, fraction=0.1, cell=None):
+def push_towards(
+    current_positions,
+    target_positions,
+    fraction=0.1,
+    cell=None,
+    pbc: bool | Sequence[bool] | np.ndarray = True,
+):
     displacement = target_positions - current_positions
 
     if cell is not None:
-        box = np.diag(cell)
-        displacement -= np.round(displacement / box) * box
+        displacement, _ = minimum_image(displacement, cell, pbc)
         # unwrap target
         target_positions_unwrapped = current_positions + displacement
     else:
@@ -86,26 +96,21 @@ def push_towards(current_positions, target_positions, fraction=0.1, cell=None):
 
     if cell is not None:
         new_positions = ase.geometry.wrap_positions(
-            positions=new_positions, cell=cell, pbc=[True, True, True]
+            positions=new_positions, cell=cell, pbc=pbc
         )
     return new_positions
 
 
-def compute_delr(positions_1, positions_2, cell=None):
+def compute_delr(
+    positions_1, positions_2, cell=None, pbc: bool | Sequence[bool] | np.ndarray = True
+):
     displacements = positions_2 - positions_1
 
     if cell is not None:
-        cell_lengths = np.linalg.norm(cell, axis=1)
-
         # apply pbc
-
-        for i in range(3):
-            displacements[:, i] -= cell_lengths[i] * np.round(
-                displacements[:, i] / cell_lengths[i]
-            )
-
-    # Calcul des normes des déplacements
-    distances = np.linalg.norm(displacements, axis=1)
+        _, distances = minimum_image(displacements, cell, pbc)
+    else:
+        distances = np.linalg.norm(displacements, axis=1)
 
     # Retour du déplacement maximum
     delr = np.max(distances)
@@ -117,11 +122,12 @@ def per_atom_displacement(
     positions_pre: np.ndarray,
     positions_post: np.ndarray,
     cell: np.ndarray,
+    pbc: bool | Sequence[bool] | np.ndarray = True,
 ) -> np.ndarray:
-    """Per-atom PBC-aware displacement magnitude (orthorhombic minimum-image).
+    """Per-atom minimum-image displacement magnitude, for any cell.
 
-    Same minimum-image trick as `compute_delr`, but returns the full per-atom
-    array of Euclidean distances instead of just the maximum.
+    Same distances as `compute_delr`, but returns the full per-atom array
+    instead of just the maximum.
 
     Parameters
     ----------
@@ -130,7 +136,9 @@ def per_atom_displacement(
     positions_post : np.ndarray
         Shape (N, 3) positions after the displacement.
     cell : np.ndarray
-        3x3 simulation cell (orthorhombic; row-wise lattice vectors).
+        3x3 simulation cell (row-wise lattice vectors).
+    pbc : bool or sequence of 3 bool
+        Which cell vectors are periodic.
 
     Returns
     -------
@@ -138,11 +146,149 @@ def per_atom_displacement(
         Shape (N,) of per-atom displacement magnitudes in Angstroms.
 
     """
-    disp = positions_post - positions_pre
-    cell_lengths = np.linalg.norm(cell, axis=1)
-    for i in range(3):
-        disp[:, i] -= cell_lengths[i] * np.round(disp[:, i] / cell_lengths[i])
-    return np.linalg.norm(disp, axis=1)
+    _, distances = minimum_image(positions_post - positions_pre, cell, pbc)
+    return distances
+
+
+def minimum_image(
+    vectors: np.ndarray,
+    cell: np.ndarray,
+    pbc: bool | Sequence[bool] | np.ndarray = True,
+) -> tuple[np.ndarray, np.ndarray | float]:
+    """Return the shortest periodic image of each separation vector.
+
+    Exact for every cell pyKMC accepts: orthorhombic or triclinic, in any
+    orientation and with any tilt, periodic along three, two, one or none of
+    the cell vectors. Same call and return as `ase.geometry.find_mic`.
+
+    Parameters
+    ----------
+    vectors : np.ndarray
+        Shape (3,) or (N, 3) separation vectors, e.g. ``positions - center``.
+        Not modified.
+    cell : np.ndarray
+        3x3 simulation cell (row-wise lattice vectors).
+    pbc : bool or sequence of 3 bool
+        Which cell vectors are periodic. A zero cell vector is never periodic.
+
+    Returns
+    -------
+    images : np.ndarray
+        Shape of `vectors`. Each vector moved by a sum of periodic cell
+        vectors to its shortest image. The component outside the span of the
+        periodic cell vectors is unchanged.
+    lengths : np.ndarray or float
+        Shape (N,), or a float for a single vector. Length of each image.
+
+    Notes
+    -----
+    A vector exactly halfway between two images has two shortest images; either
+    one may be returned.
+
+    Periodic cell vectors that lie along Cartesian axes are wrapped axis by
+    axis. Any other cell is first reduced to its shortest basis (done once per
+    cell and cached). Rounding the coordinates in that basis gives the shortest
+    image of every vector shorter than half the shortest lattice vector. The
+    others are compared with their neighbouring images until none is shorter:
+    for a reduced basis those neighbours are enough.
+
+    """
+    cell = np.ascontiguousarray(cell, dtype=float)
+    periodic = np.logical_and(pbc, cell.any(axis=1))
+    images = np.array(vectors, dtype=float, ndmin=2)
+
+    axes = np.flatnonzero(periodic)
+    if axes.size:
+        rows = cell[axes]
+        box = rows[np.arange(axes.size), axes]
+        if box.all() and np.count_nonzero(rows) == axes.size:
+            for axis, length in zip(axes, box, strict=True):
+                images[:, axis] -= length * np.round(images[:, axis] / length)
+        else:
+            _wrap_to_reduced_lattice(images, cell.tobytes(), tuple(periodic.tolist()))
+
+    lengths = np.linalg.norm(images, axis=1)
+    if np.ndim(vectors) == 1:
+        return images[0], float(lengths[0])
+    return images, lengths
+
+
+@functools.lru_cache(maxsize=32)
+def _reduced_lattice(
+    cell_bytes: bytes, periodic: tuple[bool, bool, bool]
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return the reduced periodic basis of a cell and its neighbour vectors.
+
+    Parameters
+    ----------
+    cell_bytes : bytes
+        The 3x3 float64 cell as bytes, so that the result can be cached.
+    periodic : tuple of 3 bool
+        Which cell vectors are periodic.
+
+    Returns
+    -------
+    basis : np.ndarray
+        Shape (d, 3). Minkowski-reduced basis of the d periodic cell vectors.
+    to_coordinates : np.ndarray
+        Shape (3, d). ``vectors @ to_coordinates`` are the coordinates, in
+        `basis`, of the part of each vector that lies in the span of `basis`.
+    neighbours : np.ndarray
+        Shape (3**d - 1, 3). Sums of the basis vectors with coefficients
+        -1, 0 or 1, without the zero vector.
+    neighbours_norm2 : np.ndarray
+        Shape (3**d - 1,). Squared lengths of `neighbours`.
+
+    """
+    cell = np.frombuffer(cell_bytes).reshape(3, 3)
+    mask = np.array(periodic)
+    basis = cell[mask]
+    if len(basis) > 1:
+        reduced, _ = ase.geometry.minkowski_reduce(
+            ase.geometry.complete_cell(cell), pbc=mask
+        )
+        basis = np.asarray(reduced)[mask]
+    coefficients = np.array(
+        [c for c in itertools.product((-1, 0, 1), repeat=len(basis)) if any(c)]
+    )
+    neighbours = coefficients @ basis
+    return (
+        basis,
+        np.linalg.pinv(basis),
+        neighbours,
+        np.einsum("ij,ij->i", neighbours, neighbours),
+    )
+
+
+def _wrap_to_reduced_lattice(
+    images: np.ndarray, cell_bytes: bytes, periodic: tuple[bool, bool, bool]
+) -> None:
+    """Move each vector to its shortest image, in place, for any cell.
+
+    Parameters
+    ----------
+    images : np.ndarray
+        Shape (N, 3) float vectors, overwritten with their shortest images.
+    cell_bytes : bytes
+        The 3x3 float64 cell as bytes.
+    periodic : tuple of 3 bool
+        Which cell vectors are periodic.
+
+    """
+    basis, to_coordinates, neighbours, neighbours_norm2 = _reduced_lattice(
+        cell_bytes, periodic
+    )
+    images -= np.round(images @ to_coordinates) @ basis
+
+    shortest2 = neighbours_norm2.min()
+    todo = np.flatnonzero(np.einsum("ij,ij->i", images, images) >= 0.25 * shortest2)
+    while todo.size:
+        # |v - n|^2 - |v|^2 for each neighbour n: negative where v - n is shorter
+        change = neighbours_norm2 - 2.0 * (images[todo] @ neighbours.T)
+        best = np.argmin(change, axis=1)
+        shorter = change[np.arange(todo.size), best] < -1e-12 * shortest2
+        todo, best = todo[shorter], best[shorter]
+        images[todo] -= neighbours[best]
 
 
 def unwrap_relative_to(
@@ -155,8 +301,8 @@ def unwrap_relative_to(
 
     A single-snapshot, reference-relative unwrap (not the trajectory unwrap
     that reconstructs continuous paths across many frames). Thin wrapper
-    around `ase.geometry.find_mic`, so it works for orthorhombic and
-    triclinic cells alike.
+    around `minimum_image`, so it works for orthorhombic and triclinic cells
+    alike.
 
     Parameters
     ----------
@@ -167,7 +313,7 @@ def unwrap_relative_to(
     cell : np.ndarray
         3x3 simulation cell (row-wise lattice vectors).
     pbc : bool
-        Periodic boundary conditions, forwarded to `find_mic`.
+        Periodic boundary conditions, forwarded to `minimum_image`.
 
     Returns
     -------
@@ -175,7 +321,7 @@ def unwrap_relative_to(
         Shape (N, 3) unwrapped positions.
 
     """
-    vectors, _ = ase.geometry.find_mic(positions - reference_position, cell, pbc=pbc)
+    vectors, _ = minimum_image(positions - reference_position, cell, pbc)
     return reference_position + vectors
 
 
@@ -183,11 +329,11 @@ def minimum_image_distance(
     position_a: np.ndarray,
     position_b: np.ndarray,
     cell: np.ndarray,
+    pbc: bool | Sequence[bool] | np.ndarray = True,
 ) -> float:
-    """PBC minimum-image Euclidean distance between two positions (orthorhombic).
+    """Minimum-image distance between two positions, for any cell.
 
-    Single-pair counterpart of `per_atom_displacement`: applies the same
-    per-axis minimum-image wrap to the separation vector and returns its norm.
+    Single-pair counterpart of `per_atom_displacement`.
 
     Parameters
     ----------
@@ -196,7 +342,9 @@ def minimum_image_distance(
     position_b : np.ndarray
         Shape (3,) second position.
     cell : np.ndarray
-        3x3 simulation cell (orthorhombic; row-wise lattice vectors).
+        3x3 simulation cell (row-wise lattice vectors).
+    pbc : bool or sequence of 3 bool
+        Which cell vectors are periodic.
 
     Returns
     -------
@@ -204,22 +352,21 @@ def minimum_image_distance(
         Minimum-image distance in Angstroms.
 
     """
-    dvec = position_b - position_a
-    cell_lengths = np.linalg.norm(cell, axis=1)
-    for i in range(3):
-        dvec[i] -= cell_lengths[i] * np.round(dvec[i] / cell_lengths[i])
-    return float(np.linalg.norm(dvec))
+    _, distance = minimum_image(
+        np.asarray(position_b) - np.asarray(position_a), cell, pbc
+    )
+    return distance
 
 
 def minimum_image_vector(
     position_a: np.ndarray,
     position_b: np.ndarray,
     cell: np.ndarray,
+    pbc: bool | Sequence[bool] | np.ndarray = True,
 ) -> np.ndarray:
-    """PBC minimum-image displacement vector position_b - position_a (orthorhombic).
+    """Minimum-image displacement vector position_b - position_a, for any cell.
 
-    Vector counterpart of `minimum_image_distance`: applies the same per-axis
-    minimum-image wrap to the separation vector and returns it unreduced.
+    Vector counterpart of `minimum_image_distance`.
 
     Parameters
     ----------
@@ -228,7 +375,9 @@ def minimum_image_vector(
     position_b : np.ndarray
         Shape (3,) second position.
     cell : np.ndarray
-        3x3 simulation cell (orthorhombic; row-wise lattice vectors).
+        3x3 simulation cell (row-wise lattice vectors).
+    pbc : bool or sequence of 3 bool
+        Which cell vectors are periodic.
 
     Returns
     -------
@@ -236,8 +385,7 @@ def minimum_image_vector(
         Shape (3,) minimum-image displacement vector in Angstroms.
 
     """
-    dvec = np.asarray(position_b, dtype=float) - np.asarray(position_a, dtype=float)
-    cell_lengths = np.linalg.norm(cell, axis=1)
-    for i in range(3):
-        dvec[i] -= cell_lengths[i] * np.round(dvec[i] / cell_lengths[i])
-    return dvec
+    vector, _ = minimum_image(
+        np.asarray(position_b) - np.asarray(position_a), cell, pbc
+    )
+    return vector
