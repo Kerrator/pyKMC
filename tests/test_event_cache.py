@@ -1,13 +1,14 @@
 """Tests for ``pykmc.event_cache``."""
 
 import itertools
+import warnings
 
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
 from pykmc.config import EventCacheConfig
-from pykmc.event_cache import EventCache, Sphere
+from pykmc.event_cache import COPY_ATOL, EventCache, Sphere
 
 A = 2.855  # bcc Fe lattice parameter, A
 CELLS = 8  # 8 x 8 x 8 cubic cells: 1024 sites, 22.84 A, two vacancies 11.42 A apart
@@ -100,8 +101,10 @@ def test_any_orientation_serves_turned_copies_where_the_surroundings_turn_too() 
     - a registered final displacement off by 0.008 A a component (inside
       `COPY_ATOL`) still hits: the turn is re-fitted over the sphere and
       the final displacements, which tilts the saddle by under 1e-3 A;
-    - one atom at the edge of the sphere moved 0.01 A still hits, moved
-      0.03 A misses: `position_tol` holds after the re-fit;
+    - one atom at the edge of the sphere moved 0.01 A still hits; moved
+      0.03 A it hits too, by a minimax turn that shares the 0.03 A out
+      (0.018 A, inside `position_tol`), and moved 0.05 A it misses (a
+      weighted fit puts every turn at least 0.026 A off);
     - with the third vacancy at another site the same distance from the move
       atom, no turn maps the surroundings and the lookup misses;
     - without the third vacancy six turns map the surroundings, and the one
@@ -203,7 +206,7 @@ def test_any_orientation_serves_turned_copies_where_the_surroundings_turn_too() 
 
         edge = sphere.indices[np.argmax(np.linalg.norm(sphere.positions, axis=1))]
         along = np.cross(there[edge] - there[sphere.indices[0]], [0.3, 0.5, 0.8])
-        for shift, served in ((0.01, True), (0.03, False)):
+        for shift, served in ((0.01, True), (0.03, True), (0.05, False)):
             moved = there.copy()
             moved[edge] += shift * along / np.linalg.norm(along)
             sphere, final = site(cache, moved, turn)
@@ -234,7 +237,7 @@ def test_any_orientation_serves_turned_copies_where_the_surroundings_turn_too() 
         assert hit is not None and hit.atoms.tolist() == [mover]
         np.testing.assert_allclose(hit.displacements, [0.5 * small @ turn], atol=1e-6)
     info = cache.take_step_info()
-    assert (info["turned_hits"], info["entries_without_turns"]) == (9, 0)
+    assert (info["turned_hits"], info["entries_without_turns"]) == (11, 0)
     assert (info["not_stored_duplicate"], info["entries"]) == (2, 3)
     info = caches["same"].take_step_info()
     assert (info["not_stored_duplicate"], info["entries"]) == (0, 3)
@@ -570,3 +573,257 @@ def test_any_orientation_picks_one_turn_whatever_the_atom_order(
             )
         )
     assert len(saddles) == 1
+
+
+def _cache(orientation: str, tol: float = 0.02) -> EventCache:
+    """Return an empty cache of the given orientation, 10 A sphere, no periodicity."""
+    return EventCache(
+        EventCacheConfig(
+            enabled=True, radius=10.0, orientation=orientation, position_tol=tol
+        ),
+        saddle_disp_thr=0.001,
+        cell=np.eye(3) * 40.0,
+        pbc=np.array([False, False, False]),
+    )
+
+
+def _sphere(positions: np.ndarray, species: np.ndarray) -> Sphere:
+    """Return a site whose atoms are indexed 0, 1, ..."""
+    positions = np.asarray(positions, dtype=float)
+    return Sphere(
+        indices=np.arange(len(positions)), positions=positions, species=species
+    )
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf], ids=["nan", "inf"])
+@pytest.mark.parametrize("where", ["final_displacement", "position"])
+@pytest.mark.parametrize("orientation", ["same", "any"])
+def test_a_value_that_is_not_finite_is_a_miss_and_is_not_stored(
+    orientation: str, where: str, bad: float
+) -> None:
+    """A lookup whose site has a NaN or inf position or final displacement misses, and an event with one (or a NaN or inf saddle displacement) is not stored, with no numpy warning.
+
+    The site is the stored sphere itself (a hit) with one value broken. A
+    NaN compared with a tolerance is False, so a NaN final-displacement
+    error passed the `COPY_ATOL` check and the broken site was a hit. The
+    refused stores are counted in `not_stored_not_finite`, which the step's
+    counts leave out while it is zero.
+
+    Gap: no examples-ratchet cell produces a NaN or inf; nothing else feeds
+    one to the cache.
+    """
+    positions = np.array([[0.0, 0, 0], [2, 0, 0], [0, 2, 0], [0, 0, 2]])
+    species = np.array(list("ABCD"))
+    field = 0.1 * positions
+    saddle = 0.5 * field
+    cache = _cache(orientation)
+    site = _sphere(positions, species)
+    cache.store(7, site, site.indices, field, saddle, barrier=0.65)
+    assert cache.lookup(7, site, site.indices, field) is not None
+    broken, broken_field = positions.copy(), field.copy()
+    if where == "position":
+        broken[1, 0] = bad
+    else:
+        broken_field[1, 0] = bad
+    broken_site = _sphere(broken, species)
+    broken_saddle = saddle.copy()
+    broken_saddle[1, 2] = bad
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert cache.lookup(7, broken_site, site.indices, broken_field) is None
+        info = cache.take_step_info()
+        assert (info["hits"], info["misses"]) == (1, 1)
+        assert "not_stored_not_finite" not in info
+        cache.store(8, broken_site, site.indices, broken_field, saddle, barrier=0.65)
+        cache.store(8, site, site.indices, field, broken_saddle, barrier=0.65)
+    info = cache.take_step_info()
+    assert (info["not_stored_not_finite"], info["stored"], info["entries"]) == (2, 0, 1)
+    assert 8 not in cache.entries
+
+
+def _twofold_noisy(seed: int) -> tuple:
+    """Return the stored event and site of the early-stop row (seed 6).
+
+    A centre, 22 random atoms 1 to 8 A out and their copies half a turn
+    about z, all moved 0.0005 A; the site is that turned by ODD, every atom
+    but the centre moved 0.013 A. The hop is 0.7 A along z; the saddle also
+    moves the first random atom.
+    """
+    rng = np.random.default_rng(seed)
+    side = rng.normal(size=(22, 3))
+    side *= np.linspace(1.0, 8.0, len(side))[:, None] / np.linalg.norm(
+        side, axis=1, keepdims=True
+    )
+    positions = np.vstack([np.zeros(3), side, side @ TWOFOLD])
+
+    def noise(amplitude: float) -> np.ndarray:
+        step = rng.normal(size=positions.shape)
+        step *= amplitude / np.linalg.norm(step, axis=1, keepdims=True)
+        step[0] = 0.0
+        return step
+
+    positions = positions + noise(0.0005)
+    there = positions @ ODD + noise(0.013)
+    field = np.zeros_like(positions)
+    field[0, 2] = 0.7
+    saddle = 0.5 * field
+    saddle[1] = [0.25, 0.13, 0.0]
+    return positions, field, saddle, there
+
+
+def test_any_orientation_picks_the_best_hit_when_a_whole_sphere_fit_gives_it() -> None:
+    """With `orientation = any` the hit picked is the best of every group of turns, also when only a whole-sphere fit, not ranked by the inner atoms, gives it.
+
+    Two groups of turns map the site, one per twofold copy, and put the
+    saddle's second atom on site atom 1 or on its copy, 23. Group 23's
+    candidates are the better on the inner atoms (0.0154 against 0.0156 A)
+    and its least-squares fit over the whole sphere is a hit at 0.014641 A;
+    group 1's is a hit at 0.014443 A. The search stopped after group 23, as
+    its hit was ahead of every remaining candidate's inner errors, though a
+    fit is a new turn that those do not bound. Each group's floors
+    (`Floors`) bound every turn that keeps its inner pairing, the fits
+    included, and keep group 1 in the search.
+
+    Gap: the examples ratchet's `any` variant is a lone vacancy whose turned
+    copies fit exactly; it has no two groups within 0.0002 A of each other.
+    """
+    positions, field, saddle, there = _twofold_noisy(6)
+    species = np.array(["Ni"] * len(positions))
+    cache = _cache("any")
+    stored = _sphere(positions, species)
+    cache.store(7, stored, stored.indices, field, saddle, barrier=0.65)
+    site = _sphere(there, species)
+    hit = cache.lookup(7, site, site.indices, field @ ODD)
+    assert hit is not None
+    assert hit.atoms.tolist() == [0, 1]
+    np.testing.assert_allclose(hit.displacements, saddle[[0, 1]] @ ODD, atol=2e-3)
+
+
+def _tolerance_edge(seed: int) -> tuple:
+    """Return the nine-atom stored event and site of the minimax rows.
+
+    Nine atoms of nine species, 2 A random spreads, with random final
+    displacements; the site is that turned by ODD, every atom but the centre
+    moved 0.018 A in a random direction and every final-displacement
+    component 0.0099 A either way: the planted turn is within both
+    tolerances.
+    """
+    rng = np.random.default_rng(seed)
+    positions = rng.normal(size=(9, 3)) * 2.0
+    positions[0] = 0.0
+    field = rng.normal(size=(9, 3)) * 2.0
+    shift = rng.normal(size=positions.shape)
+    shift *= 0.018 / np.linalg.norm(shift, axis=1, keepdims=True)
+    shift[0] = 0.0
+    there = positions @ ODD + shift
+    final = field @ ODD + rng.choice([-1.0, 1.0], size=field.shape) * 0.0099
+    return positions, field, there, final
+
+
+@pytest.mark.parametrize("mirrored", [False, True], ids=["rotation", "mirror"])
+@pytest.mark.parametrize("seed", [0, 2, 5])
+def test_any_orientation_serves_a_copy_only_a_minimax_turn_maps(
+    seed: int, mirrored: bool
+) -> None:
+    """With `orientation = any` a copy that some turn maps within the tolerances is a hit, though every least-squares fit misses, on the inner atoms or on the whole sphere.
+
+    Nine atoms (all inner), each moved 0.018 A and each final-displacement
+    component 0.0099 A: the least-squares fits miss by 1.28 to 2.33 times
+    the tolerances, and Lawson's re-weighting stalled outside them (seed
+    2), needed over a hundred steps (seed 5) or more than the eight it had
+    (seed 0).
+    The minimax fit is now linear programs on the largest error, tried on
+    any pairing that re-weighted fits do not show to have no hit. The site
+    is also mirrored through z. The hit's saddle is the stored one turned
+    by a turn within `COPY_ATOL` of the planted one on every component.
+
+    Gap: the examples ratchet's copies fit exactly; none is at the edge of
+    both tolerances.
+    """
+    positions, field, there, final = _tolerance_edge(seed)
+    turn = ODD @ MIRROR_Z if mirrored else ODD
+    if mirrored:
+        there, final = there @ MIRROR_Z, final @ MIRROR_Z
+    species = np.arange(len(positions))
+    cache = _cache("any")
+    stored = _sphere(positions, species)
+    cache.store(7, stored, stored.indices, field, 0.5 * field, barrier=0.65)
+    site = _sphere(there, species)
+    hit = cache.lookup(7, site, site.indices, final)
+    assert hit is not None
+    assert hit.atoms.tolist() == list(range(len(positions)))
+    np.testing.assert_allclose(
+        hit.displacements, 0.5 * field @ turn, atol=COPY_ATOL + 1e-6
+    )
+
+
+def test_any_orientation_serves_a_copy_only_a_whole_sphere_minimax_turn_maps() -> None:
+    """With `orientation = any` a copy whose inner atoms pass but whose whole sphere only a minimax turn maps is a hit.
+
+    35 atoms of 35 species, 1 to 8 A out; the site is that turned, each atom
+    moved 0.019 A round the z axis, the 18 nearest the centre one way and
+    the rest the other. The inner atoms pass a least-squares fit, but on the
+    whole sphere no least-squares fit is within 0.02 A; the planted turn is
+    (0.019 A). The whole-sphere check tried the least-squares fits only.
+
+    Gap: the examples ratchet's copies fit exactly; none is at the edge of
+    `position_tol` on the whole sphere.
+    """
+    turn = Rotation.from_rotvec([0.43, -0.32, 0.61]).as_matrix().T
+    rng = np.random.default_rng(0)
+    positions = rng.normal(size=(35, 3))
+    positions *= np.linspace(1.0, 8.0, 35)[:, None] / np.linalg.norm(
+        positions, axis=1, keepdims=True
+    )
+    positions[0] = 0.0
+    field = np.zeros_like(positions)
+    field[0] = [0.4, 0.1, -0.2]
+    planted = positions @ turn
+    round_z = np.cross(planted, [0.0, 0.0, 1.0])
+    round_z[0] = [0.0, 1.0, 0.0]
+    round_z /= np.linalg.norm(round_z, axis=1, keepdims=True)
+    round_z[0] = 0.0
+    round_z[:18] *= -1.0
+    species = np.arange(len(positions))
+    cache = _cache("any")
+    stored = _sphere(positions, species)
+    cache.store(7, stored, stored.indices, field, 0.5 * field, barrier=0.65)
+    site = _sphere(planted + 0.019 * round_z, species)
+    hit = cache.lookup(7, site, site.indices, field @ turn)
+    assert hit is not None
+    assert hit.atoms.tolist() == [0]
+    np.testing.assert_allclose(hit.displacements, 0.5 * field[[0]] @ turn, atol=1e-3)
+
+
+@pytest.mark.parametrize(
+    ("orientation", "turn"),
+    [("same", np.eye(3)), ("any", np.eye(3)), ("any", QUARTER)],
+    ids=["same", "any_unturned", "any_quarter"],
+)
+def test_an_atom_exactly_position_tol_from_its_partner_is_a_miss(
+    orientation: str, turn: np.ndarray
+) -> None:
+    """A site atom exactly `position_tol` (1/32 A, exact in binary) farther from the centre than its stored partner misses, and 1/64 A farther hits, with either orientation.
+
+    A hit pairs every atom closer than `position_tol`. With `any`, the site
+    atoms are first screened by their distance from the centre (the radial
+    pre-check, the lead atom's and the seed atoms' candidates), and every
+    screen keeps only differences below `position_tol`, as the pairing
+    does; with `same` the pairing alone decides.
+
+    Gap: the examples ratchet's copies fit to 1e-6 A; none sits on the
+    tolerance.
+    """
+    positions = np.array([[0.0, 0, 0], [2, 0, 0], [0, 3, 0], [0, 0, 4]])
+    species = np.array(list("ABCD"))
+    field = np.zeros_like(positions)
+    field[0] = [0.4, -0.1, 0.2]
+    cache = _cache(orientation, tol=1 / 32)
+    stored = _sphere(positions, species)
+    cache.store(7, stored, stored.indices, field, 0.5 * field, barrier=0.65)
+    for shift, served in ((1 / 32, False), (1 / 64, True)):
+        there = positions @ turn
+        there[1] *= 1.0 + shift / 2.0
+        site = _sphere(there, species)
+        hit = cache.lookup(7, site, site.indices, field @ turn)
+        assert (hit is not None) == served

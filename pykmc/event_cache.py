@@ -28,12 +28,14 @@ Each starting turn is checked on the atoms nearest the centre first. It
 pairs them with the nearest site atoms, and gives a few candidate turns: the
 starting turn itself, the least-squares fits (Kabsch, the starting turn's
 hand kept) of the positions alone and of the positions with the final
-displacements, and, when those miss by a little, a minimax fit (Lawson's
-re-weighting). A candidate that pairs the inner atoms within `position_tol`
-and their final displacements within `COPY_ATOL` is checked on the whole
-sphere, with the least-squares fits over the whole sphere as further
-candidates. A turn is a hit under the conditions of an unturned one, and
-the unturned entry is a candidate too.
+displacements, and, when none of those fits, a minimax fit (linear
+programs on the largest error), unless re-weighted fits show that no turn
+fits. A candidate that pairs the inner atoms within `position_tol` and
+their final displacements within `COPY_ATOL` is checked on the whole
+sphere, with the least-squares fits over the whole sphere (and, when none
+of those fits, a minimax fit over it) as further candidates. A turn is a
+hit under the conditions of an unturned one, and the unturned entry is a
+candidate too.
 
 Of all the hits, one is picked by a key that is a function of the geometry
 only, never of the order of the atoms: the largest position error, then the
@@ -41,14 +43,20 @@ largest final-displacement component error (both rounded to `ERROR_GRID`),
 rotations before mirrors, the turn's distance from no turn, the turned
 saddle (the moved atoms' turned positions and turned saddle displacements,
 rounded to `KEY_GRID` and sorted), then the turn (rounded to `TURN_GRID`).
-The candidates are checked on the whole sphere in the order of their
-errors on the inner atoms (then hand and distance from no turn), which the
-inner atoms keep on the whole sphere, and the search stops once the best
-hit is ahead of every unchecked candidate on those; the least-squares fits
-over the whole sphere come only with the candidates checked. An unturned
-pairing whose errors round to zero is picked at once, as no turn can beat
-it. Every step depends on the geometry only, so the pick does too; a value
-within rounding of half a grid step can still round either way.
+The candidates that share a pairing of the inner atoms and a hand form a
+group. The group of the best candidate (by its errors on the inner atoms,
+then hand and distance from no turn) is checked on the whole sphere first,
+then the others together, less those whose lower bounds (`Floors`: on the
+errors and the distance from no turn of any turn that keeps the group's
+inner pairing, the fits over the whole sphere included) put every hit
+they can give behind the best so far. So the hit picked is the best of all
+the groups'. An unturned pairing whose errors round to zero is picked at
+once, as no turn can beat it. Every step depends on the geometry only, so
+the pick does too; a value within rounding of half a grid step can still
+round either way.
+
+A lookup with a position or final displacement that is not finite (NaN or
+inf) is a miss, and such an event is not stored.
 
 The saddle displacements of a hit are the stored ones turned by it. An entry
 with no two atoms out of line with the centre has no seeds and gets no turns;
@@ -64,6 +72,7 @@ from typing import Iterable, Optional
 
 import ase.geometry
 import numpy as np
+from scipy.optimize import linprog
 from scipy.spatial import cKDTree
 
 from .config import EventCacheConfig
@@ -91,11 +100,20 @@ SEEDS = 3
 # A starting turn is checked first on the INNER atoms nearest the centre (and
 # the rest of that shell), and the atoms the final positions move.
 INNER = 18
-# The minimax fit is tried when the least-squares candidates miss the inner
-# atoms by less than LAWSON_REACH times the tolerances, for up to LAWSON_STEPS
-# re-weightings.
-LAWSON_REACH = 1.5
-LAWSON_STEPS = 8
+# The minimax fit is tried on a pairing (the inner atoms', or the whole
+# sphere's) that no other candidate fits, unless CERTIFY_STEPS re-weighted
+# fits show that no turn does: up to MINIMAX_STEPS linear programs, the first
+# within MINIMAX_TURN rad of the least-squares turn.
+CERTIFY_STEPS = 8
+MINIMAX_STEPS = 8
+MINIMAX_TURN = 0.05
+# The lower bounds on the errors of a group's hits (`Floors`): FLOOR_STEPS
+# re-weighted fits of the inner positions, and fits of the inner positions
+# with the final displacements weighted FLOOR_WEIGHTS times
+# (`position_tol` / `COPY_ATOL`)^2. FLOOR_SLACK (A) covers rounding.
+FLOOR_STEPS = 3
+FLOOR_WEIGHTS = (1.0, 1e2, 1e4)
+FLOOR_SLACK = 1e-12
 # The grids the pick rounds to: errors and the saddle in A, the turn bare.
 ERROR_GRID = 1e-4
 KEY_GRID = 1e-4
@@ -105,6 +123,35 @@ TURN_GRID = 1e-6
 def _grid(values: np.ndarray, step: float) -> np.ndarray:
     """Round `values` to the nearest multiple of `step`, as integer multiples."""
     return np.rint(np.asarray(values, dtype=float) / step).astype(np.int64)
+
+
+def _finite(*arrays: np.ndarray) -> bool:
+    """Return whether every value of every array is finite (no NaN or inf)."""
+    return all(np.all(np.isfinite(np.asarray(a, dtype=float))) for a in arrays)
+
+
+def _cross(vectors: np.ndarray) -> np.ndarray:
+    """Return the matrices (..., 3, 3) with ``_cross(v) @ w`` = v x w."""
+    x, y, z = np.moveaxis(vectors, -1, 0)
+    zero = np.zeros_like(x)
+    return np.stack(
+        [
+            np.stack([zero, -z, y], -1),
+            np.stack([z, zero, -x], -1),
+            np.stack([-y, x, zero], -1),
+        ],
+        -2,
+    )
+
+
+def _rotation(axis: np.ndarray) -> np.ndarray:
+    """Return the turn (row vectors) rotating by |axis| rad about `axis`."""
+    angle = float(np.linalg.norm(axis))
+    if angle == 0.0:
+        return np.eye(3)
+    k = _cross(axis / angle)
+    column = np.eye(3) + np.sin(angle) * k + (1.0 - np.cos(angle)) * (k @ k)
+    return column.T
 
 
 def _prefixes(
@@ -299,6 +346,9 @@ class Turns:
         The atoms a starting turn is checked on first: the INNER nearest the
         centre with the rest of their shell, and every atom the final
         positions move.
+    stiffness : float
+        The square root of the least eigenvalue of the sum of x^T x over the
+        inner atoms' positions x, A (:class:`Floors`).
 
     """
 
@@ -307,6 +357,7 @@ class Turns:
     lead: int
     reach: float
     inner: np.ndarray
+    stiffness: float = 0.0
 
 
 @dataclass
@@ -372,6 +423,199 @@ def _distinct(starts: np.ndarray, bounds: np.ndarray) -> tuple[np.ndarray, np.nd
     widest = np.zeros(groups[-1] + 1)
     np.maximum.at(widest, groups, bounds)
     return flat[new].reshape(-1, 3, 3), widest
+
+
+class Floors:
+    """Lower bounds on the prefixes of the hits of groups of starting turns.
+
+    A group's hits are turns of its hand that keep its pairing of the inner
+    atoms (`Turns.inner`), whatever pairs the other atoms: the candidates,
+    the least-squares and minimax fits over the whole sphere, and a re-fit
+    after pairing again. Over the m inner atoms (positions x, final
+    displacements f) and their site partners (y, g), a hit R with position
+    error P and final-displacement (component) error F has:
+
+    - P at least the weighted root mean square of |x R - y| under any
+      weights summing to one, so at least its least value over the turns,
+      which the weighted least-squares fit gives (uniform weights, then
+      FLOOR_STEPS - 1 of Lawson's re-weightings);
+    - J, the least value over the turns of the sum of |x R - y|^2 +
+      w |f R - g|^2, at most m P^2 + 3 k w F^2, where k inner atoms have a
+      final displacement in the entry or at the site (w: FLOOR_WEIGHTS
+      times (`position_tol` / `COPY_ATOL`)^2);
+    - R within (sqrt(m) P + sqrt(S)) / sqrt(l) (Frobenius) of the
+      least-squares turn R0 of the positions, whose sum of squares is S,
+      where l is the least eigenvalue of the sum of x^T x (`Turns.stiffness`
+      is sqrt(l)); so |R - 1| is at least |R0 - 1| less that.
+
+    The cheap bounds come first; the re-weighted fits and J only for the
+    groups those leave open.
+
+    Parameters
+    ----------
+    points, pushes : np.ndarray
+        The inner atoms' positions and final displacements, (m, 3).
+    targets, pulls : np.ndarray
+        The site's under each group's pairing, (g, m, 3).
+    hands : np.ndarray
+        +1 or -1 per group, (g,).
+    fits : tuple
+        The least-squares turns of the positions, and of the positions with
+        the final displacements weighted (`position_tol` / `COPY_ATOL`)^2,
+        (g, 3, 3) each.
+    stiffness : float
+        sqrt(l), A.
+    tol : float
+        `position_tol`, A.
+
+    """
+
+    def __init__(
+        self,
+        points: np.ndarray,
+        pushes: np.ndarray,
+        targets: np.ndarray,
+        pulls: np.ndarray,
+        hands: np.ndarray,
+        fits: tuple,
+        stiffness: float,
+        tol: float,
+    ) -> None:
+        self.points, self.pushes = points, pushes
+        self.targets, self.pulls, self.hands, self.fits = targets, pulls, hands, fits
+        self.stiffness = stiffness
+        self.atoms = len(points)
+        self.weights = np.array(FLOOR_WEIGHTS) * (tol / COPY_ATOL) ** 2
+        apart = np.linalg.norm(points @ fits[0] - targets, axis=2)
+        self.residual = np.sqrt(np.square(apart).sum(axis=1))
+        self.position = self.residual / np.sqrt(self.atoms)
+        self.refined = np.zeros(len(targets), dtype=bool)
+        self.turn = np.linalg.norm(fits[0] - np.eye(3), axis=(1, 2))
+        self.mirror = hands < 0
+        moving = np.any(pushes != 0.0, axis=1)[None, :] | np.any(pulls != 0.0, axis=2)
+        self.moving = moving.sum(axis=1)
+        self.combined = np.full((len(targets), len(self.weights)), np.nan)
+
+    def _refine(self, groups: np.ndarray) -> None:
+        """Raise the bound on P of `groups` by re-weighted fits."""
+        groups = groups[~self.refined[groups]]
+        if len(groups) == 0:
+            return
+        self.refined[groups] = True
+        points, targets = self.points, self.targets[groups]
+        apart = np.linalg.norm(points @ self.fits[0][groups] - targets, axis=2)
+        weights = np.full(apart.shape, 1.0 / self.atoms)
+        position = self.position[groups]
+        for _ in range(FLOOR_STEPS - 1):
+            weights = weights * apart
+            total = weights.sum(axis=1, keepdims=True)
+            weights = np.where(
+                total > 0.0, weights / np.where(total > 0.0, total, 1.0), 0.0
+            )
+            overlap = np.einsum("gm,ma,gmb->gab", weights, points, targets)
+            fit = _handed_fit(overlap, self.hands[groups])
+            apart = np.linalg.norm(points @ fit - targets, axis=2)
+            position = np.maximum(position, np.sqrt((weights * apart**2).sum(axis=1)))
+        self.position[groups] = position
+
+    def _fill(self, groups: np.ndarray) -> None:
+        """Compute J for `groups`."""
+        groups = groups[np.isnan(self.combined[groups, 0])]
+        if len(groups) == 0:
+            return
+        points, pushes = self.points, self.pushes
+        targets, pulls = self.targets[groups], self.pulls[groups]
+        overlap = np.einsum("ma,gmb->gab", points, targets)
+        overlap_field = np.einsum("ma,gmb->gab", pushes, pulls)
+        for i, weight in enumerate(self.weights):
+            fit = (
+                self.fits[1][groups]
+                if i == 0
+                else _handed_fit(overlap + weight * overlap_field, self.hands[groups])
+            )
+            value = np.square(points @ fit - targets).sum(axis=(1, 2))
+            value += weight * np.square(pushes @ fit - pulls).sum(axis=(1, 2))
+            self.combined[groups, i] = value
+
+    def _rows(self, prefix: tuple, groups: np.ndarray, field: bool) -> np.ndarray:
+        """Return the bounds on the prefixes of `groups`' hits, (k, 4) integers.
+
+        A hit whose position error rounds to `prefix`'s or less has P at
+        most half a grid step above it, which bounds F (when `field`) and
+        |R - 1|; a hit with a larger P is above `prefix` anyway.
+        """
+        reach = (prefix[0] + 0.5) * ERROR_GRID + FLOOR_SLACK
+        position = _grid(
+            np.maximum(self.position[groups] - FLOOR_SLACK, 0.0), ERROR_GRID
+        )
+        bound = np.zeros(len(groups))
+        moving = self.moving[groups]
+        # F matters only where the bound on P rounds to `prefix`'s
+        needed = field & (position == prefix[0]) & (moving > 0)
+        if np.any(needed):
+            self._fill(groups[needed])
+            spare = self.combined[groups[needed]] - self.atoms * reach**2
+            squared = spare / (3.0 * moving[needed][:, None] * self.weights)
+            bound[needed] = np.sqrt(np.clip(squared.max(axis=1), 0.0, None))
+        turn = np.zeros(len(groups))
+        if self.stiffness > 0.0:
+            spread = np.sqrt(self.atoms) * reach + self.residual[groups]
+            turn = self.turn[groups] - spread / self.stiffness
+        return np.column_stack(
+            [
+                position,
+                _grid(np.maximum(bound - FLOOR_SLACK, 0.0), ERROR_GRID),
+                self.mirror[groups],
+                _grid(np.maximum(turn - FLOOR_SLACK, 0.0), TURN_GRID),
+            ]
+        ).astype(np.int64)
+
+    def above(self, prefix: tuple, groups: np.ndarray) -> np.ndarray:
+        """Return, per group, whether every hit it can give has a prefix above `prefix`."""
+
+        def check(groups: np.ndarray, field: bool) -> np.ndarray:
+            rows = self._rows(prefix, groups, field)
+            return np.array([tuple(prefix) < tuple(row) for row in rows.tolist()])
+
+        above = check(groups, False)
+        if not np.all(above):
+            self._refine(groups[~above])
+            above[~above] = check(groups[~above], True)
+        return above
+
+
+@dataclass
+class Candidates:
+    """The candidate turns that pass a site's inner atoms, by group (:meth:`EventCache._inner`).
+
+    Attributes
+    ----------
+    turns : np.ndarray
+        (c, 3, 3).
+    owners : np.ndarray
+        Each candidate's group, (c,).
+    position_errors, field_errors : np.ndarray
+        On the inner atoms, A, (c,).
+    pairs : np.ndarray
+        Each group's pairing of the inner atoms, (g, m).
+    bounds : np.ndarray
+        Each group's widest starting-turn bound, A, (g,).
+    hands : np.ndarray
+        +1 or -1 per group, (g,).
+    fits : tuple
+        Each group's least-squares turns of the inner positions, and of
+        the inner positions with the final displacements, (g, 3, 3) each.
+
+    """
+
+    turns: np.ndarray
+    owners: np.ndarray
+    position_errors: np.ndarray
+    field_errors: np.ndarray
+    pairs: np.ndarray
+    bounds: np.ndarray
+    hands: np.ndarray
+    fits: tuple
 
 
 @dataclass
@@ -608,20 +852,24 @@ class EventCache:
         lengths = np.linalg.norm(entry.final_displacements, axis=1)
         radii = np.linalg.norm(entry.positions, axis=1)
         cut = np.sort(radii)[min(INNER, len(radii)) - 1] + self.position_tol
+        inner = np.flatnonzero((radii <= cut) | (lengths > self.saddle_disp_thr))
+        points = entry.positions[inner]
+        least = float(np.linalg.eigvalsh(points.T @ points)[0])
         return Turns(
             key=_radial_key(entry.positions, entry.species),
             seeds=_seeds(entry.positions, entry.species, self.position_tol),
             lead=int(_ordered_first((-np.round(lengths, 9),), entry.positions)[0]),
             reach=float(radii.max()),
-            inner=np.flatnonzero((radii <= cut) | (lengths > self.saddle_disp_thr)),
+            inner=inner,
+            stiffness=float(np.sqrt(max(least, 0.0))),
         )
 
     def _leads(self, entry: Entry, sphere: Sphere, field: np.ndarray) -> np.ndarray:
         """Return the site atoms that could pair with the entry's lead atom.
 
-        Its species, its distance from the centre within `position_tol`, and a
-        final displacement whose length is within sqrt(3) `COPY_ATOL` of the
-        lead's.
+        Its species, a distance from the centre less than `position_tol` from
+        the lead's (a hit pairs it closer than that), and a final
+        displacement whose length is within sqrt(3) `COPY_ATOL` of the lead's.
         """
         lead = entry.turns.lead
         length = np.linalg.norm(entry.final_displacements[lead])
@@ -629,7 +877,7 @@ class EventCache:
             (sphere.species == entry.species[lead])
             & (
                 np.abs(sphere.radii - np.linalg.norm(entry.positions[lead]))
-                <= self.position_tol
+                < self.position_tol
             )
             & (
                 np.abs(np.linalg.norm(field, axis=1) - length)
@@ -648,8 +896,9 @@ class EventCache:
         """Return the starting turns one seed gives at a site, (k, 3, 3).
 
         Each pair of site atoms with the species of the seed's atoms, their
-        distances from the centre within `position_tol` (so never the centre
-        itself), their distance apart within twice it, and the second far
+        distances from the centre less than `position_tol` from theirs (so
+        never the centre itself), their distance apart within twice it, and
+        the second far
         enough off the line through the centre and the first, gives a
         rotation and its mirror image. A turn is a (3, 3) orthogonal matrix
         applied to row vectors: site = entry @ turn. A turn is dropped unless
@@ -666,7 +915,7 @@ class EventCache:
             candidates.append(
                 np.flatnonzero(
                     (sphere.species == entry.species[atom])
-                    & (np.abs(sphere.radii - radius) <= tol)
+                    & (np.abs(sphere.radii - radius) < tol)
                     & (sphere.radii >= (SEED_TOLS - 1.0) * tol)
                 )
             )
@@ -782,31 +1031,137 @@ class EventCache:
         targets: np.ndarray,
         pulls: np.ndarray,
         hand: float,
+        start: Optional[np.ndarray] = None,
     ) -> Optional[np.ndarray]:
         """Return a turn of the given hand within the tolerances, or None.
 
-        Lawson's algorithm: the least-squares fit of `points` onto `targets`
-        and `pushes` onto `pulls`, each residual over its tolerance, with
-        each weight multiplied by its residual after every fit. The fits tend
-        to the turn with the smallest largest residual, which the plain least
-        squares of :meth:`_inner` can miss.
+        The turn makes the largest error least, by linear programs: about the
+        current turn, each distance of `points` from `targets` (over
+        `position_tol`, to first order) and each component difference of
+        `pushes` from `pulls` (over `COPY_ATOL`) is linear in a small
+        rotation, and the rotation within a trust region that makes the
+        largest least is taken if it lowers the largest exact error; if not,
+        the region shrinks. It stops at the first turn that is a hit, or after
+        MINIMAX_STEPS programs. Rows that cannot reach the largest within the
+        region are left out, and the rest are sorted by value, so the order
+        of the atoms matters only where rows tie to 1e-12. Starts from
+        `start`, or the least-squares fit of the positions with the final
+        displacements.
         """
         tol = self.position_tol
-        weights = np.ones((2, len(points)))
-        for _ in range(LAWSON_STEPS):
-            overlap = (points * weights[0][:, None]).T @ targets / tol**2
-            overlap += (pushes * weights[1][:, None]).T @ pulls / COPY_ATOL**2
-            turn = _handed_fit(overlap[None], np.array([hand]))[0]
-            apart = np.linalg.norm(points @ turn - targets, axis=1)
-            off = pushes @ turn - pulls
-            if apart.max() < tol and np.abs(off).max() <= COPY_ATOL:
+        if start is None:
+            overlap = points.T @ targets + (tol / COPY_ATOL) ** 2 * (pushes.T @ pulls)
+            start = _handed_fit(overlap[None], np.array([hand]))[0]
+
+        def measure(turn: np.ndarray) -> tuple:
+            moved, turned = points @ turn, pushes @ turn
+            residuals, off = moved - targets, turned - pulls
+            apart = np.linalg.norm(residuals, axis=1)
+            worst = max(apart.max() / tol, np.abs(off).max() / COPY_ATOL)
+            hit = apart.max() < tol and np.abs(off).max() <= COPY_ATOL
+            return moved, turned, residuals, off, apart, worst, hit
+
+        turn, radius = start, MINIMAX_TURN
+        moved, turned, residuals, off, apart, worst, hit = measure(turn)
+        for _ in range(MINIMAX_STEPS):
+            if hit:
                 return turn
-            weights *= np.stack([apart / tol, np.linalg.norm(off, axis=1) / COPY_ATOL])
-            total = weights.sum()
-            if total == 0.0:
+            # d(apart)/d(axis) = moved x unit residual; d(off)/d(axis) = -[turned]x
+            unit = residuals / np.where(apart > 0.0, apart, 1.0)[:, None]
+            slopes = np.concatenate(
+                [
+                    np.cross(moved, unit) / tol,
+                    -_cross(turned).reshape(-1, 3) / COPY_ATOL,
+                    _cross(turned).reshape(-1, 3) / COPY_ATOL,
+                ]
+            )
+            values = np.concatenate(
+                [apart / tol, off.ravel() / COPY_ATOL, -off.ravel() / COPY_ATOL]
+            )
+            spread = np.abs(slopes).sum(axis=1) * radius
+            keep = values + spread >= (values - spread).max()
+            slopes, values = slopes[keep], values[keep]
+            rows = np.lexsort(np.round(np.column_stack([values, slopes]), 12).T[::-1])
+            result = linprog(
+                [0.0, 0.0, 0.0, 1.0],
+                A_ub=np.column_stack([slopes[rows], -np.ones(len(rows))]),
+                b_ub=-values[rows],
+                bounds=[(-radius, radius)] * 3 + [(None, None)],
+                method="highs",
+            )
+            if result.status != 0:
                 return None
-            weights /= total
-        return None
+            trial = turn @ _rotation(result.x[:3])
+            measured = measure(trial)
+            if measured[5] < worst:
+                turn = trial
+                moved, turned, residuals, off, apart, worst, hit = measured
+                radius = min(2.0 * radius, 4.0 * MINIMAX_TURN)
+            else:
+                radius /= 4.0
+        return turn if hit else None
+
+    def _infeasible(
+        self,
+        points: np.ndarray,
+        pushes: np.ndarray,
+        targets: np.ndarray,
+        pulls: np.ndarray,
+        hands: np.ndarray,
+    ) -> np.ndarray:
+        """Return, per pairing, whether no turn of its hand is within the tolerances.
+
+        Under a hit every distance over `position_tol` is below 1, and every
+        final-displacement difference, over sqrt(3) `COPY_ATOL`, at most 1;
+        so is any weighted mean of their squares (weights summing to one),
+        and so the least of that mean over the turns, which the weighted
+        least-squares fit gives. Lawson's re-weighting (each weight times its
+        term) over CERTIFY_STEPS fits looks for a mean above 1. `points` and
+        `pushes` are (n, 3); `targets` and `pulls` (g, n, 3); `hands` (g,).
+        """
+        tol, field_tol = self.position_tol, np.sqrt(3.0) * COPY_ATOL
+        weights = np.ones((len(targets), 2, len(points)))
+        weights /= weights.sum(axis=(1, 2), keepdims=True)
+        beyond = np.zeros(len(targets), dtype=bool)
+        for _ in range(CERTIFY_STEPS):
+            overlap = np.einsum("gn,na,gnb->gab", weights[:, 0], points, targets)
+            overlap /= tol**2
+            overlap += np.einsum("gn,na,gnb->gab", weights[:, 1], pushes, pulls) / (
+                field_tol**2
+            )
+            fit = _handed_fit(overlap, hands)
+            terms = np.stack(
+                [
+                    np.linalg.norm(points @ fit - targets, axis=2) / tol,
+                    np.linalg.norm(pushes @ fit - pulls, axis=2) / field_tol,
+                ],
+                axis=1,
+            )
+            beyond |= (weights * terms**2).sum(axis=(1, 2)) > 1.0 + 1e-9
+            weights = weights * terms
+            total = weights.sum(axis=(1, 2), keepdims=True)
+            if np.all(beyond | (total[:, 0, 0] == 0.0)):
+                break
+            weights = np.where(
+                total > 0.0, weights / np.where(total > 0.0, total, 1.0), 0.0
+            )
+        return beyond
+
+    def _floors(
+        self, entry: Entry, sphere: Sphere, field: np.ndarray, found: Candidates
+    ) -> Floors:
+        """Return the lower bounds on the prefixes of the groups' hits (:class:`Floors`)."""
+        inner = entry.turns.inner
+        return Floors(
+            entry.positions[inner],
+            entry.final_displacements[inner],
+            sphere.positions[found.pairs],
+            field[found.pairs],
+            found.hands,
+            found.fits,
+            entry.turns.stiffness,
+            self.position_tol,
+        )
 
     def _inner(
         self,
@@ -815,7 +1170,7 @@ class EventCache:
         field: np.ndarray,
         starts: np.ndarray,
         bounds: np.ndarray,
-    ) -> Optional[tuple]:
+    ) -> Optional[Candidates]:
         """Check starting turns on the entry's inner atoms (`Turns.inner`).
 
         Each starting turn pairs the inner atoms with the nearest site atoms
@@ -823,13 +1178,12 @@ class EventCache:
         hand form a group, whose fits are the same. Candidates: the starting
         turns, each group's least-squares fits of the positions alone and of
         the positions with the final displacements, and its minimax fit
-        (:meth:`_minimax`) when none of those passes but one misses by less
-        than LAWSON_REACH times the tolerances.
+        (:meth:`_minimax`) when none of those passes and the group is not
+        shown to have no hit (:meth:`_infeasible`).
 
         Returns None, or the candidates that pair the inner atoms within
-        `position_tol` and `COPY_ATOL`: their turns (c, 3, 3), groups (c,) and
-        inner position and final-displacement errors (c,), (c,), with each
-        group's inner pairing (g, m) and bound (g,).
+        `position_tol` and `COPY_ATOL`, with their groups' pairings, bounds,
+        hands and fits (:class:`Candidates`).
         """
         tol = self.position_tol
         inner = entry.turns.inner
@@ -861,16 +1215,11 @@ class EventCache:
         targets, pulls = sphere.positions[group_pairs], field[group_pairs]
         overlap = np.einsum("ma,gmb->gab", points, targets)
         weight = (tol / COPY_ATOL) ** 2
-        turns = np.concatenate(
-            [
-                starts,
-                _handed_fit(overlap, group_hands),
-                _handed_fit(
-                    overlap + weight * np.einsum("ma,gmb->gab", pushes, pulls),
-                    group_hands,
-                ),
-            ]
+        combined = _handed_fit(
+            overlap + weight * np.einsum("ma,gmb->gab", pushes, pulls), group_hands
         )
+        fitted = _handed_fit(overlap, group_hands)
+        turns = np.concatenate([starts, fitted, combined])
         owners = np.concatenate([owner, np.arange(len(first)), np.arange(len(first))])
 
         def errors(turns: np.ndarray, owners: np.ndarray) -> tuple:
@@ -880,17 +1229,30 @@ class EventCache:
 
         position_errors, field_errors = errors(turns, owners)
         passed = (position_errors < tol) & (field_errors <= COPY_ATOL)
-        missed = np.full(len(first), np.inf)
-        np.minimum.at(
-            missed, owners, np.maximum(position_errors / tol, field_errors / COPY_ATOL)
-        )
-        missed[owners[passed]] = np.inf
+        open_groups = np.ones(len(first), dtype=bool)
+        open_groups[owners[passed]] = False
+        open_groups = np.flatnonzero(open_groups)
+        if len(open_groups):
+            open_groups = open_groups[
+                ~self._infeasible(
+                    points,
+                    pushes,
+                    targets[open_groups],
+                    pulls[open_groups],
+                    group_hands[open_groups],
+                )
+            ]
         extra = [
             (group, turn)
-            for group in np.flatnonzero(missed < LAWSON_REACH)
+            for group in open_groups
             if (
                 turn := self._minimax(
-                    points, pushes, targets[group], pulls[group], group_hands[group]
+                    points,
+                    pushes,
+                    targets[group],
+                    pulls[group],
+                    group_hands[group],
+                    combined[group],
                 )
             )
             is not None
@@ -911,103 +1273,210 @@ class EventCache:
             )
         if len(turns) == 0:
             return None
-        return turns, owners, position_errors, field_errors, group_pairs, widest
+        return Candidates(
+            turns=turns,
+            owners=owners,
+            position_errors=position_errors,
+            field_errors=field_errors,
+            pairs=group_pairs,
+            bounds=widest,
+            hands=group_hands,
+            fits=(fitted, combined),
+        )
 
     def _accept(
         self,
         entry: Entry,
         sphere: Sphere,
         field: np.ndarray,
-        pairing: np.ndarray,
+        pairings: np.ndarray,
         turns: np.ndarray,
-        hand: float,
-    ) -> list[Solution]:
-        """Return the best hits among `turns` and the least-squares fits on a pairing.
+        owners: np.ndarray,
+        hands: np.ndarray,
+    ) -> tuple[list[Solution], np.ndarray, np.ndarray]:
+        """Check turns on whole-sphere pairings; return the best hits.
 
-        The fits (of the positions alone, and of the positions with the final
-        displacements, :meth:`_refit`) keep the given hand. A turn is a hit
-        when every pair is closer than `position_tol` and no component of the
-        final displacements differs by more than `COPY_ATOL`. Of the hits,
-        those with the smallest prefix (:func:`_prefixes`) are returned.
+        `pairings` (h, n) pair every stored atom; `turns` (t, 3, 3) are
+        checked on the pairing `owners` (t,) gives, together with each
+        pairing's least-squares fits (of the positions alone, and of the
+        positions with the final displacements, :meth:`_refit`), which keep
+        its hand `hands` (h,). A turn is a hit when every pair is closer than
+        `position_tol` and no component of the final displacements differs
+        by more than `COPY_ATOL`. A pairing with no hit gets a minimax fit
+        (:meth:`_minimax`), unless it is shown to have none
+        (:meth:`_infeasible`).
+
+        Returns the hits with the smallest prefix (:func:`_prefixes`), whether
+        each pairing has a hit (h,), and the fits of the positions with the
+        final displacements (h, 3, 3).
         """
-        targets, pulls = sphere.positions[pairing], field[pairing]
-        overlap = entry.positions.T @ targets
-        weight = (self.position_tol / COPY_ATOL) ** 2
-        fits = _handed_fit(
-            np.stack(
-                [overlap, overlap + weight * (entry.final_displacements.T @ pulls)]
-            ),
-            np.array([hand, hand]),
+        tol = self.position_tol
+        count = len(pairings)
+        targets, pulls = sphere.positions[pairings], field[pairings]
+        overlap = np.einsum("na,hnb->hab", entry.positions, targets)
+        weight = (tol / COPY_ATOL) ** 2
+        combined = _handed_fit(
+            overlap
+            + weight * np.einsum("na,hnb->hab", entry.final_displacements, pulls),
+            hands,
         )
-        turns = np.concatenate([turns, fits])
-        apart = np.sqrt(
-            np.square(entry.positions @ turns - targets).sum(axis=2).max(axis=1)
-        )
+        turns = np.concatenate([turns, _handed_fit(overlap, hands), combined])
+        owners = np.concatenate([owners, np.arange(count), np.arange(count)])
         # Atoms with no final displacement on either side add no error
         moving = np.flatnonzero(
             np.any(entry.final_displacements != 0.0, axis=1)
-            | np.any(pulls != 0.0, axis=1)
+            | np.any(pulls != 0.0, axis=(0, 2))
         )
-        off = np.zeros(len(turns))
-        if len(moving):
-            off = np.abs(entry.final_displacements[moving] @ turns - pulls[moving]).max(
-                axis=(1, 2)
+        size = len(entry.species)
+        # Component-major (h, 3, n): one product turns every candidate
+        lined = np.ascontiguousarray(np.swapaxes(targets, 1, 2))
+
+        def errors(turns: np.ndarray, owners: np.ndarray) -> tuple:
+            moved = np.swapaxes(turns, 1, 2).reshape(-1, 3) @ entry.positions.T
+            apart = moved.reshape(len(turns), 3, size) - lined[owners]
+            apart *= apart
+            apart = np.sqrt((apart[:, 0] + apart[:, 1] + apart[:, 2]).max(axis=1))
+            off = np.zeros(len(turns))
+            if len(moving):
+                off = np.abs(
+                    entry.final_displacements[moving] @ turns - pulls[owners][:, moving]
+                ).max(axis=(1, 2))
+            return apart, off
+
+        apart, off = errors(turns, owners)
+        passed = (apart < tol) & (off <= COPY_ATOL)
+        found = np.zeros(count, dtype=bool)
+        found[owners[passed]] = True
+        open_groups = np.flatnonzero(~found)
+        if len(open_groups):
+            open_groups = open_groups[
+                ~self._infeasible(
+                    entry.positions,
+                    entry.final_displacements,
+                    targets[open_groups],
+                    pulls[open_groups],
+                    hands[open_groups],
+                )
+            ]
+        rescued = [
+            (group, turn)
+            for group in open_groups
+            if (
+                turn := self._minimax(
+                    entry.positions,
+                    entry.final_displacements,
+                    targets[group],
+                    pulls[group],
+                    hands[group],
+                    combined[group],
+                )
             )
-        hits = np.flatnonzero((apart < self.position_tol) & (off <= COPY_ATOL))
+            is not None
+        ]
+        if rescued:
+            groups = np.array([group for group, _ in rescued])
+            more = np.array([turn for _, turn in rescued])
+            apart_more, off_more = errors(more, groups)
+            hit = (apart_more < tol) & (off_more <= COPY_ATOL)
+            found[groups[hit]] = True
+            turns = np.concatenate([turns, more])
+            owners = np.concatenate([owners, groups])
+            apart = np.concatenate([apart, apart_more])
+            off = np.concatenate([off, off_more])
+            passed = np.concatenate([passed, hit])
+        hits = np.flatnonzero(passed)
         if len(hits) == 0:
-            return []
+            return [], found, combined
         # Only the hits with the smallest prefix can be picked
         prefixes = _prefixes(turns[hits], apart[hits], off[hits])
         least = prefixes[np.lexsort(prefixes.T[::-1])[0]]
-        return [
-            self._solution(entry, turns[i], pairing, (apart[i], off[i]), True, prefix)
+        solutions = [
+            self._solution(
+                entry, turns[i], pairings[owners[i]], (apart[i], off[i]), True, prefix
+            )
             for i, prefix in zip(hits, prefixes, strict=True)
             if np.array_equal(prefix, least)
         ]
+        return solutions, found, combined
 
     def _verify(
         self,
         entry: Entry,
         sphere: Sphere,
         field: np.ndarray,
-        turns: np.ndarray,
-        pairs: np.ndarray,
-        bound: float,
+        found: Candidates,
+        order: np.ndarray,
+        groups: np.ndarray,
     ) -> list[Solution]:
-        """Check one group's candidate turns on the whole sphere.
+        """Check some groups' candidate turns on the whole sphere.
 
-        The inner atoms keep the group's pairing `pairs`, so a candidate's
-        errors there are its inner errors; the other atoms pair with the
-        nearest site atoms within `bound` under the first of `turns`. If no
-        turn passes (:meth:`_accept`), the entry is paired again within
-        `position_tol` from the fit of the positions and final displacements,
-        and fitted once more.
+        The inner atoms keep each group's pairing, so a candidate's errors
+        there are its inner errors; the other atoms pair with the nearest
+        site atoms within the group's bound under its first candidate in
+        `order`. A group with no hit (:meth:`_accept`) is paired again within
+        `position_tol` from its fit of the positions and final displacements
+        and fitted once more, if the inner atoms keep their pairing (so the
+        group's floors hold). Returns the best hits.
         """
         inner = entry.turns.inner
-        outer = np.ones(len(entry.species), dtype=bool)
+        size = len(entry.species)
+        local = np.full(len(found.pairs), -1)
+        local[groups] = np.arange(len(groups))
+        mine = order[local[found.owners[order]] >= 0]
+        owner = local[found.owners[mine]]
+        firsts = mine[np.unique(owner, return_index=True)[1]]
+        outer = np.ones(size, dtype=bool)
         outer[inner] = False
-        pairing = np.empty(len(entry.species), dtype=int)
-        pairing[inner] = pairs
+        pairings = np.empty((len(groups), size), dtype=int)
+        pairings[:, inner] = found.pairs[groups]
+        ok = np.ones(len(groups), dtype=bool)
         if np.any(outer):
-            distances, found = sphere.tree.query(
-                entry.positions[outer] @ turns[0], distance_upper_bound=bound
+            bounds = found.bounds[groups]
+            distances, near = sphere.tree.query(
+                (entry.positions[outer] @ found.turns[firsts]).reshape(-1, 3),
+                distance_upper_bound=float(bounds.max()),
             )
-            if not np.all(np.isfinite(distances)):
-                return []
-            pairing[outer] = found
-        if np.bincount(pairing, minlength=len(sphere.species)).max() > 1:
+            ok &= np.all(distances.reshape(len(groups), -1) < bounds[:, None], axis=1)
+            near = np.minimum(near, len(sphere.species) - 1)
+            pairings[:, outer] = near.reshape(len(groups), -1)
+        ranked = np.sort(pairings, axis=1)
+        ok &= np.all(ranked[:, 1:] != ranked[:, :-1], axis=1)
+        ok &= np.all(sphere.species[pairings] == entry.species, axis=1)
+        if not np.any(ok):
             return []
-        if np.any(sphere.species[pairing] != entry.species):
-            return []
-        hand = float(np.sign(np.linalg.det(turns[0])))
-        solutions = self._accept(entry, sphere, field, pairing, turns, hand)
-        if solutions:
-            return solutions
-        turn = self._refit(entry, sphere, field, pairing, turns[0])
-        repaired = self._nearest(entry, sphere, turn, self.position_tol)
-        if repaired is None or np.array_equal(repaired[1], pairing):
-            return []
-        return self._accept(entry, sphere, field, repaired[1], turn[None], hand)
+        live = np.flatnonzero(ok)
+        renumber = np.full(len(groups), -1)
+        renumber[live] = np.arange(len(live))
+        kept = renumber[owner] >= 0
+        hands = found.hands[groups[live]]
+        solutions, hit, combined = self._accept(
+            entry,
+            sphere,
+            field,
+            pairings[live],
+            found.turns[mine[kept]],
+            renumber[owner[kept]],
+            hands,
+        )
+        for i in np.flatnonzero(~hit):
+            repaired = self._nearest(entry, sphere, combined[i], self.position_tol)
+            if repaired is None:
+                continue
+            pairing = repaired[1]
+            if np.array_equal(pairing, pairings[live[i]]) or not np.array_equal(
+                pairing[inner], pairings[live[i], inner]
+            ):
+                continue
+            solutions += self._accept(
+                entry,
+                sphere,
+                field,
+                pairing[None],
+                combined[i][None],
+                np.zeros(1, dtype=int),
+                hands[i : i + 1],
+            )[0]
+        return solutions
 
     def _pair_turned(
         self,
@@ -1021,13 +1490,14 @@ class EventCache:
 
         `unturned` is the entry as it stands, if it pairs. Every seed's
         starting turns are checked on the inner atoms (:meth:`_inner`); the
-        candidates are taken in the order of their prefix (:attr:`Solution.prefix`)
-        with the inner errors, which no hit of theirs can beat, as the inner
-        atoms keep their pairing on the whole sphere. Each candidate's group
-        is checked on the whole sphere (:meth:`_verify`) until the best hit's
-        prefix is below the next candidate's. The order is a function of the
-        geometry, so the hit picked is too. `site_key` is the sphere's
-        :func:`_radial_key`, if the caller has it.
+        groups are taken in the order of their best candidate (its prefix,
+        :attr:`Solution.prefix`, with the inner errors), and checked on the
+        whole sphere (:meth:`_verify`): the first group, then the others
+        together. A group is skipped when its floors (:class:`Floors`) put
+        every hit it can give above the best hit so far, so the hit picked
+        is the best of all the groups', a function of the geometry.
+        `site_key` is the sphere's :func:`_radial_key`, if the caller has
+        it.
         """
         best = unturned
         turns = entry.turns
@@ -1064,24 +1534,25 @@ class EventCache:
         checked = self._inner(entry, sphere, field, *_distinct(starts, bounds))
         if checked is None:
             return best
-        candidates, owners, position_errors, field_errors, pairs, widest = checked
-        flat = candidates.reshape(-1, 9)
-        prefixes = _prefixes(candidates, position_errors, field_errors)
+        flat = checked.turns.reshape(-1, 9)
+        prefixes = _prefixes(
+            checked.turns, checked.position_errors, checked.field_errors
+        )
         order = np.lexsort(
             (*flat.T[::-1], *_grid(flat, TURN_GRID).T[::-1], *prefixes.T[::-1])
         )
-        checked_groups = np.zeros(len(widest), dtype=bool)
-        for i in order:
-            if best is not None and best.prefix < tuple(prefixes[i].tolist()):
-                break
-            group = owners[i]
-            if checked_groups[group]:
+        owners = checked.owners[order]
+        pending = owners[np.sort(np.unique(owners, return_index=True)[1])]
+        # The first group alone (it often holds the hit picked), then the rest
+        floors = None
+        for groups in (pending[:1], pending[1:]):
+            if best is not None and len(groups):
+                if floors is None:
+                    floors = self._floors(entry, sphere, field, checked)
+                groups = groups[~floors.above(best.prefix, groups)]
+            if len(groups) == 0:
                 continue
-            checked_groups[group] = True
-            mine = order[owners[order] == group]
-            for solution in self._verify(
-                entry, sphere, field, candidates[mine], pairs[group], widest[group]
-            ):
+            for solution in self._verify(entry, sphere, field, checked, order, groups):
                 if best is None or solution < best:
                     best = solution
         return best
@@ -1135,9 +1606,13 @@ class EventCache:
         Returns
         -------
         Hit or None
+            None (a miss) also when a position or final displacement is not
+            finite.
 
         """
-        field = self.final_field(sphere, neighbors, final_displacements)
+        field = None
+        if _finite(sphere.positions, final_displacements):
+            field = self.final_field(sphere, neighbors, final_displacements)
         found = None if field is None else self._find(reference, sphere, field)
         if found is None:
             self.counts["misses"] += 1
@@ -1171,7 +1646,9 @@ class EventCache:
         below what the cache resolves and are left out (``stored_outer_dropped``
         counts the entries that left some out). A hit leaves those atoms at the
         minimum. The largest displacement outside the sphere is kept for the
-        step's counts.
+        step's counts. An event with a position, displacement or barrier that
+        is not finite (NaN or inf) is refused (``not_stored_not_finite``, in
+        the step's counts when not zero).
 
         Parameters
         ----------
@@ -1184,6 +1661,11 @@ class EventCache:
             The refined forward barrier, eV.
 
         """
+        if not _finite(
+            sphere.positions, final_displacements, saddle_displacements, barrier
+        ):
+            self.counts["not_stored_not_finite"] += 1
+            return
         field = self.final_field(sphere, neighbors, final_displacements)
         lengths = np.linalg.norm(saddle_displacements, axis=1)
         moved = np.flatnonzero(lengths > self.saddle_disp_thr)
@@ -1277,6 +1759,9 @@ class EventCache:
             # Entries now in the store that get no turns (no seeds: no two
             # atoms out of line with the centre): served as they stand only.
             info["entries_without_turns"] = sum(self.without_turns.values())
+        if self.counts["not_stored_not_finite"]:
+            # Events refused for a NaN or inf position, displacement or barrier
+            info["not_stored_not_finite"] = int(self.counts["not_stored_not_finite"])
         info["entries"] = len(self)
         info["largest_outside_displacement"] = round(self.largest_outside, 6)
         self.largest_outside = 0.0
