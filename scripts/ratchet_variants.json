@@ -209,6 +209,61 @@
       "seeds": [
         1
       ]
+    },
+    "Ni_fcc_4001at_sia+py_artn+event_cache+midpoint+audit": {
+      "about": "The Ni self-interstitial event cache run above with centre = midpoint. The centre sits about 0.9 A from the move atom and rcut is 9.35 A, so a 10 A sphere would leave rcut atoms outside: each event's radius is raised to rcut plus its centre's offset (about 10.25 A). It must store events and use them after step 1; without that floor it stores nothing. Hits over 2.5 meV are reported, not failed, as for the run above.",
+      "base": "Ni_fcc_4001at_sia",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True",
+          "centre": "midpoint"
+        }
+      },
+      "seeds": [
+        1
+      ],
+      "require": {
+        "min": {
+          "cache_stored": 1,
+          "cache_hits_after_step_1": 1
+        }
+      }
+    },
+    "Ni_fcc_4001at_sia+py_artn+event_cache+midpoint+mapped+audit": {
+      "about": "The midpoint run above with lookup_centre = mapped: a lookup cuts the site's sphere around the site's own centre, from the reference event mapped onto it, and atoms near the surface of either sphere may go unpaired. It must store events and use them after step 1. Hits over 2.5 meV are reported, not failed.",
+      "base": "Ni_fcc_4001at_sia",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True",
+          "centre": "midpoint",
+          "lookup_centre": "mapped"
+        }
+      },
+      "seeds": [
+        1
+      ],
+      "require": {
+        "min": {
+          "cache_stored": 1,
+          "cache_hits_after_step_1": 1
+        }
+      }
     }
   }
 }

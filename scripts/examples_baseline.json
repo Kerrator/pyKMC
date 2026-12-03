@@ -1194,6 +1194,206 @@
         }
       }
     },
+    "Ni_fcc_4001at_sia+py_artn+event_cache+midpoint+audit": {
+      "steps": 3,
+      "runs": 1,
+      "first_barrier": 0.2092,
+      "searches": 80,
+      "search_successes": 15,
+      "refinements": 48,
+      "refinement_successes": 48,
+      "counters": {
+        "energy_1": {
+          "value": -17800.4961897,
+          "tolerance": 1e-06,
+          "runs": 1
+        },
+        "k_ratio_1": {
+          "value": 7.991453,
+          "tolerance": 0.0001,
+          "runs": 1
+        },
+        "nmoved_1": {
+          "value": 41,
+          "tolerance": 0,
+          "runs": 1
+        },
+        "drmax_1": {
+          "value": 1.08,
+          "tolerance": 0.01,
+          "runs": 1
+        },
+        "force_calls_per_search": {
+          "value": 448.74,
+          "tolerance": 0.0,
+          "runs": 1
+        },
+        "refinement_attempts": {
+          "value": 48,
+          "tolerance": 0.0,
+          "runs": 1
+        },
+        "refinements_run": {
+          "value": 17,
+          "tolerance": 0.0,
+          "runs": 1
+        },
+        "cache_hits": {
+          "value": 7,
+          "tolerance": 0.0,
+          "runs": 1
+        },
+        "cache_misses": {
+          "value": 17,
+          "tolerance": 0.0,
+          "runs": 1
+        },
+        "cache_worst_audit_error": {
+          "value": 0.0004132,
+          "tolerance": 0.0001,
+          "runs": 1
+        }
+      },
+      "wall_seconds": 66.0,
+      "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 6 ranks",
+      "seeds": {
+        "1": {
+          "exact": true,
+          "first_barrier": 0.2092,
+          "record": {
+            "rows": [
+              "1 6.528514e-11 6.528514e-11 -17800.4961897 0.2092006 0 3.059032e-03 2.444611e-02 1.08 7.59 41",
+              "2 1.406947e-11 7.935461e-11 -17800.4960486 0.2093403 0 3.042539e-03 2.437127e-02 1.08 7.58 41",
+              "3 1.203336e-11 9.138798e-11 -17800.4961096 0.2092026 0 3.058790e-03 2.448702e-02 1.08 7.57 41"
+            ],
+            "searches": 80,
+            "search_successes": 15,
+            "refinements": 48,
+            "refinement_successes": 48,
+            "force_calls": 35899,
+            "cache": {
+              "hits": 7,
+              "misses": 17,
+              "stored": 17,
+              "stored_outer_dropped": 17,
+              "not_stored_outside": 0,
+              "not_stored_duplicate": 0,
+              "not_stored_full": 0,
+              "failed_cached": 0,
+              "purged": 0,
+              "audited": 7,
+              "audit_failed": 0,
+              "hits_after_step_1": 7,
+              "worst_audit_error": 0.00041320177479065023,
+              "entries": 17,
+              "largest_outside_displacement": 0.010179
+            },
+            "refinements_run": 17
+          },
+          "kept": true
+        }
+      }
+    },
+    "Ni_fcc_4001at_sia+py_artn+event_cache+midpoint+mapped+audit": {
+      "steps": 3,
+      "runs": 1,
+      "first_barrier": 0.2092,
+      "searches": 80,
+      "search_successes": 15,
+      "refinements": 48,
+      "refinement_successes": 48,
+      "counters": {
+        "energy_1": {
+          "value": -17800.4961897,
+          "tolerance": 1e-06,
+          "runs": 1
+        },
+        "k_ratio_1": {
+          "value": 7.991453,
+          "tolerance": 0.0001,
+          "runs": 1
+        },
+        "nmoved_1": {
+          "value": 41,
+          "tolerance": 0,
+          "runs": 1
+        },
+        "drmax_1": {
+          "value": 1.08,
+          "tolerance": 0.01,
+          "runs": 1
+        },
+        "force_calls_per_search": {
+          "value": 448.74,
+          "tolerance": 0.0,
+          "runs": 1
+        },
+        "refinement_attempts": {
+          "value": 48,
+          "tolerance": 0.0,
+          "runs": 1
+        },
+        "refinements_run": {
+          "value": 16,
+          "tolerance": 0.0,
+          "runs": 1
+        },
+        "cache_hits": {
+          "value": 8,
+          "tolerance": 0.0,
+          "runs": 1
+        },
+        "cache_misses": {
+          "value": 16,
+          "tolerance": 0.0,
+          "runs": 1
+        },
+        "cache_worst_audit_error": {
+          "value": 0.0004132,
+          "tolerance": 0.0001,
+          "runs": 1
+        }
+      },
+      "wall_seconds": 84.5,
+      "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 6 ranks",
+      "seeds": {
+        "1": {
+          "exact": true,
+          "first_barrier": 0.2092,
+          "record": {
+            "rows": [
+              "1 6.528514e-11 6.528514e-11 -17800.4961897 0.2092006 0 3.059032e-03 2.444611e-02 1.08 7.59 41",
+              "2 1.406947e-11 7.935461e-11 -17800.4960486 0.2093403 0 3.042539e-03 2.437127e-02 1.08 7.58 41",
+              "3 1.205350e-11 9.140812e-11 -17800.4961096 0.2092026 0 3.058790e-03 2.444611e-02 1.08 7.57 41"
+            ],
+            "searches": 80,
+            "search_successes": 15,
+            "refinements": 48,
+            "refinement_successes": 48,
+            "force_calls": 35899,
+            "cache": {
+              "hits": 8,
+              "misses": 16,
+              "stored": 16,
+              "stored_outer_dropped": 16,
+              "not_stored_outside": 0,
+              "not_stored_duplicate": 0,
+              "not_stored_full": 0,
+              "failed_cached": 0,
+              "purged": 0,
+              "audited": 8,
+              "audit_failed": 0,
+              "hits_after_step_1": 8,
+              "worst_audit_error": 0.00041320177479065023,
+              "entries": 16,
+              "largest_outside_displacement": 0.010179
+            },
+            "refinements_run": 16
+          },
+          "kept": true
+        }
+      }
+    },
     "cSi_511at_monovacancy": {
       "steps": 3,
       "runs": 19,
