@@ -1017,7 +1017,9 @@ class EventCacheConfig(BaseModel):
         default=0.02,
         gt=0.0,
         description="Angstroms. A hit pairs every stored atom with a current atom of "
-        "the same species within this distance, and leaves no current atom unpaired.",
+        "the same species within this distance, and leaves no current atom unpaired "
+        "(with lookup_centre = stored; 'mapped' lets atoms near a sphere's surface "
+        "go unpaired).",
     )
     centre: Literal["move_atom", "midpoint"] = Field(
         default="move_atom",
@@ -1030,9 +1032,12 @@ class EventCacheConfig(BaseModel):
         default="stored",
         description="Where a lookup centres the site's sphere: 'stored' = on each "
         "stored event's own centre, and every atom must pair; 'mapped' = on the "
-        "site's own centre, from the reference event mapped onto it, and an atom "
-        "within position_tol plus the distance between the two centres of a "
-        "sphere's surface may go unpaired.",
+        "site's own centre, from the reference event mapped onto it. The two "
+        "centres differ a little, so an atom within position_tol, plus the distance "
+        "between the two centres, plus the difference of the two radii, of its own "
+        "sphere's surface may go unpaired, if the event's final positions do not "
+        "move it and its saddle does not move it by more than position_tol. Centres "
+        "over 0.1 A apart do not pair.",
     )
     orientation: Literal["same"] = Field(
         default="same",

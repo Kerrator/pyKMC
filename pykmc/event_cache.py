@@ -1,8 +1,8 @@
 """Cache of refined events, keyed by the atoms around them (`[EventCache]`).
 
 When a refinement converges an event at a site, the cache keeps the species
-and positions of every atom within `radius` of the event's centre, relative to
-the move atom, with the saddle displacements and the barrier. Before a later
+and positions of every atom within the event's radius of its centre, relative
+to the move atom, with the saddle displacements and the barrier. Before a later
 refinement of the same reference event is submitted, the cache is asked for an
 entry whose atoms pair one to one with the atoms around the new site. On a hit
 the event goes into the active table with the cached saddle and barrier, and no
@@ -46,6 +46,11 @@ from .config import EventCacheConfig
 # their final displacements differs by more than this, in A: the tolerance
 # `pykmc.symmetries.unique_symmetries` tells copies apart with.
 COPY_ATOL = 1e-2
+# `lookup_centre = mapped`: a site's own centre further than this, in A, from an
+# entry's centre does not pair with it. Copies of one event at matching sites
+# have centres a few thousandths of an angstrom apart; other symmetric copies
+# of the event, about an angstrom.
+EDGE_CENTRE_LIMIT = 0.1
 
 
 @dataclass
@@ -115,7 +120,8 @@ class Entry:
         `centre = move_atom`.
     radius : float
         The sphere's radius, A: `radius`, or `rcut` plus the length of
-        `centre` if that is larger.
+        `centre` if that is larger. 0 = not set: such an entry pairs only
+        through :meth:`EventCache._pair`, which does not use it.
 
     """
 
@@ -139,7 +145,9 @@ class Hit:
     barrier : float
         The cached forward barrier, eV.
     atoms : np.ndarray
-        Full-system indices of the atoms the saddle displaces.
+        Full-system indices of the atoms the saddle displaces. With
+        `lookup_centre = mapped`, less those with no partner at the site
+        (:meth:`EventCache._pair_edge`).
     displacements : np.ndarray
         Their displacement from the current minimum to the saddle, (k, 3).
 
@@ -172,8 +180,9 @@ class EventCache:
     Raises
     ------
     ValueError
-        If the sphere is wider than half the cell along a periodic axis, so an
-        atom could pair with two of its images.
+        If a sphere of `radius` is wider than half the cell along a periodic
+        axis, so an atom could pair with two of its images. An event whose
+        raised radius is that wide is not stored (:meth:`_own`).
 
     """
 
@@ -267,7 +276,7 @@ class EventCache:
         position at the current minimum.
 
         None if the centre is out of reach: a radius or more from the move
-        atom, or set by an atom two radii or more from it.
+        atom, or set by an atom outside the atoms held around the site.
 
         Parameters
         ----------
@@ -401,7 +410,8 @@ class EventCache:
         own sphere's surface. The band is `position_tol`, plus the distance
         between the two centres, plus the difference of the two radii: an atom
         deeper than that has its partner inside the other sphere whatever the
-        offset between the centres. An unpaired atom counts as not moved on
+        offset between the centres. Centres more than `EDGE_CENTRE_LIMIT`
+        apart do not pair, so the band stays thin. An unpaired atom counts as not moved on
         the other side: its final displacement may not exceed `COPY_ATOL`,
         and an unpaired atom the saddle displaces by more than `position_tol`
         refuses the pairing (below that, a hit leaves it at the minimum, as
@@ -413,11 +423,10 @@ class EventCache:
             raise NotImplementedError(f"[EventCache] orientation = {self.orientation}")
         if len(entry.species) == 0 or len(sphere.species) == 0:
             return None
-        band = (
-            self.position_tol
-            + np.linalg.norm(centre - entry.centre)
-            + abs(radius - entry.radius)
-        )
+        apart = np.linalg.norm(centre - entry.centre)
+        if apart > EDGE_CENTRE_LIMIT or entry.radius <= 0:
+            return None
+        band = self.position_tol + apart + abs(radius - entry.radius)
         distances, pairing = sphere.tree.query(
             entry.positions, distance_upper_bound=self.position_tol
         )
