@@ -1009,7 +1009,7 @@ class KMC:
         backward row's than `refined_energy_thr` (``energy``), as a refined
         event is not stored then either. A row that is its own `idx_backward`
         is tried like any other, so one that is not its own reverse gives
-        ``no_match``.
+        ``energy`` or ``no_match``.
 
         Parameters
         ----------
