@@ -17,7 +17,7 @@ from .manager import Manager
 from .py_artn import RefineResult
 from .eventsearch.strategies.py_artn import py_artn_refine_options
 from .eventsearch.strategies.dimer import _then, movable_atom_indices
-from .event_cache import EventCache, Hit, Sphere
+from .event_cache import COPY_ATOL, EventCache, Hit, Sphere
 from types import SimpleNamespace
 from typing import Any, Optional
 from . import constants
@@ -233,6 +233,8 @@ class Refinement:
         # Refinements submitted to the engine, audits of cache hits excluded
         self.n_run = 0
         self._spheres: dict[int, Sphere] = {}
+        # With [EventCache] search: the step's event searches, by move atom
+        self._searched: dict[int, list[SimpleNamespace]] = {}
         if config.eventsearch.refine_style == "py_artn" and refine_seeds is None:
             raise ValueError("refine_style = py_artn needs the run's refinement seeds")
 
@@ -246,6 +248,11 @@ class Refinement:
 
         It stores the results of the event refinements in self.results.
 
+        With `[EventCache] search`, the step's successful event searches are
+        taken from the cache (``EventCache.searched``). Each is stored at its
+        own move atom, under the reference row and copy it is, just before
+        that atom's lookup (:meth:`_store_searched`).
+
         Parameters
         ----------
         df_reference_events : pd.DataFrame
@@ -258,6 +265,22 @@ class Refinement:
         """
         existing_pairs = existing_pairs or set()
         self.results = []
+        self._searched = {}
+        search_events = []
+        if self.event_cache is not None and self.event_cache.search:
+            search_events, self.event_cache.searched = self.event_cache.searched, []
+        for event in search_events:
+            if (
+                self.config.eventsearch.active_volume
+                and event.central_atom_index != event.move_atom_index
+            ):
+                # Its active volume is not the one a refinement of the move
+                # atom has, so its barrier is not that refinement's.
+                self.event_cache.search_not_stored("centre")
+                continue
+            self._searched.setdefault(int(event.move_atom_index), []).append(
+                SimpleNamespace(event=event, used=False)
+            )
 
         total_refinements, supposed_ktot = self.get_total_refinements_todo(
             df_reference_events
@@ -287,6 +310,12 @@ class Refinement:
                     all_futures.extend(futures)
                 else:
                     all_futures.append(futures)
+
+        if self.event_cache is not None and self.event_cache.search:
+            for searched in self._searched.values():
+                for _ in range(sum(not s.used for s in searched)):
+                    self.event_cache.search_not_stored("unmatched")
+            self.event_cache.release()
 
         # Get results and update values :
         for f in all_futures:
@@ -458,7 +487,97 @@ class Refinement:
             ctx["num_reference_event"],
             ctx["cached_barrier"],
             refined,
+            source=ctx["hit_source"],
         )
+
+    def _store_searched(
+        self,
+        at_idx: int,
+        dfevent: pd.Series,
+        neighbors: np.ndarray,
+        final_displacements: np.ndarray,
+        saddle_displacements: np.ndarray,
+        positions: np.ndarray,
+    ) -> None:
+        """Store the step's searches that found this copy of the event at this atom.
+
+        A search is this copy when its move atom is `at_idx`, no component of
+        its final displacements of the rcut atoms differs from the copy's by
+        more than `COPY_ATOL`, and no rcut atom of its saddle is further than
+        the cache's `position_tol` from the copy's. It is then offered to the
+        cache once, with the search's own saddle and barrier, unless it moves
+        no rcut atom by more than `position_tol` (not an event), an atom
+        of its initial minimum is further than `position_tol` from the step's
+        minimum (the search's barrier and saddle are measured from its own),
+        or its barrier is further from the reference row's than
+        `refined_energy_thr`.
+
+        Parameters
+        ----------
+        at_idx : int
+            The site.
+        dfevent : pd.Series
+            The reference event.
+        neighbors : np.ndarray
+            The site's rcut atoms.
+        final_displacements, saddle_displacements : np.ndarray
+            The copy's final and saddle positions on the site, less the
+            reference's mapped initial positions, (len(neighbors), 3).
+        positions : np.ndarray
+            The minimum the step starts from, full system.
+
+        """
+        for searched in self._searched.get(at_idx, ()):
+            event = searched.event
+            if searched.used:
+                continue
+            final = ase.geometry.find_mic(
+                (event.min2_positions - event.min1_positions)[neighbors],
+                self.system.cell,
+                pbc=True,
+            )[0]
+            if np.any(np.abs(final - final_displacements) > COPY_ATOL):
+                continue
+            saddle = ase.geometry.find_mic(
+                event.saddle_positions - event.min1_positions,
+                self.system.cell,
+                pbc=True,
+            )[0]
+            tolerance = self.event_cache.position_tol
+            if np.any(
+                np.linalg.norm(saddle[neighbors] - saddle_displacements, axis=1)
+                > tolerance
+            ):
+                continue
+            searched.used = True
+            if np.linalg.norm(final, axis=1).max() <= tolerance:
+                self.event_cache.search_not_stored("null")
+                continue
+            # Relative to the move atom: the search's positions are centred.
+            off_minimum = ase.geometry.find_mic(
+                (event.min1_positions - event.min1_positions[at_idx])
+                - (positions - positions[at_idx]),
+                self.system.cell,
+                pbc=True,
+            )[1]
+            if off_minimum.max() > tolerance:
+                self.event_cache.search_not_stored("minimum")
+                continue
+            if (
+                abs(event.dE_forward - dfevent["energy_barrier"])
+                > self.config.eventsearch.refined_energy_thr
+            ):
+                self.event_cache.search_not_stored("energy")
+                continue
+            self.event_cache.store(
+                int(dfevent["idx_ref"]),
+                self._sphere(at_idx, positions),
+                neighbors,
+                final_displacements,
+                saddle,
+                event.dE_forward,
+                source="search",
+            )
 
     def refine_single(
         self,
@@ -623,6 +742,14 @@ class Refinement:
 
                 else:  # we refine
                     if self.event_cache is not None:
+                        self._store_searched(
+                            at_idx,
+                            dfevent,
+                            neighbors,
+                            new_positions_final - mapped_initial,
+                            new_positions_saddle - mapped_initial,
+                            current_positions,
+                        )
                         hit = self.event_cache.lookup(
                             int(dfevent["idx_ref"]),
                             self._sphere(at_idx, current_positions),
@@ -705,6 +832,7 @@ class Refinement:
                             at_idx, hit, current_positions, total_energy
                         )
                         future_context[f]["cached_barrier"] = hit.barrier
+                        future_context[f]["hit_source"] = hit.source
 
                 # => Restore the system to its initial state
                 self.system.update_positions(current_positions)
