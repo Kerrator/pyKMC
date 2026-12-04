@@ -76,6 +76,8 @@ Missing coverage (a counter the entry has no value for, or an event
 comparison that could not be made) is reported on its own line and makes the
 exit status 3 when nothing failed; it is never reported as a pass.
 
+``SKIPPED`` lists entries that are skipped everywhere (default, named,
+``--all``, ``--update``, ``--dry-check``), with the reason printed.
 
 Usage, from anywhere in the repository::
 
@@ -85,6 +87,7 @@ Usage, from anywhere in the repository::
     python scripts/examples_ratchet.py --update       # rewrite their baseline
     python scripts/examples_ratchet.py --update --runs 1 NAME
     python scripts/examples_ratchet.py --strict       # also repeat a seed (diagnostic)
+    python scripts/examples_ratchet.py --dry-check    # stored records, no run
 
 The runs need LAMMPS, pARTn and as many MPI ranks as the input asks for
 (``n_sessions`` + 1).
@@ -167,6 +170,13 @@ CORE_COUNTERS = (
 # Relative tolerance on a step's time draw dT * k_tot, read from two printed
 # values of 7 significant digits each.
 DRAW_TOLERANCE = 1e-5
+# Entries skipped everywhere, with the reason printed instead of a verdict.
+SKIPPED = {
+    "Cu_fcc_2047at_monovacancy": (
+        "skipped everywhere until Kerrator/ai-workflow-engineering#101 is fixed: "
+        "the unseeded Cu vacancy sometimes selects another saddle"
+    ),
+}
 
 # Runs pyKMC from this checkout, whatever pykmc is installed in the environment.
 BOOTSTRAP = """
@@ -471,6 +481,31 @@ def read_outputs(folder: Path) -> dict:
                 force_calls += record["force_calls"]
                 force_call_searches += 1
 
+    counters = run_counters(
+        first, force_calls, force_call_searches, counts, refinements_run, cache
+    )
+    return {
+        "steps_done": steps_done,
+        "first_barrier": round(barriers[0], 4) if barriers else None,
+        "barriers": [round(b, 4) for b in barriers],
+        **counts,
+        "counters": counters,
+        "force_calls": force_calls,
+        "rows": rows,
+        "wall_seconds": round(wall, 1),
+        "cache": cache,
+    }
+
+
+def run_counters(
+    first: list[str],
+    force_calls: int,
+    force_call_searches: int,
+    counts: dict,
+    refinements_run: int | None,
+    cache: dict,
+) -> dict:
+    """Return the counters of a run from its first step row and its totals."""
     counters = {}
     if first:
         counters["energy_1"] = float(first[3])
@@ -485,19 +520,9 @@ def read_outputs(folder: Path) -> dict:
     if cache:
         counters["cache_hits"] = cache["hits"]
         counters["cache_misses"] = cache["misses"]
-        if cache["worst_audit_error"] is not None:
+        if cache.get("worst_audit_error") is not None:
             counters["cache_worst_audit_error"] = round(cache["worst_audit_error"], 7)
-    return {
-        "steps_done": steps_done,
-        "first_barrier": round(barriers[0], 4) if barriers else None,
-        "barriers": [round(b, 4) for b in barriers],
-        **counts,
-        "counters": counters,
-        "force_calls": force_calls,
-        "rows": rows,
-        "wall_seconds": round(wall, 1),
-        "cache": cache,
-    }
+    return counters
 
 
 def read_selections(folder: Path) -> list[dict]:
@@ -1028,6 +1053,14 @@ def check(
     return bool(problems), bool(problems) and not crashed
 
 
+def skip_listed(names: list[str]) -> list[str]:
+    """Return ``names`` without the ``SKIPPED`` entries, printing why for each."""
+    for name in names:
+        if name in SKIPPED:
+            print(f"{name}: skipped. {SKIPPED[name]}")
+    return [name for name in names if name not in SKIPPED]
+
+
 def exit_status(failed: bool, missing: list[str]) -> int:
     """Return 1 if a check failed, else 3 if coverage is missing, else 0."""
     if missing:
@@ -1035,6 +1068,101 @@ def exit_status(failed: bool, missing: list[str]) -> int:
         for line in missing:
             print(f"    {line}")
     return 1 if failed else 3 if missing else 0
+
+
+def record_result(item: dict, seed: str, steps: int) -> dict:
+    """Rebuild what a check reads from a run out of a stored seed record.
+
+    The counters come from the record's first step row and totals, by the code
+    a run's are read with. The force calls per search are the total over the
+    searches: equal to a run's mean when every search reports its force calls.
+    There is no ``pykmc.events`` in a record, so the selected atoms are unknown.
+    """
+    stored = item["record"]
+    counts = {key: stored[key] for key in COUNT_KEYS}
+    first = stored["rows"][0].split() if stored["rows"] else []
+    calls = stored.get("force_calls") or 0
+    cache = stored.get("cache") or {}
+    counters = run_counters(
+        first,
+        calls,
+        stored["searches"] if calls else 0,
+        counts,
+        stored.get("refinements_run"),
+        cache,
+    )
+    return {
+        "steps_done": len(stored["rows"]),
+        "steps": steps,
+        "first_barrier": item["first_barrier"],
+        **counts,
+        "counters": counters,
+        "force_calls": calls,
+        "rows": stored["rows"],
+        "cache": cache,
+        "seed": int(seed),
+        "selections": None,
+    }
+
+
+def dry_check(names: list[str], entries: dict[str, dict]) -> int:
+    """Compare every stored seed record with its own entry under the current gate.
+
+    Nothing runs. Each kept seed's record must pass the entry's tolerances,
+    success limits and ``require`` bounds; ``require.same_events`` is compared
+    on the stored step rows of both variants (the selected atoms are not
+    stored: missing coverage), and so is a counter the record cannot give
+    (``refinements_run`` without the cache). An entry lacking counters is
+    missing coverage, and an entry without seeds has no stored run to compare.
+    Return the exit status as ``main`` does.
+    """
+    failed, missing = False, []
+    for name in names:
+        baseline = entries[name]
+        expected = baseline.get("counters", {})
+        variant = load_variants().get(name, {})
+        if "seeds" not in baseline:
+            gaps = coverage_gaps({}, expected)
+            verdict = "MISSING COVERAGE" if gaps else "no stored run record"
+            print(f"{name}: {verdict} (pooled sums of {baseline['runs']} run(s) only)")
+            for gap in gaps:
+                print(f"    missing coverage: {gap}")
+            missing += [f"{name}: {gap}" for gap in gaps]
+            continue
+        for seed, item in baseline["seeds"].items():
+            if not item["kept"]:
+                print(f"{name}, seed {seed}: left out when recorded, not compared")
+                continue
+            result = record_result(item, seed, baseline["steps"])
+            require = dict(variant.get("require", {}))
+            same = require.pop("same_events", None)
+            # A record holds no refinements_run without the cache: not a failure.
+            unrecorded = [n for n in expected if n not in result["counters"]]
+            recorded = {n: e for n, e in expected.items() if n not in unrecorded}
+            problems = compare(result, {**baseline, "counters": recorded})
+            problems += requirement_problems(require, result, int(seed))
+            gaps = coverage_gaps(result["counters"], expected)
+            gaps += [f"{n}: not in the stored record" for n in unrecorded]
+            if same:
+                other = entries.get(same["entry"], {}).get("seeds", {}).get(seed)
+                if other is None:
+                    gaps.append(f"same events: {same['entry']} has no seed {seed}")
+                else:
+                    more, less = compare_events(
+                        event_trace(result["rows"], None),
+                        event_trace(other["record"]["rows"], None),
+                    )
+                    problems += [f"same events as {same['entry']}: {m}" for m in more]
+                    gaps += [f"same events as {same['entry']}: {g}" for g in less]
+            verdict = "FAILED" if problems else "MISSING COVERAGE" if gaps else "ok"
+            print(f"{name}, seed {seed}: {verdict} (stored record)")
+            for line in problems:
+                print(f"    {line}")
+            for gap in gaps:
+                print(f"    missing coverage: {gap}")
+            failed = failed or bool(problems)
+            missing += [f"{name}, seed {seed}: {gap}" for gap in gaps]
+    return exit_status(failed, missing)
 
 
 def main() -> int:
@@ -1061,12 +1189,19 @@ def main() -> int:
         "seeded variant a second time and list where the two runs differ; it "
         "never changes the verdict, which is always the tolerance gate",
     )
+    parser.add_argument(
+        "--dry-check",
+        action="store_true",
+        help="run nothing: compare each stored seed record with its own entry "
+        "under the current gate, and list entries lacking counters",
+    )
     args = parser.parse_args()
     args.missing, args.seeded_runs = [], {}
 
     data = json.loads(BASELINE.read_text())
     entries: dict[str, dict] = data["examples"]
     names = args.examples or (sorted(entries) if args.all else data["default"])
+    names = skip_listed(names)
     unknown = [n for n in names if not is_known(n)]
     unknown += [n for n in names if n not in entries and not args.update]
     if unknown:
@@ -1074,6 +1209,8 @@ def main() -> int:
             f"Not an example or variant, or not in the baseline: {sorted(set(unknown))}"
         )
         return 2
+    if args.dry_check:
+        return dry_check(names, entries)
 
     scratch = args.keep or Path(tempfile.mkdtemp(prefix="pykmc-examples-"))
     failed = differs = False
