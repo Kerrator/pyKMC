@@ -294,21 +294,24 @@ class EventSearchConfig(BaseModel):
     py_artn_force_backend: Literal["lammps", "rust"] = Field(
         default="lammps",
         description="Where Python ARTn searches and refinements get their forces: "
-        "'lammps' (the default) or 'rust', a single-core EAM evaluator in pyKMC that "
-        "must be built at install time with PYKMC_BUILD_RUST_EAM=1 (user guide, "
-        "'Python ARTn forces from Rust'). 'rust' supplies forces only to the Python "
-        "ARTn stages: searches with `style = py_artn` and refinements with "
-        "`refine_style = py_artn`, including the refinement's minimum energy. With "
+        "'lammps' (the default) or 'rust', an EAM evaluator in pyKMC (one force "
+        "worker by default; the optional environment variable "
+        "PYKMC_RUST_EAM_THREADS sets 1 to 1024) that must be built at install time "
+        "with PYKMC_BUILD_RUST_EAM=1 (user guide, 'Python ARTn forces from Rust'). "
+        "'rust' supplies forces only to the Python ARTn stages: searches with "
+        "`style = py_artn` and refinements with `refine_style = py_artn`, on the "
+        "full system including the refinement's minimum energy. With "
         "`refine_style = partn`, the default, refinement stays on pARTn and LAMMPS; "
         "the default is `refine_style = py_artn` instead, so refinement gets Rust "
         "forces too, when the active volume is enabled on a Kokkos GPU search "
-        "instance that can minimize under KOKKOS. "
-        "The refinement's pre-relaxation, the initial minimization and event "
-        "execution stay on LAMMPS. It needs "
+        "instance that can minimize under KOKKOS. The refinement's pre-relaxation, "
+        "the initial minimization and event execution stay on LAMMPS. It needs "
         "`style` or `refine_style` = py_artn, one species, `pair_style eam/alloy` "
         "with one `pair_coeff * * <file> <element>`, a fully periodic orthorhombic "
-        "cell with the potential cutoff plus 0.5 A under half its shortest edge, one "
-        "MPI rank per session, and `py_artn_forces` other than 'av'.",
+        "cell with the potential cutoff plus 0.5 A under half its shortest edge, "
+        "and one MPI rank per session. With `py_artn_forces = av` the active "
+        "volume, its pre-relaxation and the refinement's minimum energy (E_init) "
+        "stay on LAMMPS.",
     )
 
     @model_validator(mode="after")
@@ -1685,14 +1688,6 @@ class Config(BaseModel):
             raise ValueError(
                 f"{RUST_BACKEND} sets the forces of Python ARTn, and neither style "
                 "nor refine_style is py_artn"
-            )
-        if es.py_artn_forces == "av" or self.py_artn_force_region == "av":
-            # The explicit key too: with the active volume off it is unused today,
-            # and would take effect, unrefused, if the active volume were turned on.
-            raise ValueError(
-                f"{RUST_BACKEND} does not support py_artn_forces = av (the active "
-                "volume whose buffer atoms move; the default on a KOKKOS GPU search "
-                "instance): set py_artn_forces = full"
             )
         if self.lammps is None:
             raise ValueError(f"{RUST_BACKEND} reads the potential from [Lammps]")

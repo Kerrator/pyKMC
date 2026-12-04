@@ -10,15 +10,16 @@ refinement :func:`pykmc.py_artn.py_artn_refine`. With the worker option
 worker's leader rank. Refinement uses the same instance and force path when
 ``av_radii`` is given and starts from the active-volume pre-relaxation. With the
 worker option ``force_backend = "rust"`` both take their forces from the Rust EAM
-evaluator (:mod:`pykmc.engine.rust_eam`) on a single-rank worker.
+evaluator (:mod:`pykmc.engine.rust_eam`) on a single-rank worker, on the full
+system or, with ``av_radii``, on the same active volume.
 """
 
 from __future__ import annotations
 
 import ctypes
-from contextlib import closing
+from contextlib import closing, contextmanager
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Mapping, Optional, cast
+from typing import TYPE_CHECKING, Any, Iterator, Mapping, Optional, cast
 
 import numpy as np
 from ase.cell import Cell
@@ -95,9 +96,10 @@ class PyArtnSearchExtension(DimerSearchExtension):
         uses: pyKMC sets them from ASE's table, and an EAM file read by
         ``pair_coeff`` replaces them with its own. The worker option
         ``force_backend = "rust"`` (default ``"lammps"``) runs the search on the
-        Rust EAM evaluator instead (:meth:`_rust_search`); it ignores
-        ``reuse_neighbor_list``, and refuses ``eam_force_crop = True``,
-        ``av_radii`` and a multi-rank worker (:func:`_rust_worker_options`).
+        Rust EAM evaluator instead (:meth:`_rust_search`), on the active volume
+        with ``av_radii``; it ignores ``reuse_neighbor_list``, and refuses
+        ``eam_force_crop = True`` and a multi-rank worker
+        (:func:`_rust_worker_options`).
 
         Returns
         -------
@@ -134,6 +136,7 @@ class PyArtnSearchExtension(DimerSearchExtension):
                 central_atom,
                 seed,
                 search_options,
+                pbc=pbc,
             )
         comm = self.engine.comm
         if comm is not None and comm.Get_size() > 1:
@@ -201,7 +204,9 @@ class PyArtnSearchExtension(DimerSearchExtension):
         With the worker option ``force_backend = "rust"`` the pre-relaxation is
         the same, and the refinement and the start energy at ``positions`` use the
         Rust EAM evaluator (one for every attempt) in place of the search's force
-        path; it refuses ``av_radii`` and a multi-rank worker.
+        path; it refuses a multi-rank worker. With ``av_radii`` too, the
+        refinement uses the Rust evaluator on the active volume and the start
+        energy is still ``E_init`` from LAMMPS (:meth:`_av_refine`).
 
         Parameters
         ----------
@@ -264,6 +269,8 @@ class PyArtnSearchExtension(DimerSearchExtension):
                 seeds,
                 delr_sad_thr,
                 refine_options,
+                pbc=pbc,
+                rust=rust,
             )
         comm = self.engine.comm
         multi_rank = comm is not None and comm.Get_size() > 1
@@ -380,13 +387,31 @@ class PyArtnSearchExtension(DimerSearchExtension):
         central_atom: int,
         seed: int,
         options: dict[str, Any],
-    ) -> DimerResult:
+    ) -> Optional[DimerResult]:
         """Run one Python ARTn search on the Rust EAM evaluator (``force_backend``).
 
         The full cell, the atoms outside ``movable`` held as a fixed background.
         FIRE gets the potential file's mass, as LAMMPS sets it from the file.
+        With ``av_radii`` the search runs on the active volume instead, as
+        :meth:`_av_search` runs it.
         """
         _rust_worker_options(self.engine.comm, options)
+        av_radii = options.pop("av_radii", None)
+        if av_radii is not None:
+            av_frozen = options.pop("av_frozen", None)
+            return self._av_search(
+                av_radii,
+                positions,
+                types,
+                cell,
+                movable,
+                av_frozen,
+                central_atom,
+                seed,
+                options,
+                pbc=pbc,
+                rust=True,
+            )
         mask = _movable_mask(movable, len(positions))
         with closing(self._rust_query(cell, pbc, types, mask)) as query:
             return run_py_artn(
@@ -426,6 +451,9 @@ class PyArtnSearchExtension(DimerSearchExtension):
         central_atom: int,
         seed: int,
         options: dict[str, Any],
+        *,
+        pbc: list[bool] | np.ndarray,
+        rust: bool = False,
     ) -> Optional[DimerResult]:
         """Run one Python ARTn search on pARTn's active volume, on the leader rank.
 
@@ -447,6 +475,10 @@ class PyArtnSearchExtension(DimerSearchExtension):
         The result is mapped back to the full system: atoms beyond ``rmov + rbuff``
         keep their positions and get zero mode; energies are the active volume's.
 
+        With ``rust`` the LAMMPS instance still builds the active volume, and
+        the forces come from the Rust EAM evaluator on the same atoms and box
+        (:meth:`_av_forces`); ``options`` then hold no ``reuse_neighbor_list``.
+
         Raises
         ------
         ValueError
@@ -463,34 +495,37 @@ class PyArtnSearchExtension(DimerSearchExtension):
         cell = _av_cell(cell)
         mask = _movable_mask(movable, len(positions))
         rmov, rbuff = av_radii
-        reuse = bool(options.pop("reuse_neighbor_list"))
+        reuse = not rust and bool(options.pop("reuse_neighbor_list"))
         try:
             force_engine = self._av_engine(reuse)
             atom_map, _ = partn_search_AV(
                 force_engine, central_atom, positions, cell, types, rmov, rbuff
             )
-            core_mask, query = _av_force_path(
+            core_mask, zero_force = _av_masks(
+                positions, cell, atom_map, central_atom, rmov, mask, frozen
+            )
+            with self._av_forces(
                 force_engine,
-                positions,
                 cell,
+                pbc,
+                types,
                 atom_map,
-                central_atom,
-                rmov,
-                mask,
-                frozen,
-                reuse,
-            )
-            result = run_py_artn(
-                positions[atom_map],
-                cell,
-                np.ones(3, dtype=bool),
                 core_mask,
-                int(np.flatnonzero(atom_map == central_atom)[0]),
-                seed,
-                query,
-                masses=self._instance_masses(),
-                **options,
-            )
+                zero_force,
+                reuse,
+                rust,
+            ) as (query, masses):
+                result = run_py_artn(
+                    positions[atom_map],
+                    cell,
+                    np.ones(3, dtype=bool),
+                    core_mask,
+                    int(np.flatnonzero(atom_map == central_atom)[0]),
+                    seed,
+                    query,
+                    masses=masses,
+                    **options,
+                )
         except BaseException:
             self._drop_dedicated_engine()
             raise
@@ -519,6 +554,9 @@ class PyArtnSearchExtension(DimerSearchExtension):
         seeds: list[int],
         delr_sad_thr: float,
         options: dict[str, Any],
+        *,
+        pbc: list[bool] | np.ndarray,
+        rust: bool = False,
     ) -> Optional[RefineResult]:
         """Refine one saddle on pARTn's active volume, on the leader rank.
 
@@ -536,6 +574,9 @@ class PyArtnSearchExtension(DimerSearchExtension):
         and the barrier
         is ``E_sad - E_init``. The saddle is mapped back to the full system:
         atoms beyond ``rmov + rbuff`` keep their positions in ``positions``.
+        With ``rust`` the refiner's forces and ``E_sad`` come from the Rust EAM
+        evaluator as in :meth:`_av_search`; the active volume, the
+        pre-relaxation and ``E_init`` stay on LAMMPS.
 
         Raises
         ------
@@ -552,7 +593,7 @@ class PyArtnSearchExtension(DimerSearchExtension):
         cell = _av_cell(cell)
         mask = _movable_mask(movable, len(positions))
         rmov, rbuff = av_radii
-        reuse = bool(options.pop("reuse_neighbor_list"))
+        reuse = not rust and bool(options.pop("reuse_neighbor_list"))
         try:
             force_engine = self._av_engine(reuse)
             e_init, atom_map, _ = partn_refine_AV(
@@ -576,30 +617,33 @@ class PyArtnSearchExtension(DimerSearchExtension):
                 .reshape(-1, 3)
                 .copy()
             )
-            core_mask, query = _av_force_path(
+            core_mask, zero_force = _av_masks(
+                positions, cell, atom_map, central_atom, rmov, mask, frozen
+            )
+            with self._av_forces(
                 force_engine,
-                positions,
                 cell,
+                pbc,
+                types,
                 atom_map,
-                central_atom,
-                rmov,
-                mask,
-                frozen,
-                reuse,
-            )
-            result = run_refine(
-                start,
-                cell,
-                np.ones(3, dtype=bool),
                 core_mask,
-                int(np.flatnonzero(atom_map == central_atom)[0]),
-                seeds,
-                query,
-                delr_sad_thr=delr_sad_thr,
-                e_start=float(e_init),
-                masses=self._instance_masses(),
-                **options,
-            )
+                zero_force,
+                reuse,
+                rust,
+            ) as (query, masses):
+                result = run_refine(
+                    start,
+                    cell,
+                    np.ones(3, dtype=bool),
+                    core_mask,
+                    int(np.flatnonzero(atom_map == central_atom)[0]),
+                    seeds,
+                    query,
+                    delr_sad_thr=delr_sad_thr,
+                    e_start=float(e_init),
+                    masses=masses,
+                    **options,
+                )
         except BaseException:
             self._drop_dedicated_engine()
             raise
@@ -633,6 +677,50 @@ class PyArtnSearchExtension(DimerSearchExtension):
         self._force_engine_system = None
         return force_engine
 
+    @contextmanager
+    def _av_forces(
+        self,
+        force_engine: LammpsEngine,
+        cell: np.ndarray,
+        pbc: list[bool] | np.ndarray,
+        types: list[str] | np.ndarray,
+        atom_map: np.ndarray,
+        core_mask: np.ndarray,
+        zero_force: np.ndarray,
+        reuse: bool,
+        rust: bool,
+    ) -> Iterator[tuple[EnergyAndForces, np.ndarray]]:
+        """Yield the active volume's force query and the masses FIRE gets.
+
+        Without ``rust``, the query runs LAMMPS on the active volume the
+        instance holds (:func:`_av_lammps_query`) and the masses are the
+        instance's. With ``rust``, a Rust EAM evaluator of the same atoms in
+        the same box, with the caller's ``pbc`` (it refuses any but full
+        periodicity, which the active volume's box has), its mobile set
+        ``core_mask``: every atom
+        the core can move, the buffer included. Only the atoms the core never
+        moves (``[frozen_atoms]``) are its fixed background, so its frozen
+        terms hold whenever the core calls it; were a background atom moved,
+        the evaluator would rebuild from the positions it is given. Buffer
+        forces are computed, since buffer atoms move, then zeroed as LAMMPS's
+        ``setforce`` zeroes them. FIRE gets the potential file's mass.
+        """
+        if not rust:
+            yield (
+                _av_lammps_query(force_engine, zero_force, reuse),
+                self._instance_masses(),
+            )
+            return
+        evaluator = self._rust_query(cell, pbc, np.asarray(types)[atom_map], core_mask)
+        with closing(evaluator):
+
+            def query(x: np.ndarray) -> tuple[float, np.ndarray]:
+                energy, forces = evaluator(x)
+                forces[zero_force] = 0.0
+                return energy, forces
+
+            yield query, np.full(len(atom_map), evaluator.mass_amu)
+
     def _instance_masses(self) -> np.ndarray:
         """Return each atom's mass on the serial instance, amu, in pyKMC order."""
         lmp = self._force_engine.lmp
@@ -652,9 +740,9 @@ def _force_backend(options: dict[str, Any]) -> str:
 def _rust_worker_options(comm: Optional[MPI.Comm], options: dict[str, Any]) -> None:
     """Check a Rust-backend request and remove the LAMMPS instance's own options.
 
-    Refuses a multi-rank worker and ``av_radii``; the input checks refuse both
-    at start-up (:func:`pykmc.engine.rust_eam.check_force_backend` and
-    `Config`), so this guards a direct call. ``reuse_neighbor_list`` and
+    Refuses a multi-rank worker; the start-up check refuses it too
+    (:func:`pykmc.engine.rust_eam.check_force_backend`), so this guards a
+    direct call. ``reuse_neighbor_list`` and
     ``eam_force_crop`` belong to the LAMMPS search instance and are removed:
     either value of ``reuse_neighbor_list`` gives the same numbers, since the
     evaluator keeps its own neighbour list, while ``eam_force_crop = True``
@@ -662,8 +750,6 @@ def _rust_worker_options(comm: Optional[MPI.Comm], options: dict[str, Any]) -> N
     """
     if comm is not None and comm.Get_size() > 1:
         raise ValueError("The Rust force backend runs on a single-rank worker")
-    if options.get("av_radii") is not None:
-        raise ValueError("The Rust force backend does not support av_radii")
     for name in ("reuse_neighbor_list", "eam_force_crop"):
         value = options.pop(name, False)
         if not isinstance(value, (bool, np.bool_)):
@@ -693,8 +779,7 @@ def _av_cell(cell: Cell | np.ndarray) -> np.ndarray:
     return cell
 
 
-def _av_force_path(
-    force_engine: LammpsEngine,
+def _av_masks(
     positions: np.ndarray,
     cell: np.ndarray,
     atom_map: np.ndarray,
@@ -702,21 +787,29 @@ def _av_force_path(
     rmov: float,
     mask: np.ndarray,
     frozen: Optional[list[int] | np.ndarray],
-    reuse: bool,
-) -> tuple[np.ndarray, EnergyAndForces]:
-    """Return the core's movable mask on the active volume and its force query.
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the core's movable mask on the active volume and its zero-force mask.
 
     The buffer is found by the active volume's rule: beyond ``rmov`` of the
     central atom, minimum image. It sees zero force, as do atoms outside
     ``mask``. As under pARTn, the core still moves the buffer, but not its
-    atoms in ``frozen`` (full-system indices). When reuse is
-    enabled, LAMMPS updates its neighbor list on short steps.
+    atoms in ``frozen`` (full-system indices).
     """
     _, distance = minimum_image(positions[atom_map] - positions[central_atom], cell)
     buffer = np.abs(distance) > rmov
     in_movable = mask[atom_map] & ~buffer
-    zero_force = ~in_movable
+    held = np.isin(atom_map, [] if frozen is None else frozen)
+    return in_movable | (buffer & ~held), ~in_movable
 
+
+def _av_lammps_query(
+    force_engine: LammpsEngine, zero_force: np.ndarray, reuse: bool
+) -> EnergyAndForces:
+    """Return the force query on the active volume the LAMMPS instance holds.
+
+    Forces on ``zero_force`` are zeroed. When reuse is enabled, LAMMPS updates
+    its neighbor list on short steps.
+    """
     if reuse:
         configure_neighbor_reuse(force_engine)
     previous: Optional[np.ndarray] = None
@@ -749,8 +842,7 @@ def _av_force_path(
         forces[zero_force] = 0.0
         return energy, forces
 
-    held = np.isin(atom_map, [] if frozen is None else frozen)
-    return in_movable | (buffer & ~held), query
+    return query
 
 
 def _refine_core(

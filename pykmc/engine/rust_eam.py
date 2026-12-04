@@ -1,9 +1,10 @@
 """Python ARTn forces from the optional Rust EAM library.
 
 ``[EventSearch] py_artn_force_backend = rust`` gives Python ARTn's searches and
-refinements their forces from :class:`FixedBackgroundEAM`, a single-core
-evaluator of a one-element ``eam/alloy`` (setfl) potential on a fully periodic
-orthorhombic cell, instead of a LAMMPS instance. The evaluator lives in the
+refinements their forces from :class:`FixedBackgroundEAM`, an evaluator
+(single-core unless ``PYKMC_RUST_EAM_THREADS`` says otherwise) of a
+one-element ``eam/alloy`` (setfl) potential on a fully periodic orthorhombic
+cell, instead of a LAMMPS instance. The evaluator lives in the
 crate ``native/fixed-background-eam``, built into the ``pykmc`` package only
 when pyKMC is installed with ``PYKMC_BUILD_RUST_EAM=1``, and called through
 ctypes.
@@ -16,6 +17,10 @@ atom has moved more than half the skin, the pairs that touch movable atoms are
 listed again; when a background atom moves, the evaluator is rebuilt.
 
 :func:`check_force_backend` makes the start-up checks the input alone cannot.
+
+The environment variable ``PYKMC_RUST_EAM_THREADS`` (:func:`threads_from_environment`)
+sets the evaluator's native force workers; unset, it uses one. It is not an
+input key, so the input and ``pykmc.log`` are the same whatever it holds.
 """
 
 from __future__ import annotations
@@ -23,6 +28,7 @@ from __future__ import annotations
 import ctypes as ct
 import math
 import os
+import re
 import sys
 from collections.abc import Iterator
 from operator import index
@@ -37,12 +43,15 @@ __all__ = [
     "BUILD_VARIABLE",
     "COORDINATE_BOUND",
     "FixedBackgroundEAM",
+    "MAX_THREADS",
     "SKIN",
+    "THREADS_VARIABLE",
     "check_force_backend",
     "library_path",
     "missing_library_message",
     "potential_file_path",
     "read_setfl",
+    "threads_from_environment",
 ]
 
 #: Verlet skin of the evaluator's neighbour list, Å.
@@ -55,6 +64,12 @@ SKIN = 0.5
 COORDINATE_BOUND = 1e6
 #: Environment variable that builds the library at install time.
 BUILD_VARIABLE = "PYKMC_BUILD_RUST_EAM"
+#: Environment variable that sets the evaluator's force workers (default 1).
+THREADS_VARIABLE = "PYKMC_RUST_EAM_THREADS"
+#: Most force workers PYKMC_RUST_EAM_THREADS may ask for. A fixed bound, the
+#: same on every machine, so that a mistyped value cannot make the adapter
+#: allocate a counter per worker by the hundred million.
+MAX_THREADS = 1024
 # Must match setup.py's LIBRARY.
 LIBRARY_NAMES = {
     "darwin": "libfixed_background_eam.dylib",
@@ -113,6 +128,47 @@ def missing_library_message() -> Optional[str]:
         f"on PATH, e.g. `{BUILD_VARIABLE}=1 pip install -e .` in the pyKMC "
         "checkout (user guide, 'Python ARTn forces from Rust')."
     )
+
+
+def threads_from_environment() -> int:
+    """Return the force workers ``PYKMC_RUST_EAM_THREADS`` asks for: 1 if it is unset.
+
+    Set, it must be a positive integer in decimal digits, surrounding
+    whitespace allowed, at most :data:`MAX_THREADS`. An empty or
+    whitespace-only value is refused, not read as unset: a variable set to
+    nothing is more likely a mistake than a request for one worker. The
+    digits are checked before any conversion, so however long the value,
+    the error is this one.
+
+    Raises
+    ------
+    ValueError
+        Naming the variable and its value (cut short if long), if the value
+        is not a positive integer or is above :data:`MAX_THREADS`.
+
+    """
+    value = os.environ.get(THREADS_VARIABLE)
+    if value is None:
+        return 1
+    shown = (
+        repr(value)
+        if len(value) <= 32
+        else f"{value[:16]!r}... ({len(value)} characters)"
+    )
+    digits = value.strip()
+    significant = digits.lstrip("0")
+    if re.fullmatch(r"[0-9]+", digits, flags=re.ASCII) is None or not significant:
+        raise ValueError(
+            f"{THREADS_VARIABLE} must be a positive integer (the Rust EAM "
+            f"evaluator's force workers), not {shown}; unset it for one worker"
+        )
+    # Compare lengths first: int() of a very long string would raise its own error.
+    if len(significant) > len(str(MAX_THREADS)) or int(significant) > MAX_THREADS:
+        raise ValueError(
+            f"{THREADS_VARIABLE} = {shown} asks for more than {MAX_THREADS} force "
+            "workers, the most the Rust EAM evaluator takes"
+        )
+    return int(significant)
 
 
 def _bind(path: Path) -> ct.CDLL:
@@ -370,7 +426,8 @@ class FixedBackgroundEAM:
     skin : float
         Neighbour-list skin, Å.
     threads : int
-        Native force workers; 1 is the scalar path pyKMC uses.
+        Native force workers; 1, the scalar path, is pyKMC's default
+        (:meth:`from_config` reads ``PYKMC_RUST_EAM_THREADS``).
     neighbor_mode : {"local", "full"}
         After a skin breach, list again only the pairs that touch movable atoms
         ("local") or rebuild the whole evaluator ("full"). Both give the same
@@ -497,23 +554,30 @@ class FixedBackgroundEAM:
         types: Any,
         movable_mask: np.ndarray,
     ) -> FixedBackgroundEAM:
-        """Build the serial evaluator of the search potential named in `[Lammps]`.
+        """Build the evaluator of the search potential named in `[Lammps]`.
+
+        It has the force workers ``PYKMC_RUST_EAM_THREADS`` asks for, one if
+        it is unset (:func:`threads_from_environment`).
 
         Raises
         ------
         RuntimeError
             If the library is not built (the message names the build variable).
         ValueError
-            If the potential or the system is one it does not support.
+            If the potential or the system is one it does not support, or
+            ``PYKMC_RUST_EAM_THREADS`` is not a positive integer.
 
         """
         from ..config import rust_eam_potential
 
+        threads = threads_from_environment()
         potential, _element = rust_eam_potential(lammps_config)
         missing = missing_library_message()
         if missing is not None:
             raise RuntimeError(missing)
-        return cls(library_path(), potential, cell, pbc, types, movable_mask)
+        return cls(
+            library_path(), potential, cell, pbc, types, movable_mask, threads=threads
+        )
 
     def close(self) -> None:
         """Free the native handle; the next call builds a new one."""
@@ -706,6 +770,9 @@ def check_force_backend(config: Any, world_size: int) -> None:
     potential's element; a fully periodic orthorhombic cell; the cutoff plus
     :data:`SKIN` under half the shortest box length; and that the library
     loads and exports what the adapter calls (:func:`missing_library_message`).
+    ``PYKMC_RUST_EAM_THREADS`` is not checked here: it is read where each
+    evaluator is built (:meth:`FixedBackgroundEAM.from_config`), so a value
+    set on one rank only cannot make one rank fail before the others.
 
     Parameters
     ----------
