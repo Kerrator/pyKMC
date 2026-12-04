@@ -201,7 +201,7 @@
               "audit_failed": 0,
               "hits_after_step_1": 8,
               "worst_audit_error": 2.3832035367377102e-07,
-              "turned_hits": 7,
+              "turned_hits": 8,
               "entries_without_turns": 0,
               "entries": 2,
               "largest_outside_displacement": 0.006897
