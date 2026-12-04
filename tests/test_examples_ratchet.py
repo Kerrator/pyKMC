@@ -809,7 +809,7 @@ def test_a_failed_audit_off_run_is_missing_coverage_not_a_pass() -> None:
 def test_every_stored_record_passes_its_own_entry() -> None:
     """The dry check finds no stored seed record outside its own entry.
 
-    Reads the committed baseline. The default list exits 0. --all exits 3,
+    Reads the committed baseline. The smoke set exits 0. --all exits 3,
     missing coverage and no failure: the two legacy SIA entries have no
     counters, the Fe 6746 cache-off record holds no refinements_run, and
     stored records hold no pykmc.events for the audit comparison. EXPECTED TO
@@ -820,11 +820,11 @@ def test_every_stored_record_passes_its_own_entry() -> None:
     changed after they were recorded.
     """
     data = json.loads(ratchet.BASELINE.read_text())
-    default = ratchet.skip_listed(data["default"])
+    smoke = ratchet.skip_listed(data["smoke"])
     every = ratchet.skip_listed(sorted(data["examples"]))
 
-    assert "Cu_fcc_2047at_monovacancy" not in default + every
-    assert ratchet.dry_check(default, data["examples"]) == 0
+    assert "Cu_fcc_2047at_monovacancy" not in every
+    assert ratchet.dry_check(smoke, data["examples"]) == 0
     assert ratchet.dry_check(every, data["examples"]) == 3, "changes on re-record"
 
 

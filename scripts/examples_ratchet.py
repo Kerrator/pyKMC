@@ -106,6 +106,16 @@ has no stored run to compare: it prints "no stored run record" and counts as
 (``refinements_run``, ``cache_*``) is a note, not gated, and leaves the exit
 status alone.
 
+The baseline file names two sets. ``--smoke`` runs ``smoke``, one entry per
+code path, under a lighter verdict: a run fails if it does not finish, logs
+an error, breaks a hard check (frozen atoms, a ``require`` bound) or has a
+first barrier further than ``BARRIER_TOLERANCE`` from the baseline. Its
+success counts and counters are printed, never judged, ``require.same_events``
+is not run, and a run whose first event was not found (no event at step 1,
+or another first barrier) runs once more: a seeded entry with its next kept
+seed. ``--large`` runs ``large``, the production-size entries, under the full
+verdict. The default is every entry not in ``large``.
+
 ``SKIPPED`` lists entries that are skipped everywhere (default, named,
 ``--all``, ``--update``, ``--dry-check``), with the reason printed. A skip is
 not a verdict and leaves the exit status alone: naming only skipped entries
@@ -134,7 +144,9 @@ join only when a step wrote them (not zero), as the search one does.
 
 Usage, from anywhere in the repository::
 
-    python scripts/examples_ratchet.py                # the default examples
+    python scripts/examples_ratchet.py                # every example but the large set
+    python scripts/examples_ratchet.py --smoke        # one entry per code path
+    python scripts/examples_ratchet.py --large        # the production-size entries
     python scripts/examples_ratchet.py --all          # every baseline example
     python scripts/examples_ratchet.py NAME [NAME ...]  # examples or variants
     python scripts/examples_ratchet.py --update       # rewrite their baseline
@@ -877,10 +889,20 @@ def unbaselined(counters: dict, expected: dict) -> list[str]:
 
 def compare(result: dict, baseline: dict) -> list[str]:
     """List what a run did worse than its baseline entry."""
-    problems = []
+    return barrier_problems(result, baseline) + counter_problems(result, baseline)
+
+
+def barrier_problems(result: dict, baseline: dict) -> list[str]:
+    """List the first barrier if it is further than ``BARRIER_TOLERANCE`` off."""
     barrier, expected = result["first_barrier"], baseline["first_barrier"]
     if not finite(barrier, expected) or abs(barrier - expected) > BARRIER_TOLERANCE:
-        problems.append(f"first barrier {barrier} eV, baseline {expected} eV")
+        return [f"first barrier {barrier} eV, baseline {expected} eV"]
+    return []
+
+
+def counter_problems(result: dict, baseline: dict) -> list[str]:
+    """List the success counts and counters outside what the baseline allows."""
+    problems = []
     for kind, total_key, ok_key in (
         ("event searches", "searches", "search_successes"),
         ("refinements", "refinements", "refinement_successes"),
@@ -1456,6 +1478,38 @@ def check(
     return bool(problems), bool(problems) and not crashed
 
 
+def smoke_check(
+    name: str, baseline: dict, scratch: Path, args: argparse.Namespace
+) -> tuple[bool, bool]:
+    """Run an entry under the smoke verdict; return (failed, differs from baseline).
+
+    The verdict is the run's own problems and the first barrier; the counters
+    are printed as notes. A run whose first event was not found runs once
+    more, a seeded entry with its next kept seed (the same one if it has one).
+    A smoke failure never asks for ``--update``.
+    """
+    seeds = [int(s) for s, item in baseline.get("seeds", {}).items() if item["kept"]]
+    if "seeds" in baseline and not seeds:
+        gap = "no kept seed to run: every recorded seed was left out"
+        print(f"{name}: MISSING COVERAGE\n    missing coverage: {gap}")
+        args.missing.append(f"{name}: {gap}")
+        return False, False
+    tries = (seeds * 2)[:2] if seeds else [None, None]
+    for again, seed in enumerate(tries):
+        label = name + ("" if seed is None else f"_seed{seed}") + ("_again" * again)
+        result = run_example(
+            name, baseline["steps"], scratch / label, args.mpirun, args.timeout, seed
+        )
+        barrier = [] if result["problems"] else barrier_problems(result, baseline)
+        problems = result["problems"] or barrier
+        counters = [] if result["problems"] else counter_problems(result, baseline)
+        report(name, problems, [], result, [f"not judged: {c}" for c in counters])
+        if again or not (barrier or result.get("no_events")):
+            break
+        print("    first event not found: running it once more")
+    return bool(problems), False
+
+
 def shrink_notice(name: str, old: int | None, new: int) -> str | None:
     """Return the notice that a re-recorded entry keeps fewer runs than before."""
     if old is None or new >= old:
@@ -1469,6 +1523,11 @@ def skip_listed(names: list[str]) -> list[str]:
         if name in SKIPPED:
             print(f"{name}: skipped. {SKIPPED[name]}")
     return [name for name in names if name not in SKIPPED]
+
+
+def default_names(data: dict) -> list[str]:
+    """Return the default entries: every baseline entry not in the large set."""
+    return [name for name in sorted(data["examples"]) if name not in data["large"]]
 
 
 def exit_status(failed: bool, missing: list[str]) -> int:
@@ -1586,7 +1645,15 @@ def main() -> int:
     """Run the chosen examples, then compare them with the baseline or rewrite it."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("examples", nargs="*", help="example folders to run")
-    parser.add_argument("--all", action="store_true", help="run every baseline example")
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument("--all", action="store_true", help="run every baseline example")
+    which.add_argument(
+        "--smoke",
+        action="store_true",
+        help="run the smoke set: one entry per code path, judged by the run's own "
+        "problems and the first barrier only",
+    )
+    which.add_argument("--large", action="store_true", help="run the large set")
     parser.add_argument("--update", action="store_true", help="rewrite the baseline")
     parser.add_argument("--steps", type=int, help="steps to run, with --update")
     parser.add_argument(
@@ -1619,7 +1686,15 @@ def main() -> int:
 
     data = json.loads(BASELINE.read_text())
     entries: dict[str, dict] = data["examples"]
-    names = args.examples or (sorted(entries) if args.all else data["default"])
+    names = args.examples or (
+        sorted(entries)
+        if args.all
+        else data["smoke"]
+        if args.smoke
+        else data["large"]
+        if args.large
+        else default_names(data)
+    )
     names, asked = skip_listed(names), names
     if asked and not names:
         print(f"nothing to run: {', '.join(asked)} skipped; a skip is not a failure")
@@ -1638,7 +1713,8 @@ def main() -> int:
     failed = differs = False
     for name in names:
         if not args.update:
-            bad, different = check(name, entries[name], scratch, args)
+            checker = smoke_check if args.smoke else check
+            bad, different = checker(name, entries[name], scratch, args)
             failed, differs = failed or bad, differs or different
             continue
         steps = args.steps or entries.get(name, {}).get("steps", DEFAULT_STEPS)

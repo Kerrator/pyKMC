@@ -52,7 +52,9 @@ as that input asks for (`n_sessions` + 1: 8 for the shipped inputs, 6 for the va
 run with `scripts/examples_baseline.json`:
 
 ```bash
-python scripts/examples_ratchet.py              # the default entries (the Cu vacancy is skipped, see below)
+python scripts/examples_ratchet.py              # every entry but the large set (the Cu vacancy is skipped, see below)
+python scripts/examples_ratchet.py --smoke      # one entry per code path, lighter verdict (below)
+python scripts/examples_ratchet.py --large      # the three Fe 6,746-atom bivacancy entries
 python scripts/examples_ratchet.py --all        # every baseline entry, variants included
 python scripts/examples_ratchet.py --strict     # also repeat each seeded run once: a diagnostic, no verdict
 python scripts/examples_ratchet.py --dry-check  # run nothing: stored seed records against their own entries
@@ -73,6 +75,11 @@ baseline from at least two retained runs: for a seeded variant, at least two dis
 (a variant declaring three seeds keeps all three). A seeded check runs the first kept seed in that order.
 If the two runs of an N=2 update disagree on the first barrier, `--update` makes exactly one extra run (the next unused seed for a
 seeded variant) and keeps the two that agree; with no majority of the three it writes nothing and fails.
+
+`--smoke` runs the `smoke` list of the baseline file (pARTn, Python ARTn, dimer, event cache) and fails a run only if
+it does not finish, logs an error, breaks a hard check (frozen atoms, a variant's `require` bounds) or has a first
+barrier more than 0.005 eV from the baseline. Success counts and counters are printed, not judged. A run whose first
+event was not found runs once more, a seeded entry with its next kept seed.
 
 # Nickel systems : 
 

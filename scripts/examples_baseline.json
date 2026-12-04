@@ -6,14 +6,16 @@
     "A seeded variant stores each seed's record; 'exact' means two runs of that seed matched on every pykmc.out step row, every count and the total force calls. Its tolerances are measured across the seeds that agree on the first barrier ('runs' = number of seeds). 'platform' and 'exact' are information: a check compares the run with the tolerances on every platform. Entries written since 2026-12-04 also list their 'observations' (seed, first barrier, ranks, platform, kept); older entries without them still load.",
     "Ni_fcc_4000at_monovacancy+sia pools 17 runs (two recordings and two check runs) because its step-1 energy is bimodal: near-degenerate events at the same 0.217 eV barrier end about 1e-3 eV apart. With 5 runs the tolerance was too narrow; one more check run (1.4e-3 eV off, 1 of 20 runs seen) was outside even this, and passed on its second run."
   ],
-  "default": [
-    "Cu_fcc_2047at_monovacancy",
-    "Fe_bcc_1999at_monovacancy",
-    "Ni_fcc_2047at_monovacancy",
+  "smoke": [
     "cSi_511at_monovacancy",
     "Ni_fcc_2047at_monovacancy+py_artn",
-    "Ni_fcc_4000at_monovacancy+sia+py_artn",
-    "Ni_fcc_2047at_monovacancy+dimer"
+    "Ni_fcc_2047at_monovacancy+dimer",
+    "Fe_bcc_1999at_monovacancy+py_artn+event_cache+audit"
+  ],
+  "large": [
+    "Fe_bcc_6746at_bivacancies+py_artn",
+    "Fe_bcc_6746at_bivacancies+py_artn+event_cache",
+    "Fe_bcc_6746at_bivacancies+py_artn+event_cache+audit"
   ],
   "examples": {
     "Cu_fcc_2047at_monovacancy": {
