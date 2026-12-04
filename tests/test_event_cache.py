@@ -1112,8 +1112,11 @@ def test_a_reverse_entry_does_not_refuse_a_later_search_as_a_duplicate(
 
     A reverse entry is held at no site (``site`` None), so it pairs with
     every site and copy, and a search of the same event at its site used to
-    be refused as ``search_not_stored_duplicate``: the next step then served
-    the reverse barrier instead of the one just searched. Rows:
+    be refused as ``search_not_stored_duplicate``, so the search's barrier
+    was never kept. Stored, it serves its site and copy only while held, in
+    the step that searched it; after ``release()`` the reverse entry, first
+    in the row, serves again and the search entry stays as an unused
+    duplicate (the sibling test below). Rows:
 
     - the reverse entry, then a search of copy 0 at its site: stored;
     - once released, a second search of copy 0: a duplicate of the released

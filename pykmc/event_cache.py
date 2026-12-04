@@ -682,8 +682,10 @@ REVERSE_HIT_KEYS = (
     "reverse_hit_not_stored_full",
 )
 # Entry sources whose barrier is not a search's or refinement's at the site:
-# such an entry neither refuses a search as a duplicate nor wins a lookup over
-# a search held at that site (:meth:`EventCache.store`, :meth:`EventCache.lookup`)
+# such an entry does not refuse a search as a duplicate, and does not win a
+# lookup over a search while that search is held at the site, for that step;
+# after release() the first entry that pairs serves again, a reverse entry
+# stored first included (:meth:`EventCache.store`, :meth:`EventCache.lookup`)
 REVERSE_SOURCES = ("reverse", "reverse_hit")
 
 
@@ -1755,7 +1757,9 @@ class EventCache:
             When the first entry that pairs is a reverse one
             (`REVERSE_SOURCES`) and a search entry held at `sphere` for this
             `copy` pairs too, the search entry serves: its barrier is the one
-            searched at this site in this step.
+            searched at this site in this step. The preference lasts only
+            while the search is held; after :meth:`release`, the first entry
+            that pairs serves again (the reverse one, if stored first).
 
         Returns
         -------
@@ -1768,7 +1772,12 @@ class EventCache:
         if sphere.finite and _finite(sphere.positions, final_displacements):
             field = self.final_field(sphere, neighbors, final_displacements)
         found = None if field is None else self._find(reference, sphere, field, copy)
-        if self.search and found is not None and found[0].source in REVERSE_SOURCES:
+        if (
+            self.search
+            and field is not None
+            and found is not None
+            and found[0].source in REVERSE_SOURCES
+        ):
             searched = self._find(reference, sphere, field, copy, held=True)
             if searched is not None:
                 found = searched
@@ -1823,7 +1832,11 @@ class EventCache:
         zero). A search's entry is held at ``sphere`` until :meth:`release`.
         A reverse entry (``source`` ``"reverse"`` or ``"reverse_hit"``) is not
         a duplicate of a search offered later: its barrier was not searched or
-        refined at the site, and the search's should serve there.
+        refined at the site, so the search is stored and, while held, serves
+        its site and copy in that step (:meth:`lookup`). After :meth:`release`
+        the first entry that pairs serves again, so a reverse entry stored
+        before the search serves, and the search entry stays as an unused
+        duplicate.
 
         Parameters
         ----------
