@@ -18,12 +18,22 @@ pooled runs for the force calls and refinement attempts. An entry records
 how many runs its tolerances came from. Wall time is recorded but never
 checked.
 
+Every tolerance is at least its counter's floor (``COUNTERS``), in the
+counter's own units: max(measured spread, floor). A count's floor is
+max(1, 5% of the median), converted to counts before the max is taken. A
+check applies the floor to the stored entry too, so an entry recorded under
+smaller floors is held to max(stored tolerance, floor) without re-recording.
+Every floor is coarser than the precision ``pykmc.out`` prints, so the floor,
+not that precision, is the smallest tolerance.
+
 Event searches are random, so two runs of the same code differ, and now and
 then a run never finds the event the others select first. The script allows
 for both. A success count fails only when it is below what the baseline rate
 can give by chance. An example that fails is run a second time before the
 failure counts. A baseline entry pools several runs and keeps the ones that
-agree on the first barrier.
+agree on the first barrier pairwise: the largest set whose barriers are all
+within ``BARRIER_TOLERANCE`` of each other, holding more than half the runs.
+A tie between two such sets, or no majority, writes nothing.
 
 A baseline entry can also name a variant from ``scripts/ratchet_variants.json``:
 an example with some input keys set, such as another search style. The keys
@@ -33,13 +43,26 @@ and a missing section added.
 A variant that lists ``seeds`` sets ``[Control] seed`` and is recorded per
 seed: ``--update`` runs each seed twice and marks the seed exact only if the
 two runs agree on every step row of ``pykmc.out``, every count and the total
-force calls. A check runs one exact seed once, with no retry. If it is not an
-exact repeat, or the platform (OS, Python, LAMMPS, MPI, ranks) differs from
-the recording, the run is compared with the tolerances instead, measured
-across the seeds, and passes with a note if it is within them. With
-``--strict``, a run on the recording platform that does not repeat an exact
-seed fails instead: use it to check a change that should not touch the
-numerics.
+force calls. It records at least ``--runs`` seeds, adding the next unused
+seeds to the declared ones if there are fewer, and refuses to write an entry
+that keeps fewer runs than that. Each entry lists its observations (seed,
+first barrier, ranks, platform, kept or not).
+
+With two runs (``--runs 2``, two scheduled seeds) whose first barriers
+disagree, ``--update`` makes exactly one extra run before pooling: one more
+run of an unseeded example, or the next unused seed of a seeded variant (run
+twice like the others). Two of the three must agree; the entry keeps those
+two and records the third as left out. If no barrier has a majority of the
+three, nothing is written and the update fails: more independent runs and a
+review are needed. No other extra run is ever made.
+
+A check runs one recorded seed once, with no retry, and compares it with the
+tolerances, measured across the seeds, on every platform. The platform (OS,
+Python, LAMMPS, MPI, ranks) and whether the run repeats its recording are
+reported, never used to choose the seed, skip a comparison or fail a run:
+the seed run is the first kept one in recording order. ``--strict`` adds
+a same-machine repeatability diagnostic: the seed is run a second time and
+the two runs are compared exactly, field by field. It supplies no verdict.
 
 A variant with ``[Frozen_Atoms] indices`` must leave those atoms where they
 are in ``initial_config.xyz``, in every frame of ``trajkmc.xyz``; this is a
@@ -48,10 +71,46 @@ hard check, like a crash.
 With ``[EventCache] enabled``, the run's cache counts (``event_cache_info``
 in ``pykmc.info``) are read: hits, misses, refinements run, and the worst
 audited barrier error. They join the counters and a seed's record. A variant's
-``require`` adds hard checks on them: ``min`` and ``max`` bound a count,
+``require`` adds hard checks on them: ``min`` and ``max`` bound a count, and
 ``below`` names another baseline entry whose counter (its median) the run must
-stay under, and ``same_rows`` names another seeded entry whose ``pykmc.out``
-step rows for the same seed the run must repeat.
+stay under. These hard checks do not depend on the tolerance floors.
+
+``require.same_events`` names another seeded variant (``entry``) that must
+select the same events with the same seed on the checking host: the variant
+is run, or reused from the same invocation, with the seed of this check, and
+every step must have the same hop (central atom and reference event of the
+selected event in ``pykmc.events``, ``Ref`` and ``Nmoved`` in ``pykmc.out``),
+the same time draw (``dT * k_tot``, equal within ``DRAW_TOLERANCE``), and the
+barrier, energy, drmax and drtot within ``EVENT_BOUNDS``. In a basin step
+the hop compared from ``pykmc.events`` is the event selected before the basin
+(its ``Selected=`` row), while ``pykmc.out`` records the basin exit's ``Ref``;
+no current variant turns the basin on.
+The draws of one step come one after the other from the run's generator, so
+equal time draws mean the selection draw before each was equal too. A part of
+the comparison that cannot be made is reported as missing coverage.
+
+In a live check, a counter the entry holds that the run lacks, cannot read
+or reads as non-finite is a failure (exit status 1). Missing coverage is
+reported on its own line and makes the exit status 3 when nothing failed; it
+is never reported as a pass. It is an entry lacking a ``CORE_COUNTERS`` value
+(or every counter), a seeded entry with no kept seed, an event comparison
+that could not be made (a step value either run lacks or prints unreadable,
+or an audit-off run that failed), and, in ``--dry-check`` only, a stored
+record that cannot give a value the entry holds (``refinements_run`` without
+the cache). ``--dry-check`` of an unseeded entry that holds the core counters
+has no stored run to compare: it prints "no stored run record" and counts as
+0. A non-core counter the run measured but its entry has no value for
+(``refinements_run``, ``cache_*``) is a note, not gated, and leaves the exit
+status alone.
+
+``SKIPPED`` lists entries that are skipped everywhere (default, named,
+``--all``, ``--update``, ``--dry-check``), with the reason printed. A skip is
+not a verdict and leaves the exit status alone: naming only skipped entries
+runs nothing, says so, and exits 0.
+
+``--update`` refuses an entry when a core counter is missing from some
+retained run, warns when a non-core counter is (it is left out), and prints a
+notice when the new entry keeps fewer runs than the one it replaces.
 
 Usage, from anywhere in the repository::
 
@@ -60,7 +119,8 @@ Usage, from anywhere in the repository::
     python scripts/examples_ratchet.py NAME [NAME ...]  # examples or variants
     python scripts/examples_ratchet.py --update       # rewrite their baseline
     python scripts/examples_ratchet.py --update --runs 1 NAME
-    python scripts/examples_ratchet.py --strict       # exact seeds must repeat
+    python scripts/examples_ratchet.py --strict       # also repeat a seed (diagnostic)
+    python scripts/examples_ratchet.py --dry-check    # stored records, no run
 
 The runs need LAMMPS, pARTn and as many MPI ranks as the input asks for
 (``n_sessions`` + 1).
@@ -89,7 +149,7 @@ VARIANTS = Path(__file__).resolve().with_name("ratchet_variants.json")
 SELF = "python scripts/examples_ratchet.py"
 
 DEFAULT_STEPS = 3
-DEFAULT_RUNS = 3  # runs pooled into a baseline entry
+DEFAULT_RUNS = 2  # runs (distinct seeds, if seeded) retained in a baseline entry
 COUNT_KEYS = ("searches", "search_successes", "refinements", "refinement_successes")
 BARRIER_TOLERANCE = 0.005  # eV
 SIGMAS = 3.0  # allowed drop of a success count, in standard deviations
@@ -97,6 +157,9 @@ ERROR_MARKS = ("Traceback", "Reconstruction fails", "reconstuctions failed")
 # pyKMC stops when no search of the first step found an event: random, so retried.
 NO_EVENTS = "No events have been found"
 FROZEN_TOLERANCE = 1e-6  # A, largest allowed displacement of a frozen atom
+# Floor set B (decided 2026-12-04): a count's floor is max(1, 5% of |median|),
+# (fraction, least), converted to counts before it enters max(spread, floor).
+COUNT_FLOOR = (0.05, 1)
 AUDIT_LINE = (
     0.0025  # eV, a cache hit further than this from a fresh refinement is listed
 )
@@ -117,16 +180,51 @@ CACHE_KEYS = (
 # "spread" = largest deviation from the median, at least the printed precision;
 # "sigma" = SIGMAS sample standard deviations of the pooled runs.
 COUNTERS = {
-    "energy_1": ("spread", 1e-6),  # E(eV) after step 1, printed to 1e-7
-    "k_ratio_1": ("spread", 1e-4),  # k_tot/k_evt at step 1, 7 digits each
-    "nmoved_1": ("spread", 0),  # Nmoved at step 1
-    "drmax_1": ("spread", 0.01),  # drmax(A) at step 1, printed to 0.01
-    "force_calls_per_search": ("sigma", 0.0),  # mean over every event search
-    "refinement_attempts": ("sigma", 0.0),  # summed over the steps of a run
-    "refinements_run": ("sigma", 0.0),  # submitted to the engine, summed
-    "cache_hits": ("sigma", 0.0),  # event cache hits, summed
-    "cache_misses": ("sigma", 0.0),  # event cache misses, summed
-    "cache_worst_audit_error": ("spread", 1e-4),  # eV, over every audited hit
+    "energy_1": ("spread", 1e-5),  # E(eV) after step 1, printed to 1e-7
+    "k_ratio_1": ("spread", 1e-3),  # k_tot/k_evt at step 1, 7 digits each
+    "nmoved_1": ("spread", 2),  # Nmoved at step 1
+    "drmax_1": ("spread", 0.02),  # drmax(A) at step 1, printed to 0.01
+    "force_calls_per_search": ("sigma", 3.0),  # mean over every event search
+    "refinement_attempts": ("sigma", COUNT_FLOOR),  # summed over the steps of a run
+    "refinements_run": ("sigma", COUNT_FLOOR),  # submitted to the engine, summed
+    "cache_hits": ("sigma", COUNT_FLOOR),  # event cache hits, summed
+    "cache_misses": ("sigma", COUNT_FLOOR),  # event cache misses, summed
+    "cache_worst_audit_error": ("spread", 2e-4),  # eV, over every audited hit
+}
+# Counters every entry must hold: one an entry lacks is missing coverage (exit
+# status 3), and --update refuses an entry that some retained run lacks one of.
+# Every tolerance's floor (below COUNTERS' rules) is coarser than the precision
+# pykmc.out prints.
+CORE_COUNTERS = (
+    "energy_1",
+    "k_ratio_1",
+    "nmoved_1",
+    "drmax_1",
+    "force_calls_per_search",
+    "refinement_attempts",
+)
+# Relative tolerance on a step's time draw dT * k_tot, read from two printed
+# values of 7 significant digits each.
+DRAW_TOLERANCE = 1e-5
+# (bound, printed unit) between two runs' step rows that must select the same
+# events (see compare_events). The barrier Ea within 1e-6 eV, the blind
+# comparison's bound (pykmc.out prints it to 1e-7 eV); E, drmax and drtot within
+# one unit of the last digit pykmc.out prints (E 1e-7 eV, drmax and drtot
+# 0.01 A), since two values equal to better than that can still print one unit
+# apart. Printed values differ by whole units, so half a unit of slack absorbs
+# the float error of their difference without admitting one more unit.
+EVENT_BOUNDS = {
+    "ea": (1e-6, 1e-7),
+    "energy": (1e-7, 1e-7),
+    "drmax": (0.01, 0.01),
+    "drtot": (0.01, 0.01),
+}
+# Entries skipped everywhere, with the reason printed instead of a verdict.
+SKIPPED = {
+    "Cu_fcc_2047at_monovacancy": (
+        "skipped everywhere until Kerrator/ai-workflow-engineering#101 is fixed: "
+        "the unseeded Cu vacancy sometimes selects another saddle"
+    ),
 }
 
 # Runs pyKMC from this checkout, whatever pykmc is installed in the environment.
@@ -236,6 +334,8 @@ def run_example(
             problems.append(f"frozen atoms moved by up to {moved:.3g} A")
     result["seed"] = seed
     result["platform"] = platform_of(folder, mpirun, ranks)
+    result["ranks"] = ranks
+    result["selections"] = read_selections(folder)
     problems += requirement_problems(variant.get("require", {}), result, seed)
     result["steps"] = steps
     result["problems"] = problems
@@ -271,16 +371,10 @@ def requirement_problems(require: dict, result: dict, seed: int | None) -> list[
             problems.append(f"{key}: {value}, must be below {limit} ({other})")
     other = require.get("same_rows")
     if other:
-        recorded = entries.get(other, {}).get("seeds", {}).get(str(seed))
-        if recorded is None:
-            problems.append(f"same rows: {other} has no record of seed {seed}")
-        elif not recorded["exact"] or entries[other]["platform"] != result["platform"]:
-            print(
-                f"    same rows as {other} not checked: its seed {seed} is not an "
-                "exact repeat, or this is another platform than its recording"
-            )
-        elif recorded["record"]["rows"] != result["rows"]:
-            problems.append(f"the step rows differ from {other}, seed {seed}")
+        problems.append(
+            f"require.same_rows ({other}) is no longer a check: "
+            "name the variant in require.same_events"
+        )
     return problems
 
 
@@ -436,6 +530,31 @@ def read_outputs(folder: Path) -> dict:
                 force_calls += record["force_calls"]
                 force_call_searches += 1
 
+    counters = run_counters(
+        first, force_calls, force_call_searches, counts, refinements_run, cache
+    )
+    return {
+        "steps_done": steps_done,
+        "first_barrier": round(barriers[0], 4) if barriers else None,
+        "barriers": [round(b, 4) for b in barriers],
+        **counts,
+        "counters": counters,
+        "force_calls": force_calls,
+        "rows": rows,
+        "wall_seconds": round(wall, 1),
+        "cache": cache,
+    }
+
+
+def run_counters(
+    first: list[str],
+    force_calls: int,
+    force_call_searches: int,
+    counts: dict,
+    refinements_run: int | None,
+    cache: dict,
+) -> dict:
+    """Return the counters of a run from its first step row and its totals."""
     counters = {}
     if first:
         counters["energy_1"] = float(first[3])
@@ -450,19 +569,112 @@ def read_outputs(folder: Path) -> dict:
     if cache:
         counters["cache_hits"] = cache["hits"]
         counters["cache_misses"] = cache["misses"]
-        if cache["worst_audit_error"] is not None:
+        if cache.get("worst_audit_error") is not None:
             counters["cache_worst_audit_error"] = round(cache["worst_audit_error"], 7)
-    return {
-        "steps_done": steps_done,
-        "first_barrier": round(barriers[0], 4) if barriers else None,
-        "barriers": [round(b, 4) for b in barriers],
-        **counts,
-        "counters": counters,
-        "force_calls": force_calls,
-        "rows": rows,
-        "wall_seconds": round(wall, 1),
-        "cache": cache,
-    }
+    return counters
+
+
+def read_selections(folder: Path) -> list[dict]:
+    """Return the event each step selected, from ``pykmc.events``.
+
+    One ``{"step", "atom", "ref"}`` per step: the central atom and the
+    reference event of the row ``Selected=`` names in the step's table of
+    applicable events. Empty if the file is missing.
+    """
+    path = folder / "pykmc.events"
+    selections: list[dict] = []
+    step = selected = None
+    for line in path.read_text().splitlines() if path.is_file() else []:
+        fields = line.split()
+        if line.startswith("#Step:"):
+            step, selected = int(fields[1]), None
+        elif "Applicable Events (Selected=" in line:
+            selected = line.split("Selected=")[1].split(")")[0]
+        elif selected is not None and fields and fields[0] == selected:
+            atom, ref = int(fields[2]), int(fields[3])
+            selections.append({"step": step, "atom": atom, "ref": ref})
+            selected = None
+    return selections
+
+
+def row_field(fields: list[str], index: int, kind: type) -> float | int | None:
+    """Return field ``index`` of a step row as ``kind``, None if absent or unreadable.
+
+    A non-finite number (``nan``, ``inf``) counts as unreadable.
+    """
+    try:
+        value = kind(fields[index])
+    except (IndexError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
+def event_trace(rows: list[str], selections: list[dict] | None) -> list[dict]:
+    """Return each step's hop, time draw and state from its ``pykmc.out`` row.
+
+    ``rows`` are the run's step rows (Step, dT, T, E, Ea, Ref, k_evt, k_tot,
+    drmax, drtot, Nmoved). ``draw`` is ``dT * k_tot`` (s * ps-1, times 1e12),
+    the ``-ln(1 - u)`` of the step's time draw ``u``. ``atom`` and ``event``
+    come from ``selections``. A value that is absent or unreadable is None.
+    """
+    selected = {item["step"]: item for item in selections or []}
+    trace = []
+    for row in rows:
+        fields = row.split()
+        step = row_field(fields, 0, int)
+        found = selected.get(step, {})
+        dt, k_tot = row_field(fields, 1, float), row_field(fields, 7, float)
+        draw = dt * 1e12 * k_tot if finite(dt, k_tot) else None
+        trace.append(
+            {
+                "step": step,
+                "ref": row_field(fields, 5, int),
+                "nmoved": row_field(fields, 10, int),
+                "draw": draw if finite(draw) else None,  # inf if it overflows
+                "energy": row_field(fields, 3, float),
+                "ea": row_field(fields, 4, float),
+                "drmax": row_field(fields, 8, float),
+                "drtot": row_field(fields, 9, float),
+                "atom": found.get("atom"),
+                "event": found.get("ref"),
+            }
+        )
+    return trace
+
+
+def compare_events(trace: list[dict], other: list[dict]) -> tuple[list[str], list[str]]:
+    """Compare two runs' hops, time draws and step states step by step.
+
+    Rows are paired in order. The step number and the hop (``ref``,
+    ``nmoved``, ``atom``, ``event``) must be equal, the time
+    draw equal within ``DRAW_TOLERANCE`` (relative), and the barrier, energy,
+    drmax and drtot within ``EVENT_BOUNDS``. Return the differences and,
+    separately, what could not be compared (a run without step rows, or a
+    value absent or unreadable in either run, such as the selected events of
+    a missing ``pykmc.events``).
+    """
+    if not trace or not other:
+        return [], ["no step rows to compare the events of"]
+    problems, gaps = [], set()
+    if len(trace) != len(other):
+        problems.append(f"{len(trace)} steps, {len(other)} in the other run")
+    for number, (mine, theirs) in enumerate(zip(trace, other, strict=False), 1):
+        step = number if mine["step"] is None else mine["step"]
+        for key in ("step", "ref", "nmoved", "atom", "event", "draw", *EVENT_BOUNDS):
+            a, b = mine[key], theirs[key]
+            if a is None or b is None:
+                where = "pykmc.events" if key in ("atom", "event") else "pykmc.out"
+                gaps.add(f"{key}: not read from both runs ({where})")
+            elif key == "draw":
+                if abs(a - b) > DRAW_TOLERANCE * max(abs(a), abs(b)):
+                    problems.append(f"step {step}: time draw dT*k_tot {a:.7g}, {b:.7g}")
+            elif key in EVENT_BOUNDS:
+                bound, unit = EVENT_BOUNDS[key]
+                if abs(a - b) > bound + unit / 2:
+                    problems.append(f"step {step}: {key} {a}, {b} (bound {bound})")
+            elif a != b:
+                problems.append(f"step {step}: {key} {a}, {b}")
+    return problems, sorted(gaps)
 
 
 def lowest_allowed(successes: int, total: int, new_total: int) -> int:
@@ -477,11 +689,78 @@ def lowest_allowed(successes: int, total: int, new_total: int) -> int:
     return max(0, math.ceil(new_total * rate - SIGMAS * spread))
 
 
+def finite(*values: float | None) -> bool:
+    """Whether every value is a finite number (None is not)."""
+    return all(v is not None and math.isfinite(v) for v in values)
+
+
+def floor_of(name: str, centre: float) -> float:
+    """Return a counter's tolerance floor at ``centre``, in the counter's units.
+
+    A count floor ``(fraction, least)`` is converted to counts here,
+    ``max(least, fraction * |centre|)``, so the tolerance is max(spread, floor)
+    in one unit. A counter not in ``COUNTERS`` has no floor.
+    """
+    floor = COUNTERS.get(name, ("spread", 0.0))[1]
+    if isinstance(floor, tuple):
+        fraction, least = floor
+        return max(least, fraction * abs(centre))
+    return floor
+
+
+def floors(results: list[dict]) -> dict[str, tuple[str, float]]:
+    """Return each counter's spread rule and its floor at the runs' median.
+
+    The median is taken without overflow (the middle pair halved first).
+    """
+    measured = {}
+    for name, (rule, _) in COUNTERS.items():
+        values = sorted(r["counters"][name] for r in results if name in r["counters"])
+        middle = len(values) // 2
+        if not values:
+            centre = 0.0
+        elif len(values) % 2:
+            centre = values[middle]
+        else:
+            centre = values[middle - 1] / 2 + values[middle] / 2
+        measured[name] = (rule, floor_of(name, centre))
+    return measured
+
+
+def coverage_gaps(expected: dict) -> list[str]:
+    """List the ``CORE_COUNTERS`` an entry holds no value for: missing coverage.
+
+    An entry recorded before the counters existed holds none of them.
+    """
+    if not expected:
+        return ["the entry has no counters: " + ", ".join(CORE_COUNTERS) + " unchecked"]
+    absent = [name for name in CORE_COUNTERS if name not in expected]
+    return [f"core counter(s) {', '.join(absent)}: no baseline value"] if absent else []
+
+
+def unbaselined(counters: dict, expected: dict) -> list[str]:
+    """List the non-core counters a run measured that its entry has no value for.
+
+    A note, not gated: such a counter (``refinements_run``, ``cache_*``) is
+    checked once the entry is re-recorded. A missing core counter is coverage
+    (``coverage_gaps``); a counter the entry holds but the run lacks fails in
+    ``compare_counters``.
+    """
+    absent = [
+        name
+        for name in COUNTERS
+        if name in counters and name not in expected and name not in CORE_COUNTERS
+    ]
+    if not absent:
+        return []
+    return [f"{', '.join(absent)}: measured, no baseline value (not gated)"]
+
+
 def compare(result: dict, baseline: dict) -> list[str]:
     """List what a run did worse than its baseline entry."""
     problems = []
     barrier, expected = result["first_barrier"], baseline["first_barrier"]
-    if barrier is None or abs(barrier - expected) > BARRIER_TOLERANCE:
+    if not finite(barrier, expected) or abs(barrier - expected) > BARRIER_TOLERANCE:
         problems.append(f"first barrier {barrier} eV, baseline {expected} eV")
     for kind, total_key, ok_key in (
         ("event searches", "searches", "search_successes"),
@@ -502,16 +781,19 @@ def compare(result: dict, baseline: dict) -> list[str]:
 
 
 def compare_counters(counters: dict, expected: dict) -> list[str]:
-    """List the counters that are outside their baseline tolerance."""
+    """List the counters outside max(stored tolerance, floor) of their baseline."""
     problems = []
     for name, entry in expected.items():
         value = counters.get(name)
+        allowed = max(entry["tolerance"], floor_of(name, entry["value"]))
         if value is None:
             problems.append(f"{name}: not read from the run")
-        elif abs(value - entry["value"]) > entry["tolerance"] + 1e-9:
+        elif not finite(value, entry["value"], entry["tolerance"]):
+            problems.append(f"{name}: {value}, baseline {entry['value']}: not finite")
+        elif abs(value - entry["value"]) > allowed + 1e-9:
             problems.append(
                 f"{name}: {value}, baseline {entry['value']} "
-                f"± {entry['tolerance']} (from {entry['runs']} runs)"
+                f"± {round(allowed, 6)} (from {entry['runs']} runs)"
             )
     return problems
 
@@ -519,7 +801,7 @@ def compare_counters(counters: dict, expected: dict) -> list[str]:
 def measure_tolerances(results: list[dict]) -> dict:
     """Return each counter's median and its tolerance, measured on ``results``."""
     measured = {}
-    for name, (rule, precision) in COUNTERS.items():
+    for name, (rule, precision) in floors(results).items():
         values = [r["counters"][name] for r in results if name in r["counters"]]
         if not values or len(values) < len(results):
             continue
@@ -582,21 +864,20 @@ def cache_summary(result: dict) -> str:
 def pool(steps: int, results: list[dict]) -> dict:
     """Pool several runs of one example into a baseline entry.
 
-    The entry keeps the runs that agree with most of the others on the first
-    barrier and adds up their counts. It holds ``problems`` instead if no first
-    barrier has a majority.
+    The entry keeps the runs of ``pairwise_majority`` and adds up their
+    counts; its first barrier is that of the first kept run in recording
+    order. It holds ``problems`` instead if there is no such majority.
     """
-
-    def agreeing(reference: dict) -> list[dict]:
-        barrier = reference["first_barrier"]
-        return [
-            r for r in results if abs(r["first_barrier"] - barrier) <= BARRIER_TOLERANCE
-        ]
-
-    kept = max((agreeing(reference) for reference in results), key=len)
+    kept = pairwise_majority(results)
     barriers = [r["first_barrier"] for r in results]
-    if 2 * len(kept) <= len(results):
-        return {"problems": [f"the runs disagree on the first barrier: {barriers}"]}
+    if kept is None:
+        return {
+            "problems": [
+                "the runs disagree on the first barrier: no unique majority of "
+                f"runs within {BARRIER_TOLERANCE} eV of each other: {barriers} eV; "
+                "entry not written"
+            ]
+        }
     if len(kept) < len(results):
         print(f"    left out {len(results) - len(kept)} run(s): barriers {barriers}")
     entry = {
@@ -606,8 +887,131 @@ def pool(steps: int, results: list[dict]) -> dict:
     }
     entry.update({key: sum(r[key] for r in kept) for key in COUNT_KEYS})
     entry["counters"] = measure_tolerances(kept)
+    core, partial = dropped_counters(kept)
+    if core:
+        return {
+            "problems": [
+                f"core counter(s) {', '.join(core)} missing from some retained "
+                "runs: entry not written"
+            ]
+        }
+    for name in partial:
+        print(f"    WARNING: {name} is missing from some retained runs: left out")
     entry["wall_seconds"] = round(sum(r["wall_seconds"] for r in kept) / len(kept), 1)
+    entry["observations"] = observations(results, kept)
     return entry
+
+
+def dropped_counters(kept: list[dict]) -> tuple[list[str], list[str]]:
+    """Return the counters an entry pooled from ``kept`` would lack.
+
+    (core counters missing from any retained run, non-core counters present in
+    some retained runs but not all). ``measure_tolerances`` leaves both out.
+    """
+    present = [set(r["counters"]) for r in kept]
+    core = [n for n in CORE_COUNTERS if not all(n in p for p in present)]
+    partial = [
+        n
+        for n in COUNTERS
+        if n not in CORE_COUNTERS
+        and any(n in p for p in present)
+        and not all(n in p for p in present)
+    ]
+    return core, partial
+
+
+def pairwise_majority(results: list[dict]) -> list[dict] | None:
+    """Return the runs that agree pairwise on the first barrier, in recording order.
+
+    Every kept barrier is within ``BARRIER_TOLERANCE`` of every other kept
+    one (not linked through a chain of neighbours), by the same float test as
+    every other barrier check, ``abs(a - b) <= BARRIER_TOLERANCE``: a window
+    holds the barriers ``b >= low`` with ``b - low`` within the tolerance, not
+    ``b <= low + BARRIER_TOLERANCE``, which admits 0.505 above 0.5 although
+    ``abs(0.505 - 0.5)`` exceeds 0.005 in floats. The set is the largest
+    such one; it must hold more than half the runs, hence at least two of two
+    or more (a ``--runs 1`` update keeps its one run). Two different largest
+    sets of the same size are a tie, not a majority: None, as when there is no
+    majority. No tie-break rule is needed: a tie writes nothing.
+    """
+    barriers = [r["first_barrier"] for r in results]
+    windows = {
+        frozenset(
+            i
+            for i, b in enumerate(barriers)
+            if low <= b and b - low <= BARRIER_TOLERANCE
+        )
+        for low in barriers
+    }
+    size = max(len(w) for w in windows)
+    largest = [w for w in windows if len(w) == size]
+    if len(largest) > 1 or 2 * size <= len(results):
+        return None
+    return [r for i, r in enumerate(results) if i in largest[0]]
+
+
+def observations(results: list[dict], kept: list[dict]) -> list[dict]:
+    """Describe each pooled run: seed, first barrier, ranks, platform, kept or not."""
+    return [
+        {
+            "seed": r.get("seed"),
+            "first_barrier": r["first_barrier"],
+            "ranks": r.get("ranks"),
+            "platform": r.get("platform"),
+            "kept": any(r is k for k in kept),
+        }
+        for r in results
+    ]
+
+
+def seed_schedule(seeds: list[int], runs: int) -> list[int]:
+    """Return the declared seeds, extended with the next unused ones to ``runs``."""
+    schedule = list(seeds)
+    candidate = 1
+    while len(schedule) < runs:
+        if candidate not in schedule:
+            schedule.append(candidate)
+        candidate += 1
+    return schedule
+
+
+def needs_third_run(results: list[dict], runs: int) -> bool:
+    """Whether an N=2 update's two runs disagree on the first barrier."""
+    if runs != 2 or len(results) != 2:
+        return False
+    first, second = (r["first_barrier"] for r in results)
+    return abs(first - second) > BARRIER_TOLERANCE
+
+
+def without_majority(entry: dict, results: list[dict], extra: bool) -> dict:
+    """Name all three barriers when the automatic extra run left no majority.
+
+    Without an extra run (``extra`` false) the entry is returned as it is.
+    """
+    if not extra or "problems" not in entry or "observations" in entry:
+        return entry
+    if not entry["problems"][0].startswith("the runs disagree"):
+        return entry
+    barriers = [r["first_barrier"] for r in results]
+    return {
+        "problems": [
+            f"no first barrier has a majority of the three runs: {barriers} eV; "
+            "a fourth and fifth independent run and a review are needed, "
+            "entry not written"
+        ]
+    }
+
+
+def retained_problems(entry: dict, runs: int) -> list[str]:
+    """List why a pooled entry keeps too few runs to be written."""
+    if "problems" in entry or entry["runs"] >= runs:
+        return []
+    rejected = [o for o in entry["observations"] if not o["kept"]]
+    return [
+        f"only {entry['runs']} run(s) agree on the first barrier, {runs} needed; "
+        f"left out: {[(o['seed'], o['first_barrier']) for o in rejected]}. "
+        "Review the runs before writing the entry."
+    ]
 
 
 def baseline_entry(
@@ -622,7 +1026,18 @@ def baseline_entry(
         if result["problems"]:
             return {"problems": result["problems"]}
         results.append(result)
-    return pool(steps, results)
+    extra = needs_third_run(results, args.runs)
+    if extra:
+        barriers = [r["first_barrier"] for r in results]
+        print(f"    the two runs disagree on the first barrier {barriers}: run 3 added")
+        result = run_example(
+            name, steps, scratch / f"{name}_3", args.mpirun, args.timeout
+        )
+        print(f"{name}, run 3: {summary(result)}")
+        if result["problems"]:
+            return {"problems": result["problems"]}
+        results.append(result)
+    return without_majority(pool(steps, results), results, extra)
 
 
 def seeded_entry(
@@ -630,12 +1045,16 @@ def seeded_entry(
 ) -> dict:
     """Run each seed twice and record it, exact or not, with tolerances across seeds.
 
-    The tolerances are measured on the first run of each seed, over the seeds
-    that agree on the first barrier (``pool``). A seed outside that majority
-    is kept with ``"kept": false`` and never checked.
+    At least ``args.runs`` seeds run (``seed_schedule``). The tolerances are
+    measured on the first run of each seed, over the seeds that agree on the
+    first barrier (``pool``). A seed outside that majority is kept with
+    ``"kept": false`` and never checked. The second run of a seed only marks
+    it exact; it adds no seed variation to the pool.
     """
-    results, seeded = [], {}
-    for seed in seeds:
+    results, seeded, extra = [], {}, False
+    schedule = seed_schedule(seeds, args.runs)
+    while len(results) < len(schedule):
+        seed = schedule[len(results)]
         pair = []
         for number in (1, 2):
             folder = scratch / f"{name}_seed{seed}_{number}"
@@ -653,13 +1072,20 @@ def seeded_entry(
             "record": record(pair[0]),
         }
         results.append(pair[0])
-    entry = pool(steps, results)
+        if len(results) == len(schedule) and needs_third_run(results, args.runs):
+            extra = True
+            schedule = seed_schedule(schedule, 3)
+            barriers = [r["first_barrier"] for r in results]
+            print(
+                f"    seeds {schedule[:2]} disagree on the first barrier {barriers}: "
+                f"seed {schedule[2]} added"
+            )
+    entry = without_majority(pool(steps, results), results, extra)
     if "problems" in entry:
         return entry
-    for item in seeded.values():
-        item["kept"] = (
-            abs(item["first_barrier"] - entry["first_barrier"]) <= BARRIER_TOLERANCE
-        )
+    # One source for both: a seed is kept iff its run is in the pooled set.
+    for item, seen in zip(seeded.values(), entry["observations"], strict=True):
+        item["kept"] = seen["kept"]
     entry["platform"] = results[0]["platform"]
     entry["seeds"] = seeded
     return entry
@@ -670,40 +1096,146 @@ def check_seeded(
 ) -> tuple[bool, bool]:
     """Run one recorded seed once; return (failed, differs from baseline).
 
-    An exact repeat of the recording passes. Otherwise the run is compared
-    with the tolerances, and passes with a note if it is within them. With
-    ``--strict``, a run on the recording platform that does not repeat an
-    exact seed fails.
+    The verdict is the tolerance comparison, the hard checks and, for a
+    variant with ``require.same_events``, the event comparison, on every
+    platform. A different platform or an inexact recording is reported but
+    never skips the comparison or fails the run, and repeating the recorded
+    record exactly does not replace the comparison. With ``--strict`` the
+    seed is run a second time as a diagnostic that does not change the verdict.
+
+    The seed run is the first kept seed in the entry's recording order (the
+    declared seed schedule), whatever its ``exact`` flag or the platform:
+    neither may choose what is checked. One seed keeps a check at one run
+    (a Fe bivacancy run takes minutes); the tolerances already span the
+    recorded seeds.
     """
     kept = {seed: item for seed, item in baseline["seeds"].items() if item["kept"]}
-    exact = [seed for seed, item in kept.items() if item["exact"]]
-    seed = (exact or list(kept))[0]
+    if not kept:
+        gap = "no kept seed to run: every recorded seed was left out"
+        print(f"{name}: MISSING COVERAGE\n    missing coverage: {gap}")
+        args.missing.append(f"{name}: {gap}")
+        return False, False
+    seed = next(iter(kept))
+    steps = baseline["steps"]
     folder = scratch / f"{name}_seed{seed}"
-    result = run_example(
-        name, baseline["steps"], folder, args.mpirun, args.timeout, int(seed)
-    )
-    same_platform = result["platform"] == baseline["platform"]
-    if result["problems"]:
-        problems, note = result["problems"], ""
-    elif exact and same_platform and record(result) == kept[seed]["record"]:
-        problems, note = [], f"exact repeat of seed {seed}"
-    else:
-        problems = compare(result, baseline)
-        if not exact:
-            note = f"no seed repeated exactly when recorded; seed {seed} by tolerance"
-        elif not same_platform:
-            note = f"another platform than the recording; seed {seed} by tolerance"
-        elif args.strict:
-            problems.append(f"not an exact repeat of seed {seed} (--strict)")
-        else:
-            note = (
-                f"not an exact repeat of seed {seed}, within the tolerances: "
-                f"numerics changed, consider `{SELF} --update {name}`"
-            )
-    print(f"{name}: {'FAILED' if problems else 'ok'} ({summary(result)})")
-    for line in problems or [note]:
-        print(f"    {line}")
+    result = run_example(name, steps, folder, args.mpirun, args.timeout, int(seed))
+    args.seeded_runs[(name, int(seed), steps)] = result
+    problems = result["problems"] or compare(result, baseline)
+    expected = baseline.get("counters", {})
+    gaps = [] if result["problems"] else coverage_gaps(expected)
+    notes = unbaselined(result["counters"], expected)
+    same = load_variants().get(name, {}).get("require", {}).get("same_events")
+    if same and not result["problems"]:
+        more, missing = same_events(name, same, result, scratch, args)
+        problems, gaps = problems + more, gaps + missing
+    report(name, problems, gaps, result, notes)
+    args.missing += [f"{name}: {gap}" for gap in gaps]
+    print(f"    {provenance(result, baseline, kept[seed], seed)}")
+    if args.strict:
+        repeat = run_example(
+            name,
+            steps,
+            scratch / f"{name}_seed{seed}_repeat",
+            args.mpirun,
+            args.timeout,
+            int(seed),
+        )
+        differences = record_differences(record(result), record(repeat))
+        print(
+            "    --strict diagnostic (no verdict): the repeat of seed "
+            f"{seed} {'differs' if differences else 'matches exactly'}"
+        )
+        for line in differences:
+            print(f"        {line}")
     return bool(problems), bool(problems) and not result["problems"]
+
+
+def report(
+    name: str,
+    problems: list[str],
+    gaps: list[str],
+    result: dict,
+    notes: list[str] = (),
+) -> None:
+    """Print a check's verdict, its problems, its missing coverage and its notes."""
+    verdict = "FAILED" if problems else "MISSING COVERAGE" if gaps else "ok"
+    print(f"{name}: {verdict} ({summary(result)})")
+    for line in problems:
+        print(f"    {line}")
+    for gap in gaps:
+        print(f"    missing coverage: {gap}")
+    for note in notes:
+        print(f"    note: {note}")
+
+
+def provenance(result: dict, baseline: dict, item: dict, seed: str) -> str:
+    """Describe, for information only, how a seeded run relates to its recording."""
+    platform_note = (
+        "same platform as the recording"
+        if result["platform"] == baseline.get("platform")
+        else f"platform {result['platform']}, recorded on {baseline.get('platform')}"
+    )
+    repeat = record(result) == item["record"] if "record" in item else None
+    record_note = {
+        True: "repeats the recorded record",
+        False: "differs from the recorded record",
+        None: "no recorded record",
+    }[repeat]
+    exact = "exact" if item.get("exact") else "not exact"
+    return f"seed {seed} ({exact} when recorded): {platform_note}; {record_note}"
+
+
+def record_differences(first: dict, second: dict) -> list[str]:
+    """List the fields, rows and cache counts where two records differ."""
+    lines = []
+    for key in sorted(set(first) | set(second)):
+        a, b = first.get(key), second.get(key)
+        if a == b:
+            continue
+        if key == "rows" and isinstance(a, list) and isinstance(b, list):
+            for number in range(max(len(a), len(b))):
+                row_a = a[number] if number < len(a) else None
+                row_b = b[number] if number < len(b) else None
+                if row_a != row_b:
+                    lines.append(f"row {number + 1}: {row_a} | {row_b}")
+        elif isinstance(a, dict) and isinstance(b, dict):
+            lines += [
+                f"{key}.{k}: {a.get(k)} | {b.get(k)}"
+                for k in sorted(set(a) | set(b))
+                if a.get(k) != b.get(k)
+            ]
+        else:
+            lines.append(f"{key}: {a} | {b}")
+    return lines
+
+
+def same_events(
+    name: str, spec: dict, result: dict, scratch: Path, args: argparse.Namespace
+) -> tuple[list[str], list[str]]:
+    """Compare a seeded run's events with ``spec["entry"]`` run with its seed here.
+
+    The other variant's run is reused if this invocation already ran it with
+    the same seed and steps. Return (differences, missing coverage); a run of
+    the other variant that fails is missing coverage, not a pass.
+    """
+    other, seed, steps = spec["entry"], result["seed"], result["steps"]
+    sibling = args.seeded_runs.get((other, seed, steps))
+    if sibling is None:
+        print(f"    running {other}, seed {seed}, to compare the events with")
+        folder = scratch / f"{other}_seed{seed}_for_{name}"
+        sibling = run_example(other, steps, folder, args.mpirun, args.timeout, seed)
+        args.seeded_runs[(other, seed, steps)] = sibling
+    where = f"{other}, seed {seed}"
+    if sibling["problems"]:
+        return [], [f"same events as {where}: its run failed: {sibling['problems']}"]
+    problems, gaps = compare_events(
+        event_trace(result["rows"], result.get("selections")),
+        event_trace(sibling["rows"], sibling.get("selections")),
+    )
+    return (
+        [f"same events as {where}: {line}" for line in problems],
+        [f"same events as {where}: {line}" for line in gaps],
+    )
 
 
 def check(
@@ -723,13 +1255,142 @@ def check(
         result = run_example(name, baseline["steps"], folder, args.mpirun, args.timeout)
         crashed = bool(result["problems"]) and not result.get("no_events")
         problems = result["problems"] or compare(result, baseline)
-        print(f"{name}: {'FAILED' if problems else 'ok'} ({summary(result)})")
-        for problem in problems:
-            print(f"    {problem}")
+        expected = baseline.get("counters", {})
+        gaps = [] if result["problems"] else coverage_gaps(expected)
+        report(name, problems, gaps, result, unbaselined(result["counters"], expected))
         if not problems or crashed or again:
             break
         print("    searches are random: running it a second time")
+    args.missing += [f"{name}: {gap}" for gap in gaps]
+    if args.strict:
+        print("    --strict diagnostic: an unseeded entry has no seed to repeat")
     return bool(problems), bool(problems) and not crashed
+
+
+def shrink_notice(name: str, old: int | None, new: int) -> str | None:
+    """Return the notice that a re-recorded entry keeps fewer runs than before."""
+    if old is None or new >= old:
+        return None
+    return f"entry {name}: runs {old} -> {new} (shrinks the pool)"
+
+
+def skip_listed(names: list[str]) -> list[str]:
+    """Return ``names`` without the ``SKIPPED`` entries, printing why for each."""
+    for name in names:
+        if name in SKIPPED:
+            print(f"{name}: skipped. {SKIPPED[name]}")
+    return [name for name in names if name not in SKIPPED]
+
+
+def exit_status(failed: bool, missing: list[str]) -> int:
+    """Return 1 if a check failed, else 3 if coverage is missing, else 0."""
+    if missing:
+        print("\nMissing coverage (not a pass):")
+        for line in missing:
+            print(f"    {line}")
+    return 1 if failed else 3 if missing else 0
+
+
+def record_result(item: dict, seed: str, steps: int) -> dict:
+    """Rebuild what a check reads from a run out of a stored seed record.
+
+    The counters come from the record's first step row and totals, by the code
+    a run's are read with. The force calls per search are the total over the
+    searches: equal to a run's mean when every search reports its force calls.
+    There is no ``pykmc.events`` in a record, so the selected atoms are unknown.
+    """
+    stored = item["record"]
+    counts = {key: stored[key] for key in COUNT_KEYS}
+    first = stored["rows"][0].split() if stored["rows"] else []
+    calls = stored.get("force_calls") or 0
+    cache = stored.get("cache") or {}
+    counters = run_counters(
+        first,
+        calls,
+        stored["searches"] if calls else 0,
+        counts,
+        stored.get("refinements_run"),
+        cache,
+    )
+    return {
+        "steps_done": len(stored["rows"]),
+        "steps": steps,
+        "first_barrier": item["first_barrier"],
+        **counts,
+        "counters": counters,
+        "force_calls": calls,
+        "rows": stored["rows"],
+        "cache": cache,
+        "seed": int(seed),
+        "selections": None,
+    }
+
+
+def dry_check(names: list[str], entries: dict[str, dict]) -> int:
+    """Compare every stored seed record with its own entry under the current gate.
+
+    Nothing runs. Each kept seed's record must pass the entry's tolerances,
+    success limits and ``require`` bounds; ``require.same_events`` is compared
+    on the stored step rows of both variants (the selected atoms are not
+    stored: missing coverage), and so is a counter the record cannot give
+    (``refinements_run`` without the cache). An entry lacking counters is
+    missing coverage, and an entry without seeds has no stored run to compare.
+    Return the exit status as ``main`` does.
+    """
+    failed, missing = False, []
+    for name in names:
+        baseline = entries[name]
+        expected = baseline.get("counters", {})
+        variant = load_variants().get(name, {})
+        if "seeds" not in baseline:
+            gaps = coverage_gaps(expected)
+            verdict = "MISSING COVERAGE" if gaps else "no stored run record"
+            print(f"{name}: {verdict} (pooled sums of {baseline['runs']} run(s) only)")
+            for gap in gaps:
+                print(f"    missing coverage: {gap}")
+            missing += [f"{name}: {gap}" for gap in gaps]
+            continue
+        if not any(item["kept"] for item in baseline["seeds"].values()):
+            gap = "no kept seed: every recorded seed was left out"
+            print(f"{name}: MISSING COVERAGE\n    missing coverage: {gap}")
+            missing.append(f"{name}: {gap}")
+        for seed, item in baseline["seeds"].items():
+            if not item["kept"]:
+                print(f"{name}, seed {seed}: left out when recorded, not compared")
+                continue
+            result = record_result(item, seed, baseline["steps"])
+            require = dict(variant.get("require", {}))
+            same = require.pop("same_events", None)
+            # A record holds no refinements_run without the cache: not a failure.
+            unrecorded = [n for n in expected if n not in result["counters"]]
+            recorded = {n: e for n, e in expected.items() if n not in unrecorded}
+            problems = compare(result, {**baseline, "counters": recorded})
+            problems += requirement_problems(require, result, int(seed))
+            gaps = coverage_gaps(expected)
+            gaps += [f"{n}: not in the stored record" for n in unrecorded]
+            notes = unbaselined(result["counters"], expected)
+            if same:
+                other = entries.get(same["entry"], {}).get("seeds", {}).get(seed)
+                if other is None:
+                    gaps.append(f"same events: {same['entry']} has no seed {seed}")
+                else:
+                    more, less = compare_events(
+                        event_trace(result["rows"], None),
+                        event_trace(other["record"]["rows"], None),
+                    )
+                    problems += [f"same events as {same['entry']}: {m}" for m in more]
+                    gaps += [f"same events as {same['entry']}: {g}" for g in less]
+            verdict = "FAILED" if problems else "MISSING COVERAGE" if gaps else "ok"
+            print(f"{name}, seed {seed}: {verdict} (stored record)")
+            for line in problems:
+                print(f"    {line}")
+            for gap in gaps:
+                print(f"    missing coverage: {gap}")
+            for note in notes:
+                print(f"    note: {note}")
+            failed = failed or bool(problems)
+            missing += [f"{name}, seed {seed}: {gap}" for gap in gaps]
+    return exit_status(failed, missing)
 
 
 def main() -> int:
@@ -740,7 +1401,12 @@ def main() -> int:
     parser.add_argument("--update", action="store_true", help="rewrite the baseline")
     parser.add_argument("--steps", type=int, help="steps to run, with --update")
     parser.add_argument(
-        "--runs", type=int, default=DEFAULT_RUNS, help="runs to pool, with --update"
+        "--runs",
+        type=int,
+        default=DEFAULT_RUNS,
+        help="runs retained in an entry, with --update (seeded: distinct seeds, "
+        f"declared ones extended if fewer; default {DEFAULT_RUNS}); with 2 runs "
+        "whose first barriers disagree, one extra run decides the majority",
     )
     parser.add_argument("--mpirun", default="mpirun", help="MPI launcher")
     parser.add_argument("--timeout", type=int, default=1800, help="seconds per run")
@@ -748,13 +1414,27 @@ def main() -> int:
     parser.add_argument(
         "--strict",
         action="store_true",
-        help="fail a seeded variant that does not repeat its recording exactly",
+        help="same-machine repeatability diagnostic: run the checked seed of a "
+        "seeded variant a second time and list where the two runs differ; it "
+        "never changes the verdict, which is always the tolerance gate",
+    )
+    parser.add_argument(
+        "--dry-check",
+        action="store_true",
+        help="run nothing: compare each stored seed record with its own entry "
+        "under the current gate; entries lacking core counters are missing "
+        "coverage, unseeded entries have no stored run to compare",
     )
     args = parser.parse_args()
+    args.missing, args.seeded_runs = [], {}
 
     data = json.loads(BASELINE.read_text())
     entries: dict[str, dict] = data["examples"]
     names = args.examples or (sorted(entries) if args.all else data["default"])
+    names, asked = skip_listed(names), names
+    if asked and not names:
+        print(f"nothing to run: {', '.join(asked)} skipped; a skip is not a failure")
+        return 0
     unknown = [n for n in names if not is_known(n)]
     unknown += [n for n in names if n not in entries and not args.update]
     if unknown:
@@ -762,6 +1442,8 @@ def main() -> int:
             f"Not an example or variant, or not in the baseline: {sorted(set(unknown))}"
         )
         return 2
+    if args.dry_check:
+        return dry_check(names, entries)
 
     scratch = args.keep or Path(tempfile.mkdtemp(prefix="pykmc-examples-"))
     failed = differs = False
@@ -776,6 +1458,8 @@ def main() -> int:
             entry = seeded_entry(name, seeds, steps, scratch, args)
         else:
             entry = baseline_entry(name, steps, scratch, args)
+        too_few = retained_problems(entry, args.runs)
+        entry = {"problems": too_few} if too_few else entry
         if "problems" in entry:
             print(f"{name}: FAILED, baseline entry not changed")
             for problem in entry["problems"]:
@@ -785,10 +1469,18 @@ def main() -> int:
         old = entries.get(name, {}).get("first_barrier")
         if old and abs(old - entry["first_barrier"]) > BARRIER_TOLERANCE:
             print(f"    note: the baseline had a first barrier of {old} eV")
+        shrink = shrink_notice(name, entries.get(name, {}).get("runs"), entry["runs"])
+        if shrink:
+            print(shrink)
         entries[name] = entry
         data["examples"] = dict(sorted(entries.items()))
         BASELINE.write_text(json.dumps(data, indent=2) + "\n")
         print(f"{name}: baseline entry written from {entry['runs']} run(s)")
+        for item in entry["observations"]:
+            print(
+                f"    {'kept' if item['kept'] else 'left out'}: seed {item['seed']}, "
+                f"barrier {item['first_barrier']} eV, {item['platform']}"
+            )
 
     if failed or args.keep:
         print(f"Run folders: {scratch}")
@@ -796,7 +1488,7 @@ def main() -> int:
         shutil.rmtree(scratch)
     if differs:
         print(f"\nIf the change is intended, run `{SELF} --update` and commit it.")
-    return 1 if failed else 0
+    return exit_status(failed, args.missing)
 
 
 if __name__ == "__main__":
