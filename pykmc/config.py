@@ -1009,18 +1009,35 @@ class EventCacheConfig(BaseModel):
         default=10.0,
         gt=0.0,
         description="Angstroms. The atoms within this distance of the event's centre "
-        "are stored and compared. Every atom the event moves must lie inside.",
+        "are stored and compared. An event's own radius is raised to "
+        "[AtomicEnvironment] rcut plus the distance of its centre from the move "
+        "atom when that is larger, so no rcut atom is outside its sphere.",
     )
     position_tol: float = Field(
         default=0.02,
         gt=0.0,
         description="Angstroms. A hit pairs every stored atom with a current atom of "
-        "the same species within this distance, and leaves no current atom unpaired.",
+        "the same species within this distance, and leaves no current atom unpaired "
+        "(with lookup_centre = stored; 'mapped' lets atoms near a sphere's surface "
+        "go unpaired).",
     )
-    centre: Literal["move_atom"] = Field(
+    centre: Literal["move_atom", "midpoint"] = Field(
         default="move_atom",
-        description="Centre of the compared sphere: the move atom at the initial "
-        "minimum.",
+        description="Centre of the compared sphere: 'move_atom' = the move atom at "
+        "the initial minimum; 'midpoint' = the mean, weighted by displacement, of the "
+        "initial and final positions of the atoms the reference event moves, as "
+        "mapped onto the site.",
+    )
+    lookup_centre: Literal["stored", "mapped"] = Field(
+        default="stored",
+        description="Where a lookup centres the site's sphere: 'stored' = on each "
+        "stored event's own centre, and every atom must pair; 'mapped' = on the "
+        "site's own centre, from the reference event mapped onto it. The two "
+        "centres differ a little, so an atom within position_tol, plus the distance "
+        "between the two centres, plus the difference of the two radii, of its own "
+        "sphere's surface may go unpaired, if the event's final positions do not "
+        "move it and its saddle does not move it by more than position_tol. Centres "
+        "over 0.1 A apart do not pair.",
     )
     orientation: Literal["same", "any"] = Field(
         default="same",
