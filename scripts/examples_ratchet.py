@@ -113,7 +113,7 @@ VARIANTS = Path(__file__).resolve().with_name("ratchet_variants.json")
 SELF = "python scripts/examples_ratchet.py"
 
 DEFAULT_STEPS = 3
-DEFAULT_RUNS = 3  # runs pooled into a baseline entry
+DEFAULT_RUNS = 2  # runs (distinct seeds, if seeded) retained in a baseline entry
 COUNT_KEYS = ("searches", "search_successes", "refinements", "refinement_successes")
 BARRIER_TOLERANCE = 0.005  # eV
 SIGMAS = 3.0  # allowed drop of a success count, in standard deviations
@@ -275,6 +275,7 @@ def run_example(
             problems.append(f"frozen atoms moved by up to {moved:.3g} A")
     result["seed"] = seed
     result["platform"] = platform_of(folder, mpirun, ranks)
+    result["ranks"] = ranks
     result["selections"] = read_selections(folder)
     problems += requirement_problems(variant.get("require", {}), result, seed)
     result["steps"] = steps
@@ -766,7 +767,45 @@ def pool(steps: int, results: list[dict]) -> dict:
     entry.update({key: sum(r[key] for r in kept) for key in COUNT_KEYS})
     entry["counters"] = measure_tolerances(kept)
     entry["wall_seconds"] = round(sum(r["wall_seconds"] for r in kept) / len(kept), 1)
+    entry["observations"] = observations(results, kept)
     return entry
+
+
+def observations(results: list[dict], kept: list[dict]) -> list[dict]:
+    """Describe each pooled run: seed, first barrier, ranks, platform, kept or not."""
+    return [
+        {
+            "seed": r.get("seed"),
+            "first_barrier": r["first_barrier"],
+            "ranks": r.get("ranks"),
+            "platform": r.get("platform"),
+            "kept": any(r is k for k in kept),
+        }
+        for r in results
+    ]
+
+
+def seed_schedule(seeds: list[int], runs: int) -> list[int]:
+    """Return the declared seeds, extended with the next unused ones to ``runs``."""
+    schedule = list(seeds)
+    candidate = 1
+    while len(schedule) < runs:
+        if candidate not in schedule:
+            schedule.append(candidate)
+        candidate += 1
+    return schedule
+
+
+def retained_problems(entry: dict, runs: int) -> list[str]:
+    """List why a pooled entry keeps too few runs to be written."""
+    if "problems" in entry or entry["runs"] >= runs:
+        return []
+    rejected = [o for o in entry["observations"] if not o["kept"]]
+    return [
+        f"only {entry['runs']} run(s) agree on the first barrier, {runs} needed; "
+        f"left out: {[(o['seed'], o['first_barrier']) for o in rejected]}. "
+        "Review the runs before writing the entry."
+    ]
 
 
 def baseline_entry(
@@ -789,12 +828,14 @@ def seeded_entry(
 ) -> dict:
     """Run each seed twice and record it, exact or not, with tolerances across seeds.
 
-    The tolerances are measured on the first run of each seed, over the seeds
-    that agree on the first barrier (``pool``). A seed outside that majority
-    is kept with ``"kept": false`` and never checked.
+    At least ``args.runs`` seeds run (``seed_schedule``). The tolerances are
+    measured on the first run of each seed, over the seeds that agree on the
+    first barrier (``pool``). A seed outside that majority is kept with
+    ``"kept": false`` and never checked. The second run of a seed only marks
+    it exact; it adds no seed variation to the pool.
     """
     results, seeded = [], {}
-    for seed in seeds:
+    for seed in seed_schedule(seeds, args.runs):
         pair = []
         for number in (1, 2):
             folder = scratch / f"{name}_seed{seed}_{number}"
@@ -1004,7 +1045,11 @@ def main() -> int:
     parser.add_argument("--update", action="store_true", help="rewrite the baseline")
     parser.add_argument("--steps", type=int, help="steps to run, with --update")
     parser.add_argument(
-        "--runs", type=int, default=DEFAULT_RUNS, help="runs to pool, with --update"
+        "--runs",
+        type=int,
+        default=DEFAULT_RUNS,
+        help="runs retained in an entry, with --update (seeded: distinct seeds, "
+        f"declared ones extended if fewer; default {DEFAULT_RUNS})",
     )
     parser.add_argument("--mpirun", default="mpirun", help="MPI launcher")
     parser.add_argument("--timeout", type=int, default=1800, help="seconds per run")
@@ -1043,6 +1088,8 @@ def main() -> int:
             entry = seeded_entry(name, seeds, steps, scratch, args)
         else:
             entry = baseline_entry(name, steps, scratch, args)
+        too_few = retained_problems(entry, args.runs)
+        entry = {"problems": too_few} if too_few else entry
         if "problems" in entry:
             print(f"{name}: FAILED, baseline entry not changed")
             for problem in entry["problems"]:
@@ -1056,6 +1103,11 @@ def main() -> int:
         data["examples"] = dict(sorted(entries.items()))
         BASELINE.write_text(json.dumps(data, indent=2) + "\n")
         print(f"{name}: baseline entry written from {entry['runs']} run(s)")
+        for item in entry["observations"]:
+            print(
+                f"    {'kept' if item['kept'] else 'left out'}: seed {item['seed']}, "
+                f"barrier {item['first_barrier']} eV, {item['platform']}"
+            )
 
     if failed or args.keep:
         print(f"Run folders: {scratch}")
