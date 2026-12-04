@@ -631,6 +631,9 @@ FINITE_VARIANTS = pytest.mark.parametrize(
 def test_any_orientation_refuses_a_midpoint_or_mapped_centre() -> None:
     """`orientation = any` with `centre = midpoint` or `lookup_centre = mapped` raises NotImplementedError naming both; every other combination constructs.
 
+    `EventCacheConfig` refuses the combination first; the refused configs
+    here skip its validation, so the constructor's own refusal is checked.
+
     Gap: every examples-ratchet variant runs a cache that constructs; a
     ratchet cannot expect a construction refusal.
     """
@@ -644,7 +647,18 @@ def test_any_orientation_refuses_a_midpoint_or_mapped_centre() -> None:
             match=f"orientation = any with centre = {centre}, "
             f"lookup_centre = {lookup_centre}$",
         ):
-            _cache("any", centre=centre, lookup_centre=lookup_centre)
+            EventCache(
+                EventCacheConfig.model_construct(
+                    enabled=True,
+                    radius=10.0,
+                    orientation="any",
+                    centre=centre,
+                    lookup_centre=lookup_centre,
+                ),
+                saddle_disp_thr=0.001,
+                cell=np.eye(3) * 40.0,
+                pbc=np.array([False, False, False]),
+            )
     for orientation, centre, lookup_centre in [
         ("any", "move_atom", "stored"),
         ("same", "midpoint", "stored"),
