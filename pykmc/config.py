@@ -1022,9 +1022,10 @@ class EventCacheConfig(BaseModel):
         description="Centre of the compared sphere: the move atom at the initial "
         "minimum.",
     )
-    orientation: Literal["same"] = Field(
+    orientation: Literal["same", "any"] = Field(
         default="same",
-        description="Copies that match: 'same' = translation and periodic wrap only.",
+        description="Copies that match: 'same' = translation and periodic wrap only; "
+        "'any' = rotated and mirrored copies as well.",
     )
     audit: bool = Field(
         default=False,
