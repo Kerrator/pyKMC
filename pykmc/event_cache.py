@@ -1626,14 +1626,16 @@ class EventCache:
         """Return the first entry that pairs with the site, its pairing and its turn.
 
         The turn is None when the entry pairs as it stands. With `any`, an
-        entry's unturned pairing competes with its turns (:meth:`_pair_turned`).
+        entry's unturned pairing competes with its turns (:meth:`_pair_turned`),
+        except for an entry still held at its site (:meth:`release`): it pairs
+        as it stands or not at all, so it serves only the copy it was stored as.
         """
         site_key = None
         for entry in self.entries.get(reference, []):
             if entry.site is not None and entry.site is not sphere:
                 continue
             pairing = self._pair(entry, sphere, field)
-            if self.orientation != "any":
+            if self.orientation != "any" or entry.site is not None:
                 if pairing is not None:
                     return entry, pairing, None
                 continue

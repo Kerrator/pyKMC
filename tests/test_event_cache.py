@@ -871,58 +871,82 @@ def test_an_atom_exactly_position_tol_from_its_partner_is_a_miss(
         assert (hit is not None) == served
 
 
-def test_search_entry_serves_only_its_own_site_until_released() -> None:
-    """An entry stored from a search is a hit at its own site only, until `release`.
+@pytest.mark.parametrize("orientation", ["same", "any"])
+def test_search_entry_serves_only_its_own_site_until_released(orientation: str) -> None:
+    """An entry stored from a search is a hit at its own site and copy only, until `release`.
 
-    Within the step it is stored in, the lattice-translated site misses, so
-    the step's hits from searches equal the searches stored. After `release`
-    that site hits too, and both hits are counted as hits from a search.
+    Within the step it is stored in, the lattice-translated site misses, and
+    so does another copy of the event at its own atom (the hop with a
+    neighbour's move turned a third of a turn about the hop axis), which is
+    then stored as a search entry of its own, not refused as a duplicate.
+    So the step's hits from searches equal the searches stored, with either
+    orientation. After `release` both miss no more, and every hit is
+    counted as a hit from a search.
 
     Gap: the ratchet's search variant has one vacancy, so no second site
-    matches within a step; the two-vacancy cell would, at 25 minutes a run.
+    matches within a step (the two-vacancy cell would, at 25 minutes a run),
+    and it runs with `orientation = same`: the `any` variant has no search.
     """
     positions, cell, movers, hop = _bcc_with_two_vacancies()
     types = np.array(["Fe"] * len(positions))
     cache = EventCache(
-        EventCacheConfig(enabled=True, radius=6.0, search=True),
+        EventCacheConfig(
+            enabled=True, radius=6.0, search=True, orientation=orientation
+        ),
         saddle_disp_thr=0.001,
         cell=cell,
         pbc=np.array([True, True, True]),
     )
     reference = 7
     spheres = [cache.sphere(positions, types, atom) for atom in movers]
+    side = np.array([0.5, 0.5, -0.5]) * A  # from a move atom to a first neighbour
+    second = np.array([0.05, -0.03, 0.02])  # that neighbour's final move
+    third = np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]])  # about hop
+    copies = (np.eye(3), third)
 
-    def lookup(site: int):
+    def final(site: int, copy: int) -> np.ndarray:
+        turn = copies[copy]
         sphere = spheres[site]
-        final = np.zeros_like(sphere.positions)
-        final[sphere.local([movers[site]])[0]] = hop
-        return cache.lookup(reference, sphere, sphere.indices, final)
+        helper = np.linalg.norm(
+            positions - positions[movers[site]] - side @ turn, axis=1
+        ).argmin()
+        field = np.zeros_like(sphere.positions)
+        field[sphere.local([movers[site], helper])] = [hop @ turn, second @ turn]
+        return field
 
-    final = np.zeros_like(spheres[0].positions)
-    final[spheres[0].local([movers[0]])[0]] = hop
-    saddle = np.zeros_like(positions)
-    saddle[movers[0]] = 0.5 * hop
-    cache.store(
-        reference,
-        spheres[0],
-        spheres[0].indices,
-        final,
-        saddle,
-        barrier=0.65,
-        source="search",
-    )
+    def lookup(site: int, copy: int = 0):
+        sphere = spheres[site]
+        return cache.lookup(reference, sphere, sphere.indices, final(site, copy))
 
+    def store(copy: int, barrier: float) -> None:
+        saddle = np.zeros_like(positions)
+        saddle[movers[0]] = 0.5 * hop
+        cache.store(
+            reference,
+            spheres[0],
+            spheres[0].indices,
+            final(0, copy),
+            saddle,
+            barrier=barrier,
+            source="search",
+        )
+
+    store(0, 0.65)
     own = lookup(0)
     assert (own.source, own.barrier, own.atoms.tolist()) == (
         "search",
         0.65,
         [movers[0]],
     )
+    assert lookup(0, copy=1) is None
     assert lookup(1) is None
+    store(1, 0.651)
 
     cache.release()
 
     assert lookup(1).atoms.tolist() == [movers[1]]
+    assert lookup(0, copy=1).atoms.tolist() == [movers[0]]
     info = cache.take_step_info()
-    assert (info["hits"], info["misses"], info["stored"]) == (2, 1, 0)
-    assert (info["hits_search"], info["search_stored"], info["entries"]) == (2, 1, 1)
+    assert (info["hits"], info["misses"], info["stored"]) == (3, 2, 0)
+    assert (info["hits_search"], info["search_stored"], info["entries"]) == (3, 2, 2)
+    assert info["search_not_stored_duplicate"] == 0
