@@ -1056,10 +1056,11 @@ class EventCacheConfig(BaseModel):
         "executed in gives one, unless `reverse_from_hits` is set. With the "
         "active volume on, the barrier is an active-volume one and the energy "
         "difference a full-system one, so the stored barrier is off by the "
-        "difference of the active volume's error on the two barriers: up to "
-        "about 3 meV (2.84 to 2.87 meV measured on Fe with two vacancies and "
-        "`py_artn_forces = av`), which is over the 2.5 meV a correct hit is "
-        "held to. `audit` gives the error of every hit.",
+        "difference of the active volume's error on the two barriers. No bound "
+        "on it is known: on Fe with two vacancies and `py_artn_forces = av` it "
+        "measured 2.84 to 2.87 meV, over the 2.5 meV audit tolerance of the "
+        "examples ratchet (a test tolerance, not a pyKMC setting). `audit` "
+        "gives the error of every hit.",
     )
     reverse_from_hits: bool = Field(
         default=False,
