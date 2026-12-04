@@ -380,6 +380,47 @@ def _cache_with(stored: tuple) -> EventCache:
     return cache
 
 
+@pytest.mark.parametrize("source", ["refined", "search", "reverse", "reverse_hit"])
+def test_audits_identify_the_source_and_turn_of_each_hit(source: str) -> None:
+    """Two hits with the same audit triple retain their individual match orientations.
+
+    Gap: the examples ratchet checks the number of turns and worst error separately.
+    """
+    positions, species, field, saddle = _entry("cross")
+    cache = EventCache(
+        EventCacheConfig(
+            enabled=True,
+            orientation="any",
+            audit=True,
+            search=True,
+            reverse=True,
+            reverse_from_hits=True,
+        ),
+        saddle_disp_thr=0.001,
+        cell=np.eye(3) * 40.0,
+        pbc=np.zeros(3, dtype=bool),
+    )
+    atoms = np.arange(len(positions))
+    site = Sphere(atoms, positions, species)
+    cache.store(7, site, atoms, field, saddle, barrier=0.65, source=source)
+    cache.release()
+    for turn, refined in ((np.eye(3), 0.653), (QUARTER, None), (QUARTER, 0.653)):
+        hit = cache.lookup(
+            7, Sphere(atoms, positions @ turn, species), atoms, field @ turn
+        )
+        assert hit is not None
+        cache.record_audit(
+            0, 7, hit.barrier, refined, source=hit.source, turned=hit.turned
+        )
+
+    info = cache.take_step_info()
+    triple = [0, 7, 0.003]
+    assert info["audit_errors"] == [triple, triple]
+    assert info["audit_records"] == [[*triple, source, False], [*triple, source, True]]
+    assert (info["turned_hits"], info["audited"], info["audit_failed"]) == (2, 2, 1)
+    assert "audit_records" not in cache.take_step_info()
+
+
 @pytest.mark.parametrize(
     ("kind", "turn", "change", "served", "without_turns"),
     [
