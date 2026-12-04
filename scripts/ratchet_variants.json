@@ -129,7 +129,7 @@
       "require": {
         "same_events": {
           "entry": "Fe_bcc_6746at_bivacancies+py_artn+event_cache",
-          "contract": "audit on/off event identity: with the same seed on the checking host, every step selects the same hop (central atom and reference event in pykmc.events, Ref and Nmoved in pykmc.out) with the same selection draws (time draw dT*k_tot equal within the ratchet's DRAW_TOLERANCE). The variant's tolerances and require bounds still apply."
+          "contract": "audit on/off event identity: with the same seed on the checking host, every step selects the same hop (central atom and reference event in pykmc.events, Ref and Nmoved in pykmc.out) with the same selection draws (time draw dT*k_tot equal within the ratchet's DRAW_TOLERANCE), and the same step state within physical bounds (barrier Ea within 1e-6 eV; E within 1e-7 eV, drmax and drtot within 0.01 A, one unit of what pykmc.out prints). A value either run lacks is missing coverage. The variant's tolerances and require bounds still apply."
         }
       }
     },

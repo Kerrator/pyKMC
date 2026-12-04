@@ -66,8 +66,9 @@ stay under. These hard checks do not depend on the tolerance floors.
 select the same events with the same seed on the checking host: the variant
 is run, or reused from the same invocation, with the seed of this check, and
 every step must have the same hop (central atom and reference event of the
-selected event in ``pykmc.events``, ``Ref`` and ``Nmoved`` in ``pykmc.out``)
-and the same time draw (``dT * k_tot``, equal within ``DRAW_TOLERANCE``).
+selected event in ``pykmc.events``, ``Ref`` and ``Nmoved`` in ``pykmc.out``),
+the same time draw (``dT * k_tot``, equal within ``DRAW_TOLERANCE``), and the
+barrier, energy, drmax and drtot within ``EVENT_BOUNDS``.
 The draws of one step come one after the other from the run's generator, so
 equal time draws mean the selection draw before each was equal too. A part of
 the comparison that cannot be made is reported as missing coverage.
@@ -173,6 +174,19 @@ CORE_COUNTERS = (
 # Relative tolerance on a step's time draw dT * k_tot, read from two printed
 # values of 7 significant digits each.
 DRAW_TOLERANCE = 1e-5
+# (bound, printed unit) between two runs' step rows that must select the same
+# events (see compare_events). The barrier Ea within 1e-6 eV, the blind
+# comparison's bound (pykmc.out prints it to 1e-7 eV); E, drmax and drtot within
+# one unit of the last digit pykmc.out prints (E 1e-7 eV, drmax and drtot
+# 0.01 A), since two values equal to better than that can still print one unit
+# apart. Printed values differ by whole units, so half a unit of slack absorbs
+# the float error of their difference without admitting one more unit.
+EVENT_BOUNDS = {
+    "ea": (1e-6, 1e-7),
+    "energy": (1e-7, 1e-7),
+    "drmax": (0.01, 0.01),
+    "drtot": (0.01, 0.01),
+}
 # Entries skipped everywhere, with the reason printed instead of a verdict.
 SKIPPED = {
     "Cu_fcc_2047at_monovacancy": (
@@ -551,26 +565,39 @@ def read_selections(folder: Path) -> list[dict]:
     return selections
 
 
+def row_field(fields: list[str], index: int, kind: type) -> float | int | None:
+    """Return field ``index`` of a step row as ``kind``, None if absent or unreadable."""
+    try:
+        return kind(fields[index])
+    except (IndexError, ValueError):
+        return None
+
+
 def event_trace(rows: list[str], selections: list[dict] | None) -> list[dict]:
-    """Return each step's hop and time draw from its ``pykmc.out`` row.
+    """Return each step's hop, time draw and state from its ``pykmc.out`` row.
 
     ``rows`` are the run's step rows (Step, dT, T, E, Ea, Ref, k_evt, k_tot,
     drmax, drtot, Nmoved). ``draw`` is ``dT * k_tot`` (s * ps-1, times 1e12),
     the ``-ln(1 - u)`` of the step's time draw ``u``. ``atom`` and ``event``
-    come from ``selections`` and are None where it has no entry for the step.
+    come from ``selections``. A value that is absent or unreadable is None.
     """
     selected = {item["step"]: item for item in selections or []}
     trace = []
-    for row in rows:
+    for number, row in enumerate(rows, start=1):
         fields = row.split()
-        step = int(fields[0])
+        step = row_field(fields, 0, int)
         found = selected.get(step, {})
+        dt, k_tot = row_field(fields, 1, float), row_field(fields, 7, float)
         trace.append(
             {
-                "step": step,
-                "ref": int(fields[5]),
-                "nmoved": int(fields[10]),
-                "draw": float(fields[1]) * 1e12 * float(fields[7]),
+                "step": number if step is None else step,
+                "ref": row_field(fields, 5, int),
+                "nmoved": row_field(fields, 10, int),
+                "draw": None if dt is None or k_tot is None else dt * 1e12 * k_tot,
+                "energy": row_field(fields, 3, float),
+                "ea": row_field(fields, 4, float),
+                "drmax": row_field(fields, 8, float),
+                "drtot": row_field(fields, 9, float),
                 "atom": found.get("atom"),
                 "event": found.get("ref"),
             }
@@ -579,11 +606,14 @@ def event_trace(rows: list[str], selections: list[dict] | None) -> list[dict]:
 
 
 def compare_events(trace: list[dict], other: list[dict]) -> tuple[list[str], list[str]]:
-    """Compare two runs' hops and time draws step by step.
+    """Compare two runs' hops, time draws and step states step by step.
 
-    Return the differences and, separately, what could not be compared
-    (a run without step rows, or without the selected events of
-    ``pykmc.events``).
+    The hop (``ref``, ``nmoved``, ``atom``, ``event``) must be equal, the time
+    draw equal within ``DRAW_TOLERANCE`` (relative), and the barrier, energy,
+    drmax and drtot within ``EVENT_BOUNDS``. Return the differences and,
+    separately, what could not be compared (a run without step rows, or a
+    value absent or unreadable in either run, such as the selected events of
+    a missing ``pykmc.events``).
     """
     if not trace or not other:
         return [], ["no step rows to compare the events of"]
@@ -592,17 +622,20 @@ def compare_events(trace: list[dict], other: list[dict]) -> tuple[list[str], lis
         problems.append(f"{len(trace)} steps, {len(other)} in the other run")
     for mine, theirs in zip(trace, other, strict=False):
         step = mine["step"]
-        for key in ("ref", "nmoved", "atom", "event"):
-            if mine[key] is None or theirs[key] is None:
-                gaps.add(f"{key}: not read from both runs (pykmc.events)")
-            elif mine[key] != theirs[key]:
-                problems.append(f"step {step}: {key} {mine[key]}, {theirs[key]}")
-        scale = max(abs(mine["draw"]), abs(theirs["draw"]))
-        if abs(mine["draw"] - theirs["draw"]) > DRAW_TOLERANCE * scale:
-            problems.append(
-                f"step {step}: time draw dT*k_tot {mine['draw']:.7g}, "
-                f"{theirs['draw']:.7g}"
-            )
+        for key in ("ref", "nmoved", "atom", "event", "draw", *EVENT_BOUNDS):
+            a, b = mine[key], theirs[key]
+            if a is None or b is None:
+                where = "pykmc.events" if key in ("atom", "event") else "pykmc.out"
+                gaps.add(f"{key}: not read from both runs ({where})")
+            elif key == "draw":
+                if abs(a - b) > DRAW_TOLERANCE * max(abs(a), abs(b)):
+                    problems.append(f"step {step}: time draw dT*k_tot {a:.7g}, {b:.7g}")
+            elif key in EVENT_BOUNDS:
+                bound, unit = EVENT_BOUNDS[key]
+                if abs(a - b) > bound + unit / 2:
+                    problems.append(f"step {step}: {key} {a}, {b} (bound {bound})")
+            elif a != b:
+                problems.append(f"step {step}: {key} {a}, {b}")
     return problems, sorted(gaps)
 
 

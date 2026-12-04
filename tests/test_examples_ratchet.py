@@ -397,6 +397,15 @@ _SELECTED = [{"step": 1, "atom": 2140, "ref": 4}]
         (ROW, [{"step": 1, "atom": 2133, "ref": 4}], 1, 0),
         (ROW.replace(" 4 2.631223e-09", " 5 2.631223e-09"), _SELECTED, 1, 0),
         (ROW, None, 0, 2),
+        (ROW.replace("0.5702536", "0.5702546"), _SELECTED, 0, 0),
+        (ROW.replace("0.5702536", "0.5702547"), _SELECTED, 1, 0),
+        (ROW.replace("-27064.6109716", "-27064.6109717"), _SELECTED, 0, 0),
+        (ROW.replace("-27064.6109716", "-27064.6109718"), _SELECTED, 1, 0),
+        (ROW.replace(" 1.07 ", " 1.08 "), _SELECTED, 0, 0),
+        (ROW.replace(" 1.07 ", " 1.09 "), _SELECTED, 1, 0),
+        (ROW.replace(" 2.14 ", " 2.16 "), _SELECTED, 1, 0),
+        (ROW.replace("0.5702536", "nan?"), _SELECTED, 0, 1),
+        (ROW.rsplit(" ", 2)[0], _SELECTED, 0, 2),
     ],
     ids=[
         "same",
@@ -405,14 +414,24 @@ _SELECTED = [{"step": 1, "atom": 2140, "ref": 4}]
         "other_atom",
         "other_ref",
         "no_pykmc_events",
+        "barrier_within_1e-6",
+        "barrier_beyond_1e-6",
+        "energy_one_printed_unit",
+        "energy_two_printed_units",
+        "drmax_one_printed_unit",
+        "drmax_two_printed_units",
+        "drtot_two_printed_units",
+        "barrier_unreadable",
+        "row_without_drtot_and_nmoved",
     ],
 )
 def test_audit_on_and_off_must_select_the_same_events(
     row: str, selections: list[dict] | None, problems: int, gaps: int
 ) -> None:
-    """Same hop and time draw per step pass; a difference fails; no data is coverage.
+    """Same hop, draw and step state pass; a difference fails; no data is coverage.
 
     The audit-off run is the reference row with atom 2140, reference event 4.
+    Bounds: Ea 1e-6 eV; E, drmax and drtot one printed unit (1e-7 eV, 0.01 A).
 
     Gap: the audit variant's exact step-row match was skipped on another
     platform and failed on float noise; lint runs no code.
