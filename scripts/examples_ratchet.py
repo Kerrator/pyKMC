@@ -267,7 +267,7 @@ COUNTERS = {
     "k_ratio_1": ("spread", 1e-3),  # k_tot/k_evt at step 1, 7 digits each
     "nmoved_1": ("spread", 2),  # Nmoved at step 1
     "drmax_1": ("spread", 0.02),  # drmax(A) at step 1, printed to 0.01
-    "force_calls_per_search": ("sigma", 3.0),  # mean over every event search
+    "force_calls_per_search": ("sigma", 3.0),  # mean engine calls per search
     "refinement_attempts": ("sigma", COUNT_FLOOR),  # summed over the steps of a run
     "refinements_run": ("sigma", COUNT_FLOOR),  # submitted to the engine, summed
     "cache_hits": ("sigma", COUNT_FLOOR),  # event cache hits, summed
@@ -368,7 +368,10 @@ def missing_need(name: str) -> tuple[str, str] | None:
         spec.loader.exec_module(module)
         reason = getattr(module, problem)()
         if reason is not None:
-            return ("skip" if not getattr(module, path)().is_file() else "error", reason)
+            return (
+                "skip" if not getattr(module, path)().is_file() else "error",
+                reason,
+            )
     return None
 
 
@@ -709,7 +712,10 @@ def read_outputs(folder: Path) -> dict:
             ]
         for record in step.get("reference_event_searches") or []:
             if "force_calls" in record:
-                force_calls += record["force_calls"]
+                # Engine calls: a predicted force (py_artn_force_predictor) is not one.
+                force_calls += record["force_calls"] - record.get(
+                    "force_calls_predicted", 0
+                )
                 force_call_searches += 1
 
     counters = run_counters(

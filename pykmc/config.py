@@ -326,7 +326,8 @@ class EventSearchConfig(BaseModel):
         "uphill move, the relaxations to the minima and every relaxation exit "
         "stay exact, so saddles and barriers come from exact forces; a single "
         "search may still reach another event. It needs "
-        "`py_artn_force_backend = rust`.",
+        "`py_artn_force_backend = rust`; 'chemgp' is refused with `py_artn_forces = "
+        "av`.",
     )
 
     @model_validator(mode="after")
@@ -1701,6 +1702,12 @@ class Config(BaseModel):
             raise ValueError(
                 f"[EventSearch] py_artn_force_predictor = {es.py_artn_force_predictor} "
                 "predicts Rust EAM forces and needs py_artn_force_backend = rust"
+            )
+        if es.py_artn_force_predictor == "chemgp" and self.py_artn_force_region == "av":
+            raise ValueError(
+                "[EventSearch] py_artn_force_predictor = chemgp is not validated on the "
+                "active volume, whose buffer atoms move with zero force: use "
+                "py_artn_forces = full, or py_artn_force_predictor = reuse"
             )
         if es.py_artn_force_backend != "rust":
             return self

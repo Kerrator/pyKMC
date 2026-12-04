@@ -41,6 +41,12 @@ _PY_ARTN = "style = py_artn\nrefine_style = py_artn\npy_artn_force_backend = rus
             {},
             "needs py_artn_force_backend = rust",
         ),
+        (
+            _PY_ARTN + "py_artn_force_predictor = chemgp\nactive_volume = True\n"
+            "rmov = 6.0\nrbuff = 4.0\npy_artn_forces = av\n",
+            {},
+            "chemgp is not validated on the active volume",
+        ),
     ],
     ids=[
         "supported",
@@ -51,6 +57,7 @@ _PY_ARTN = "style = py_artn\nrefine_style = py_artn\npy_artn_force_backend = rus
         "two_species",
         "predictor_on_rust",
         "predictor_without_rust",
+        "chemgp_on_the_active_volume",
     ],
 )
 def test_rust_force_backend_is_refused_when_the_input_is_read(

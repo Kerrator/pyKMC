@@ -115,7 +115,8 @@ def _chemgp_library() -> ctypes.CDLL:
     path = chemgp_library_path()
     if not path.is_file():
         raise RuntimeError(missing_library_message())
-    # ChemGP's linear algebra runs on rayon's pool; one search is one core.
+    # ChemGP's linear algebra runs on rayon's pool; one search is one core,
+    # unless RAYON_NUM_THREADS is already set.
     os.environ.setdefault("RAYON_NUM_THREADS", "1")
     lib = ctypes.CDLL(str(path))
     array = np.ctypeslib.ndpointer(dtype=np.float64, flags="C_CONTIGUOUS")
@@ -145,6 +146,8 @@ def chemgp_fit_predict(
 
     Raises
     ------
+    ValueError
+        If the arrays have other shapes or a value that is not finite.
     RuntimeError
         If ChemGP rejects a point, its prediction is not finite or its fit fails.
 
@@ -152,7 +155,13 @@ def chemgp_fit_predict(
     x, e, g, q = (
         np.ascontiguousarray(a, dtype=np.float64) for a in (x, energy, gradients, query)
     )
+    if x.ndim != 2 or 0 in x.shape:
+        raise ValueError("x must have shape (n, d) with n and d positive")
     n, d = x.shape
+    if e.shape != (n,) or g.shape != (n, d) or q.shape != (d,):
+        raise ValueError("energy, gradients and query must be (n,), (n, d) and (d,)")
+    if not all(np.all(np.isfinite(a)) for a in (x, e, g, q)):
+        raise ValueError("every coordinate, energy and gradient must be finite")
     out = np.empty(d + 1)
     status = _chemgp_library().pykmc_chemgp_fit_predict(n, d, x, e, g, q, out)
     if status:
@@ -214,7 +223,8 @@ class PerpendicularPredictor:
     is at most 1.5 times the last exact step and the last exact force is at
     least ``2 * forc_thr``. It is kept only if it is finite, changes the force
     by at most half the last exact force, is itself at least ``2 * forc_thr``,
-    and stays within the core's energy limit. Any other call is left exact.
+    and stays within the core's energy limit. Any other call is left exact,
+    and so is a call whose ChemGP fit fails.
 
     Parameters
     ----------
@@ -273,14 +283,18 @@ class PerpendicularPredictor:
         step = x - latest
         largest = float(np.max(np.abs(force)))
         if (
-            np.linalg.norm(step) > _STEP_GROWTH * np.linalg.norm(latest - self.history[-2][0])
+            np.linalg.norm(step)
+            > _STEP_GROWTH * np.linalg.norm(latest - self.history[-2][0])
             or largest < self.floor
         ):
             return None
         if self.kind == "reuse":
             predicted_e, predicted = energy - float(force @ step), force
         else:
-            predicted_e, predicted = self._chemgp(x)
+            try:
+                predicted_e, predicted = self._chemgp(x)
+            except (RuntimeError, np.linalg.LinAlgError):
+                return None
             # No force on an atom the exact force leaves at zero (the active
             # volume's buffer); reuse keeps those zeros by itself.
             held = np.all(force.reshape(-1, 3) == 0.0, axis=1)

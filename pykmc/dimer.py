@@ -231,8 +231,9 @@ class DimerResult(NamedTuple):
         dimer leaves it None.
     force_calls_predicted : int
         Of the callback calls counted above, those a force predictor answered
-        in place of the callback (Python ARTn's ``force_predictor``); 0 when
-        every force is exact.
+        in place of the callback (Python ARTn's ``force_predictor``). The
+        Python ARTn core always sets it; the dimer core leaves it None, which
+        callers read as 0.
 
     """
 

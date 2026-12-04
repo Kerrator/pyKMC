@@ -517,7 +517,9 @@ leaves everything as it was. The other values are:
 
 - `reuse`: the last exact force again, with the energy extrapolated linearly from it. No extra build.
 - `chemgp`: a Gaussian process (ChemGP's Cartesian kernel) fitted to the last three exact energies and the forces
-  on the movable atoms, predicting at the new positions. It needs the ChemGP library, built as below.
+  on the movable atoms, predicting at the new positions. It needs the ChemGP library, built as below. It is refused with
+  `py_artn_forces = av`: on the active volume the buffer atoms move with zero force, and the fit has not been
+  validated there.
 
 Only the steps of a perpendicular relaxation can be predicted, and only after its first three exact steps, never
 two in a row, and only while the step stays small and the force is well above `forc_thr`. A prediction that is not

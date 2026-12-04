@@ -197,7 +197,7 @@
   </details>
 - **`py_artn_force_predictor`** : `Literal['exact', 'reuse', 'chemgp']`, default = `'exact'`
   <details><summary>Description</summary>
-  Whether Python ARTn's perpendicular relaxation may use a predicted force in place of some exact force calls: 'exact' (the default) never does; 'reuse' returns the last exact force again; 'chemgp' predicts with a Gaussian process (ChemGP) fitted to the last three exact energies and forces, and needs the ChemGP library built at install time with PYKMC_BUILD_CHEMGP=1 (user guide, 'Predicted forces in Python ARTn'). The start, the pushes, every Lanczos probe, every uphill move, the relaxations to the minima and every relaxation exit stay exact, so saddles and barriers come from exact forces; a single search may still reach another event. It needs `py_artn_force_backend = rust`.
+  Whether Python ARTn's perpendicular relaxation may use a predicted force in place of some exact force calls: 'exact' (the default) never does; 'reuse' returns the last exact force again; 'chemgp' predicts with a Gaussian process (ChemGP) fitted to the last three exact energies and forces, and needs the ChemGP library built at install time with PYKMC_BUILD_CHEMGP=1 (user guide, 'Predicted forces in Python ARTn'). The start, the pushes, every Lanczos probe, every uphill move, the relaxations to the minima and every relaxation exit stay exact, so saddles and barriers come from exact forces; a single search may still reach another event. It needs `py_artn_force_backend = rust`; 'chemgp' is refused with `py_artn_forces = av`.
   </details>
 
 ---
