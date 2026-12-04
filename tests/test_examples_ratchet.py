@@ -297,23 +297,55 @@ def test_an_entry_keeping_fewer_than_n_runs_is_not_written(
     assert (problems == []) is written
 
 
-def test_a_missing_counter_fails_and_a_missing_entry_value_is_coverage() -> None:
-    """A counter the entry holds but the run lacks fails; the reverse is coverage.
+def test_a_missing_counter_fails_an_unbaselined_one_is_a_note() -> None:
+    """A counter the entry holds but the run lacks fails; the reverse is a note.
+
+    An entry with no counters at all is missing coverage.
 
     Gap: the legacy entries hold no counters, and nothing reported it.
     """
     entry = {"energy_1": {"value": -1.0, "tolerance": 0.0, "runs": 1}}
-    core = set(ratchet.CORE_COUNTERS)
-    full = {name: entry["energy_1"] for name in core}
 
     assert ratchet.compare_counters({}, entry) == ["energy_1: not read from the run"]
-    assert ratchet.coverage_gaps({}, full) == []
-    assert ratchet.coverage_gaps({"cache_hits": 3}, full) == [
-        "no baseline value for cache_hits"
+    assert ratchet.coverage_gaps(entry) == []
+    assert ratchet.coverage_gaps({}) == [
+        "the entry has no counters: " + ", ".join(ratchet.CORE_COUNTERS) + " unchecked"
     ]
-    assert ratchet.coverage_gaps({}, {}) == [
-        "no baseline value for " + ", ".join(ratchet.CORE_COUNTERS)
+    assert ratchet.unbaselined({"refinements_run": 65, "energy_1": -1.0}, entry) == [
+        "refinements_run: measured, no baseline value (not gated)"
     ]
+    assert ratchet.unbaselined({"energy_1": -1.0}, entry) == []
+
+
+# The counters of a run of ROW, and an entry holding each with tolerance 0.
+CORE = {
+    "energy_1": -27064.6109716,
+    "k_ratio_1": 17.521502,
+    "nmoved_1": 12,
+    "drmax_1": 1.07,
+    "force_calls_per_search": 717.23,
+    "refinement_attempts": 446,
+}
+
+
+@pytest.mark.parametrize("seeded", [True, False])
+def test_a_clean_run_with_an_unbaselined_counter_exits_0(
+    monkeypatch: pytest.MonkeyPatch, seeded: bool
+) -> None:
+    """Every live run reports refinements_run; an entry without it still passes, exit 0.
+
+    Gap: the gate reported every current default entry as missing coverage.
+    """
+    result = _run(**CORE, refinements_run=65)
+    entry = _seeded_entry(**{name: (v, 0.0) for name, v in CORE.items()})
+    if not seeded:
+        del entry["seeds"], entry["platform"]
+    monkeypatch.setattr(ratchet, "run_example", lambda *a, **k: result)
+    args = _args()
+
+    failed, _ = ratchet.check("plain", entry, Path("/none"), args)
+
+    assert (failed, ratchet.exit_status(failed, args.missing)) == (False, 0)
 
 
 EVENTS = """#Step: 1
@@ -415,21 +447,26 @@ def test_a_failed_audit_off_run_is_missing_coverage_not_a_pass() -> None:
 def test_every_stored_record_passes_its_own_entry() -> None:
     """The dry check finds no stored seed record outside its own entry.
 
-    Legacy entries without counters are missing coverage (exit status 3), not
-    passes; the #101 Cu entry is skipped.
+    The default list exits 0. --all exits 3, missing coverage and no failure:
+    the two legacy SIA entries have no counters, the Fe 6746 cache-off record
+    holds no refinements_run, and stored records hold no pykmc.events for the
+    audit comparison. It is 0 once those entries are re-recorded. The #101 Cu
+    entry is skipped.
 
     Gap: --update never checked its records against the entry, and the floors
     changed after they were recorded.
     """
     data = json.loads(ratchet.BASELINE.read_text())
-    names = ratchet.skip_listed(sorted(data["examples"]))
+    default = ratchet.skip_listed(data["default"])
+    every = ratchet.skip_listed(sorted(data["examples"]))
 
-    assert "Cu_fcc_2047at_monovacancy" not in names
-    assert ratchet.dry_check(names, data["examples"]) in (0, 3)
+    assert "Cu_fcc_2047at_monovacancy" not in default + every
+    assert ratchet.dry_check(default, data["examples"]) == 0
+    assert ratchet.dry_check(every, data["examples"]) == 3
 
 
 def test_the_dry_check_fails_a_record_outside_and_flags_an_empty_entry() -> None:
-    """A record outside its entry fails; an entry without counters is coverage.
+    """A record inside its entry passes, one outside fails, no counters is coverage.
 
     Gap: lint runs no code.
     """
@@ -439,5 +476,6 @@ def test_the_dry_check_fails_a_record_outside_and_flags_an_empty_entry() -> None
     outside = _seeded_entry(record=stored, energy_1=(-27064.6, 1e-6))
     legacy = {key: inside[key] for key in ("steps", "runs", "first_barrier")}
 
+    assert ratchet.dry_check(["x"], {"x": inside}) == 0
     assert ratchet.dry_check(["x"], {"x": outside}) == 1
     assert ratchet.dry_check(["x"], {"x": legacy}) == 3

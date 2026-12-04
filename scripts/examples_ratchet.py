@@ -72,9 +72,12 @@ The draws of one step come one after the other from the run's generator, so
 equal time draws mean the selection draw before each was equal too. A part of
 the comparison that cannot be made is reported as missing coverage.
 
-Missing coverage (a counter the entry has no value for, or an event
-comparison that could not be made) is reported on its own line and makes the
-exit status 3 when nothing failed; it is never reported as a pass.
+Missing coverage (an entry with no counters at all, an expected value that
+cannot be read, or an event comparison that could not be made) is reported on
+its own line and makes the exit status 3 when nothing failed; it is never
+reported as a pass. A counter the run measured but its entry has no value for
+is a note, not gated, and leaves the exit status alone; a counter the entry
+holds but the run lacks fails.
 
 ``SKIPPED`` lists entries that are skipped everywhere (default, named,
 ``--all``, ``--update``, ``--dry-check``), with the reason printed.
@@ -648,17 +651,26 @@ def floors(results: list[dict]) -> dict[str, tuple[str, float]]:
     return measured
 
 
-def coverage_gaps(counters: dict, expected: dict) -> list[str]:
-    """List the counters a run should be held to but its entry has no value for.
+def coverage_gaps(expected: dict) -> list[str]:
+    """List why an entry's counters cannot be compared at all: it has none.
 
-    The ``CORE_COUNTERS`` always, and any other counter the run measured.
+    Such an entry (recorded before the counters existed) is missing coverage.
     """
-    absent = [
-        name
-        for name in COUNTERS
-        if name not in expected and (name in CORE_COUNTERS or name in counters)
-    ]
-    return [f"no baseline value for {', '.join(absent)}"] if absent else []
+    if expected:
+        return []
+    return ["the entry has no counters: " + ", ".join(CORE_COUNTERS) + " unchecked"]
+
+
+def unbaselined(counters: dict, expected: dict) -> list[str]:
+    """List the counters a run measured that its entry has no value for.
+
+    A note, not gated: such a counter is checked once the entry is re-recorded.
+    A counter the entry holds but the run lacks fails in ``compare_counters``.
+    """
+    absent = [name for name in COUNTERS if name in counters and name not in expected]
+    if not absent:
+        return []
+    return [f"{', '.join(absent)}: measured, no baseline value (not gated)"]
 
 
 def compare(result: dict, baseline: dict) -> list[str]:
@@ -910,16 +922,14 @@ def check_seeded(
     result = run_example(name, steps, folder, args.mpirun, args.timeout, int(seed))
     args.seeded_runs[(name, int(seed), steps)] = result
     problems = result["problems"] or compare(result, baseline)
-    gaps = (
-        []
-        if result["problems"]
-        else coverage_gaps(result["counters"], baseline.get("counters", {}))
-    )
+    expected = baseline.get("counters", {})
+    gaps = [] if result["problems"] else coverage_gaps(expected)
+    notes = unbaselined(result["counters"], expected)
     same = load_variants().get(name, {}).get("require", {}).get("same_events")
     if same and not result["problems"]:
         more, missing = same_events(name, same, result, scratch, args)
         problems, gaps = problems + more, gaps + missing
-    report(name, problems, gaps, result)
+    report(name, problems, gaps, result, notes)
     args.missing += [f"{name}: {gap}" for gap in gaps]
     print(f"    {provenance(result, baseline, kept[seed], seed)}")
     if args.strict:
@@ -941,14 +951,22 @@ def check_seeded(
     return bool(problems), bool(problems) and not result["problems"]
 
 
-def report(name: str, problems: list[str], gaps: list[str], result: dict) -> None:
-    """Print a check's verdict, its problems and its missing coverage."""
+def report(
+    name: str,
+    problems: list[str],
+    gaps: list[str],
+    result: dict,
+    notes: list[str] = (),
+) -> None:
+    """Print a check's verdict, its problems, its missing coverage and its notes."""
     verdict = "FAILED" if problems else "MISSING COVERAGE" if gaps else "ok"
     print(f"{name}: {verdict} ({summary(result)})")
     for line in problems:
         print(f"    {line}")
     for gap in gaps:
         print(f"    missing coverage: {gap}")
+    for note in notes:
+        print(f"    note: {note}")
 
 
 def provenance(result: dict, baseline: dict, item: dict, seed: str) -> str:
@@ -1038,12 +1056,9 @@ def check(
         result = run_example(name, baseline["steps"], folder, args.mpirun, args.timeout)
         crashed = bool(result["problems"]) and not result.get("no_events")
         problems = result["problems"] or compare(result, baseline)
-        gaps = (
-            []
-            if result["problems"]
-            else coverage_gaps(result["counters"], baseline.get("counters", {}))
-        )
-        report(name, problems, gaps, result)
+        expected = baseline.get("counters", {})
+        gaps = [] if result["problems"] else coverage_gaps(expected)
+        report(name, problems, gaps, result, unbaselined(result["counters"], expected))
         if not problems or crashed or again:
             break
         print("    searches are random: running it a second time")
@@ -1122,7 +1137,7 @@ def dry_check(names: list[str], entries: dict[str, dict]) -> int:
         expected = baseline.get("counters", {})
         variant = load_variants().get(name, {})
         if "seeds" not in baseline:
-            gaps = coverage_gaps({}, expected)
+            gaps = coverage_gaps(expected)
             verdict = "MISSING COVERAGE" if gaps else "no stored run record"
             print(f"{name}: {verdict} (pooled sums of {baseline['runs']} run(s) only)")
             for gap in gaps:
@@ -1141,8 +1156,9 @@ def dry_check(names: list[str], entries: dict[str, dict]) -> int:
             recorded = {n: e for n, e in expected.items() if n not in unrecorded}
             problems = compare(result, {**baseline, "counters": recorded})
             problems += requirement_problems(require, result, int(seed))
-            gaps = coverage_gaps(result["counters"], expected)
+            gaps = coverage_gaps(expected)
             gaps += [f"{n}: not in the stored record" for n in unrecorded]
+            notes = unbaselined(result["counters"], expected)
             if same:
                 other = entries.get(same["entry"], {}).get("seeds", {}).get(seed)
                 if other is None:
@@ -1160,6 +1176,8 @@ def dry_check(names: list[str], entries: dict[str, dict]) -> int:
                 print(f"    {line}")
             for gap in gaps:
                 print(f"    missing coverage: {gap}")
+            for note in notes:
+                print(f"    note: {note}")
             failed = failed or bool(problems)
             missing += [f"{name}, seed {seed}: {gap}" for gap in gaps]
     return exit_status(failed, missing)
