@@ -281,7 +281,7 @@
       }
     },
     "Fe_bcc_1999at_monovacancy+py_artn+event_cache+reverse+from_hits+audit": {
-      "about": "The reverse variant with [EventCache] reverse_from_hits: an executed event that was a cache hit gives a reverse too. Recorded with 4 steps: step 3 executes a hit, and the hop back at step 4 is a hit on its reverse, so the run must have a hit of that source as well as one on the reverse of step 1's refined event. Every audited hit, from any source, must be within 2.5 meV of its fresh refinement.",
+      "about": "The reverse variant with [EventCache] reverse_from_hits: an executed event that was a cache hit gives a reverse too. It is for a run long enough that a step executes a hit and a later step hits its reverse, so the run must have a hit of that source as well as one on the reverse of a refined event. No baseline is recorded for it yet. Every audited hit, from any source, must be within 2.5 meV (this ratchet's audit tolerance, not a pyKMC setting) of its fresh refinement.",
       "base": "Fe_bcc_1999at_monovacancy",
       "set": {
         "Control": {
