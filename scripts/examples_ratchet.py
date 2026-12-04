@@ -115,6 +115,14 @@ runs nothing, says so, and exits 0.
 retained run, warns when a non-core counter is (it is left out), and prints a
 notice when the new entry keeps fewer runs than the one it replaces.
 
+With ``[EventCache] search`` too, the counts of the entries stored from event
+searches are read as well (``hits_search``, ``search_stored``,
+``search_not_stored_*``), with the search hits, the search entries stored and
+the refinements run at each step (``search_hits_by_step``,
+``search_stored_by_step``, ``refinements_run_by_step``): the hits by source.
+``search_not_stored_not_finite`` joins only when a step wrote it (not zero). A
+run without search has none of these keys, so its record is unchanged.
+
 Usage, from anywhere in the repository::
 
     python scripts/examples_ratchet.py                # the default examples
@@ -179,6 +187,24 @@ CACHE_KEYS = (
     "audited",
     "audit_failed",
 )
+# Written by pyKMC only with [EventCache] search: the search entries' counts
+SEARCH_KEYS = (
+    "hits_search",
+    "search_stored",
+    "search_stored_outer_dropped",
+    "search_not_stored_outside",
+    "search_not_stored_duplicate",
+    "search_not_stored_full",
+    "search_not_stored_centre",
+    "search_not_stored_null",
+    "search_not_stored_minimum",
+    "search_not_stored_energy",
+    "search_not_stored_unmatched",
+    "search_not_stored_not_finite",
+)
+# Of those, pyKMC writes these only when not zero; they join the record only
+# then, so a record made before they existed is still an exact repeat
+SEARCH_KEYS_WHEN_NONZERO = ("search_not_stored_not_finite",)
 # Counters compared with a tolerance, and how each tolerance is measured:
 # "spread" = largest deviation from the median, at least the printed precision;
 # "sigma" = SIGMAS sample standard deviations of the pooled runs.
@@ -531,6 +557,22 @@ def read_outputs(folder: Path) -> dict:
             worst = info_cache.get("worst_audit_error")
             if worst is not None:
                 cache["worst_audit_error"] = max(cache["worst_audit_error"] or 0, worst)
+            if "hits_search" in info_cache:
+                for key in SEARCH_KEYS:
+                    if key in SEARCH_KEYS_WHEN_NONZERO and not info_cache.get(key):
+                        continue
+                    cache[key] = cache.get(key, 0) + info_cache.get(key, 0)
+                for key, value in (
+                    ("search_hits_by_step", info_cache["hits_search"]),
+                    ("search_stored_by_step", info_cache["search_stored"]),
+                    ("refinements_run_by_step", refinements.get("n_run")),
+                ):
+                    cache.setdefault(key, []).append(value)
+                worst = info_cache.get("worst_search_audit_error")
+                if worst is not None:
+                    cache["worst_search_audit_error"] = max(
+                        cache.get("worst_search_audit_error", 0), worst
+                    )
             # [step, atom, reference event, |cached - refined| eV]
             cache["over_line"] += [
                 [step["step"], *audit]
@@ -872,6 +914,31 @@ def cache_summary(result: dict) -> str:
             text += (
                 f"\n    over {1000 * AUDIT_LINE} meV: step {step}, atom {atom}, "
                 f"reference event {reference}, {1000 * error:.3f} meV"
+            )
+    if "hits_search" in cache:
+        text += (
+            f"\n    search entries: hits {cache['hits_search']} (by step "
+            f"{cache['search_hits_by_step']}), stored {cache['search_stored']} (by "
+            f"step {cache['search_stored_by_step']}; "
+            f"{cache['search_stored_outer_dropped']} left out atoms beyond the "
+            f"radius), refinements run by step {cache['refinements_run_by_step']}, "
+            "not stored (other centre/no move/other minimum/barrier/unmatched/outside/"
+            "duplicate/full) "
+            f"{cache['search_not_stored_centre']}/"
+            f"{cache['search_not_stored_null']}/"
+            f"{cache['search_not_stored_minimum']}/"
+            f"{cache['search_not_stored_energy']}/"
+            f"{cache['search_not_stored_unmatched']}/"
+            f"{cache['search_not_stored_outside']}/"
+            f"{cache['search_not_stored_duplicate']}/"
+            f"{cache['search_not_stored_full']}"
+        )
+        if "search_not_stored_not_finite" in cache:
+            text += f", not finite {cache['search_not_stored_not_finite']}"
+        if "worst_search_audit_error" in cache:
+            text += (
+                ", worst audited search hit "
+                f"{1000 * cache['worst_search_audit_error']:.4f} meV"
             )
     return text
 

@@ -607,7 +607,9 @@ def test_a_value_that_is_not_finite_is_a_miss_and_is_not_stored(
     NaN compared with a tolerance is False, so a NaN final-displacement
     error passed the `COPY_ATOL` check and the broken site was a hit. The
     refused stores are counted in `not_stored_not_finite`, which the step's
-    counts leave out while it is zero.
+    counts leave out while it is zero. A refused search's
+    `search_not_stored_not_finite` is written only with `search` on, so with
+    it off (here) the step's counts have no search key.
 
     Gap: no examples-ratchet cell produces a NaN or inf; nothing else feeds
     one to the cache.
@@ -634,11 +636,16 @@ def test_a_value_that_is_not_finite_is_a_miss_and_is_not_stored(
         info = cache.take_step_info()
         assert (info["hits"], info["misses"]) == (1, 1)
         assert "not_stored_not_finite" not in info
+        assert "search_not_stored_not_finite" not in info
         cache.store(8, broken_site, site.indices, broken_field, saddle, barrier=0.65)
         cache.store(8, site, site.indices, field, broken_saddle, barrier=0.65)
+        cache.store(
+            9, broken_site, site.indices, broken_field, saddle, 0.65, "search", 0
+        )
     info = cache.take_step_info()
     assert (info["not_stored_not_finite"], info["stored"], info["entries"]) == (2, 0, 1)
-    assert 8 not in cache.entries
+    assert not any(key.startswith("search_") for key in info)  # `search` is off
+    assert 8 not in cache.entries and 9 not in cache.entries
 
 
 @pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf], ids=["nan", "inf", "-inf"])
@@ -869,3 +876,185 @@ def test_an_atom_exactly_position_tol_from_its_partner_is_a_miss(
         site = _sphere(there, species)
         hit = cache.lookup(7, site, site.indices, field @ turn)
         assert (hit is not None) == served
+
+
+@pytest.mark.parametrize("orientation", ["same", "any"])
+def test_search_entry_serves_only_its_own_site_until_released(orientation: str) -> None:
+    """An entry stored from a search is a hit at its own site and copy only, until `release`.
+
+    Within the step it is stored in, the lattice-translated site misses, and
+    so do other copies of the event at its own atom, each then stored as a
+    search entry of its own, not refused as a duplicate. Rows:
+
+    - copy 1, the hop with a neighbour's move turned a third of a turn about
+      the hop axis (a turned match);
+    - copy 2, a mirror image whose final displacements differ from copy 0's
+      by 0.012 A in the reference frame, so the catalogue keeps both, and by
+      0.0085 A a component on the site, turned 45 degrees, under `COPY_ATOL`
+      (an unturned match by tolerance), with a saddle 0.18 A away: it gets
+      its own barrier and saddle, not copy 0's;
+    - copy 1's final displacements looked up under copy 0's index: only a
+      turn of copy 0's entry fits them, and a held entry is not turned, so
+      it misses (and hits once released);
+    - copy 0's search offered a second time while held: refused as a
+      duplicate, once; the other copies' searches are not.
+
+    So the step's hits from searches equal the searches stored, with either
+    orientation. After `release` the other site and copy 1 miss no more,
+    and every hit is counted as a hit from a search.
+
+    Gap: the ratchet's search variant has one vacancy, so no second site
+    matches within a step (the two-vacancy cell would, at 25 minutes a run),
+    it runs with `orientation = same` (the `any` variant has no search), and
+    its records show no copies that close.
+    """
+    positions, cell, movers, hop = _bcc_with_two_vacancies()
+    types = np.array(["Fe"] * len(positions))
+    cache = EventCache(
+        EventCacheConfig(
+            enabled=True, radius=6.0, search=True, orientation=orientation
+        ),
+        saddle_disp_thr=0.001,
+        cell=cell,
+        pbc=np.array([True, True, True]),
+    )
+    reference = 7
+    spheres = [cache.sphere(positions, types, atom) for atom in movers]
+    side = np.array([0.5, 0.5, -0.5]) * A  # from a move atom to a first neighbour
+    second = np.array([0.05, -0.03, 0.02])  # that neighbour's final move
+    third = np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]])  # about hop
+    apart = np.array([0.012, 0.0, 0.0])  # copies 0 and 2, reference frame
+    nudge = Rotation.from_euler("z", 45, degrees=True).apply(apart)  # on the site
+    assert np.abs(apart).max() > 1e-2 > np.abs(nudge).max()  # 1e-2: catalogue's
+    assert np.abs(nudge).max() < COPY_ATOL
+    copies = (np.eye(3), third, np.eye(3))
+    nudges = (np.zeros(3), np.zeros(3), nudge)
+
+    def final(site: int, copy: int) -> np.ndarray:
+        turn = copies[copy]
+        sphere = spheres[site]
+        helper = np.linalg.norm(
+            positions - positions[movers[site]] - side @ turn, axis=1
+        ).argmin()
+        field = np.zeros_like(sphere.positions)
+        field[sphere.local([movers[site], helper])] = [
+            hop @ turn,
+            second @ turn + nudges[copy],
+        ]
+        return field
+
+    def lookup(site: int, copy: int = 0, index: int | None = None):
+        """Look up `copy`'s final displacements, under `index` (default: `copy`)."""
+        sphere = spheres[site]
+        index = copy if index is None else index
+        return cache.lookup(
+            reference, sphere, sphere.indices, final(site, copy), copy=index
+        )
+
+    off_hop = 0.18 * np.array([1.0, -1.0, 0.0]) / np.sqrt(2)  # copy 2's saddle
+
+    def store(copy: int, barrier: float) -> None:
+        saddle = np.zeros_like(positions)
+        saddle[movers[0]] = 0.5 * hop + (off_hop if copy == 2 else 0.0)
+        cache.store(
+            reference,
+            spheres[0],
+            spheres[0].indices,
+            final(0, copy),
+            saddle,
+            barrier=barrier,
+            source="search",
+            copy=copy,
+        )
+
+    store(0, 0.65)
+    own = lookup(0)
+    assert (own.source, own.barrier, own.atoms.tolist()) == (
+        "search",
+        0.65,
+        [movers[0]],
+    )
+    store(0, 0.65)  # the same search again: a duplicate of the held entry
+    assert lookup(0, copy=1) is None
+    assert lookup(0, copy=1, index=0) is None  # a turn would fit; held: none
+    assert lookup(1) is None
+    store(1, 0.651)
+    assert lookup(0, copy=2) is None
+    store(2, 0.652)
+    mirrored = lookup(0, copy=2)
+    assert mirrored.barrier == 0.652
+    np.testing.assert_allclose(mirrored.displacements, [0.5 * hop + off_hop])
+
+    cache.release()
+
+    assert lookup(1).atoms.tolist() == [movers[1]]
+    assert lookup(0, copy=1).atoms.tolist() == [movers[0]]
+    assert lookup(0).barrier == 0.65
+    assert lookup(0, copy=1, index=0) is not None
+    info = cache.take_step_info()
+    assert (info["hits"], info["misses"], info["stored"]) == (6, 4, 0)
+    assert (info["hits_search"], info["search_stored"], info["entries"]) == (6, 3, 3)
+    assert info["search_not_stored_duplicate"] == 1
+    assert "search_not_stored_not_finite" not in info  # zero: not written
+
+
+@pytest.mark.parametrize("orientation", ["same", "any"])
+def test_a_held_search_entry_matches_only_a_caller_with_its_copy_argument(
+    orientation: str,
+) -> None:
+    """A held search entry serves only a lookup or offer with the `copy` it was stored with, None only None; released, it serves any.
+
+    One site, one final-displacement field, both orientations. Rows, while
+    held:
+
+    - reference 7, stored with no `copy`: a lookup with copy 0 misses and an
+      offer with copy 0 is stored, not refused as a duplicate; a lookup with
+      no `copy` takes the first entry, a lookup with copy 0 the second;
+    - reference 8, stored with copy 0: a lookup with no `copy` misses and an
+      offer with no `copy` is stored.
+
+    After `release`, every lookup hits the first entry of its row.
+
+    Gap: the refinement always gives a search's copy index, so no run
+    stores or looks up a held entry with no `copy`.
+    """
+    positions, cell, movers, hop = _bcc_with_two_vacancies()
+    types = np.array(["Fe"] * len(positions))
+    cache = EventCache(
+        EventCacheConfig(
+            enabled=True, radius=6.0, search=True, orientation=orientation
+        ),
+        saddle_disp_thr=0.001,
+        cell=cell,
+        pbc=np.array([True, True, True]),
+    )
+    sphere = cache.sphere(positions, types, movers[0])
+    field = np.zeros_like(sphere.positions)
+    field[sphere.local([movers[0]])[0]] = hop
+    saddle = np.zeros_like(positions)
+    saddle[movers[0]] = 0.5 * hop
+
+    def store(reference: int, copy: int | None, barrier: float) -> None:
+        cache.store(
+            reference, sphere, sphere.indices, field, saddle, barrier, "search", copy
+        )
+
+    def barrier(reference: int, copy: int | None) -> float | None:
+        hit = cache.lookup(reference, sphere, sphere.indices, field, copy=copy)
+        return None if hit is None else hit.barrier
+
+    store(7, None, 0.65)
+    assert barrier(7, 0) is None
+    store(7, 0, 0.651)
+    assert (barrier(7, None), barrier(7, 0)) == (0.65, 0.651)
+    store(8, 0, 0.66)
+    assert barrier(8, None) is None
+    store(8, None, 0.661)
+    assert (barrier(8, 0), barrier(8, None)) == (0.66, 0.661)
+
+    cache.release()
+
+    assert [barrier(r, c) for r in (7, 8) for c in (None, 0)] == [0.65] * 2 + [0.66] * 2
+    info = cache.take_step_info()
+    assert (info["search_stored"], info["search_not_stored_duplicate"]) == (4, 0)
+    assert (info["hits"], info["misses"], info["entries"]) == (8, 2, 4)

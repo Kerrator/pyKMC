@@ -216,6 +216,41 @@
           "cache_entries_without_turns": 0
         }
       }
+    },
+    "Fe_bcc_1999at_monovacancy+py_artn+event_cache+search+audit": {
+      "about": "The one-vacancy event cache run with audit, and each event search of the step stored at its own move atom as well ([EventCache] search). The searches of step 1 find the vacancy hop at several of the eight neighbours, so the refinements of those atoms are hits in step 1 and fewer refinements run than in the Fe_bcc_1999at_monovacancy+py_artn+event_cache+audit run (a seed's record keeps the search hits, the search entries stored and the refinements run at each step). Every audited hit, from either source, must be within 2.5 meV of its fresh refinement.",
+      "base": "Fe_bcc_1999at_monovacancy",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True",
+          "search": "True"
+        }
+      },
+      "seeds": [
+        2,
+        3,
+        1
+      ],
+      "require": {
+        "max": {
+          "cache_worst_audit_error": 0.0025
+        },
+        "min": {
+          "cache_audited": 1,
+          "cache_hits_search": 1
+        },
+        "below": {
+          "refinements_run": "Fe_bcc_1999at_monovacancy+py_artn+event_cache+audit"
+        }
+      }
     }
   }
 }

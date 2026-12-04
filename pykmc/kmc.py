@@ -250,6 +250,9 @@ class KMC:
                     r for r in search_results if r.move_atom_index not in inactive_set
                 ]
             results_is_valid_events = self.add_reference_events(search_results)
+            if self.event_cache is not None and self.event_cache.search:
+                # The refinement stores each at its own move atom.
+                self.event_cache.searched = search_results
 
             ##=>Close simulation if no events in the reference table
             if len(self.reference_table.table) == 0:

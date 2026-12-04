@@ -1037,6 +1037,17 @@ class EventCacheConfig(BaseModel):
         gt=0,
         description="Stored events at most; later events are not stored.",
     )
+    search: bool = Field(
+        default=False,
+        description="Also store each event search of the step at its own move atom, "
+        "under the reference row and copy it is, so the refinement of that row "
+        "at that atom in the same step is a hit: the search's saddle and "
+        "barrier are used as they are. Needs [EventSearch] style = py_artn and "
+        "refine_style = py_artn with [pARTn] forc_thr <= r_forc_thr, so the "
+        "search is converged as a refinement would be. With the active volume "
+        "on, only a search centred on its move atom is stored: another search "
+        "moved other atoms than the refinement of that atom would.",
+    )
 
 
 class RegionConfig(BaseModel):
@@ -1527,6 +1538,22 @@ class Config(BaseModel):
             raise ValueError(
                 "[EventCache] enabled = True does not support [frozen_atoms] yet"
             )
+        if self.eventcache.enabled and self.eventcache.search:
+            # A stored search stands for the refinement of its own site, so
+            # both must be the same calculation.
+            if (
+                self.eventsearch.style != "py_artn"
+                or self.eventsearch.refine_style != "py_artn"
+            ):
+                raise ValueError(
+                    "[EventCache] search = True needs [EventSearch] style = py_artn "
+                    "and refine_style = py_artn"
+                )
+            if self.partn.forc_thr > self.partn.r_forc_thr:
+                raise ValueError(
+                    "[EventCache] search = True needs [pARTn] forc_thr <= r_forc_thr: "
+                    "a search converged less than a refinement cannot stand for one"
+                )
         if (
             self.eventsearch.style == "dimer"
             and self.dimer is not None
