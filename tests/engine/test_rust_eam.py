@@ -332,8 +332,8 @@ def test_rust_refuses_non_finite_positions_as_nan_forces(
     ``first_call``: before any neighbour list; ``native_refusal``: after a
     build (the adapter's bound check refuses it before eam_eval, whose own
     NON_FINITE status the crate's tests check); ``past_half_the_skin``: another
-    atom moved far enough to need new lists. Python ARTn ends a search on a NaN as non_finite_force, as
-    it does with LAMMPS's forces.
+    atom moved far enough to need new lists. Python ARTn ends a search on a
+    NaN as non_finite_force, as it does with LAMMPS's forces.
 
     Gap: lint runs no code, and the ratchet's runs have finite forces.
     """
@@ -443,6 +443,76 @@ def test_rust_gives_nan_beyond_the_coordinate_bound(geometries) -> None:  # noqa
             assert np.isnan(energy) and np.isnan(forces).all()
         again, _ = evaluator(atoms.positions)
     assert again == expected
+
+
+class _CallLog:
+    """A stand-in library that records the native calls made and always succeeds."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def eam_create(self, *_: object) -> int:
+        self.calls.append("eam_create")
+        return 1
+
+    def eam_eval(self, *_: object) -> int:
+        self.calls.append("eam_eval")
+        return 0
+
+    def eam_refresh_mobile(self, *_: object) -> int:
+        self.calls.append("eam_refresh_mobile")
+        return 0
+
+    def eam_destroy(self, _: object) -> None:
+        pass
+
+    def eam_worker_pairs(self, *_: object) -> int:
+        return 1
+
+
+@pytest.mark.parametrize(
+    ("before", "atom"),
+    [(False, 1), (True, 100)],
+    ids=["first_call", "rebuild"],
+)
+def test_the_adapter_refuses_an_out_of_bound_coordinate_without_the_library(
+    monkeypatch: pytest.MonkeyPatch, before: bool, atom: int
+) -> None:
+    """A coordinate beyond the bound gives NaN before any native call is made.
+
+    ``first_call``: a movable atom out of bound before any build;
+    ``rebuild``: after a finite call, a background atom (only the first 40
+    move) out of bound, which would rebuild the evaluator. The stand-in
+    library answers every call with success, so only the adapter's own
+    check (COORDINATE_BOUND in pykmc/engine/rust_eam.py) gives the NaN.
+
+    Gap: the crate refuses the same geometry, so the NaN tests pass without
+    the adapter's check; lint and the ratchet never place such a coordinate.
+    """
+    library = _CallLog()
+    monkeypatch.setattr(rust_eam, "_bind", lambda path: library)
+    atoms = _ni()
+    movable = np.zeros(len(atoms), dtype=bool)
+    movable[:40] = True
+    far = atoms.positions.copy()
+    far[atom, 0] = 2 * rust_eam.COORDINATE_BOUND * atoms.cell.lengths()[0]
+    with closing(
+        rust_eam.FixedBackgroundEAM(
+            "unused",
+            POTENTIAL,
+            atoms.cell,
+            atoms.pbc,
+            atoms.get_chemical_symbols(),
+            movable,
+        )
+    ) as evaluator:
+        if before:
+            evaluator(atoms.positions)
+            assert library.calls == ["eam_create", "eam_eval"]
+            library.calls.clear()
+        energy, forces = evaluator(far)
+    assert np.isnan(energy) and np.isnan(forces).all()
+    assert library.calls == []
 
 
 def test_a_non_finite_rust_evaluation_fails_one_search() -> None:

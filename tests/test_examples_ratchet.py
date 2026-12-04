@@ -201,5 +201,7 @@ def test_measure_tolerances_refuses_an_integer_counter_above_2_53() -> None:
     assert ratchet.measure_tolerances(exact)["nmoved_1"]["tolerance"] == 2.0**52
     for big in (2**53 + 1, 10**400):
         past = [{"counters": {"nmoved_1": v}} for v in (0, big)]
-        with pytest.raises(ValueError, match=r"nmoved_1: an integer counter above"):
+        with pytest.raises(
+            ValueError, match=r"nmoved_1: an integer counter above 2\*\*53"
+        ):
             ratchet.measure_tolerances(past)
