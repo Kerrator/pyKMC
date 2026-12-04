@@ -12,6 +12,7 @@ from pykmc.utils.geometry import (
     minimum_image_vector,
     per_atom_displacement,
     push_towards,
+    unwrap_relative_to,
 )
 
 CELL = np.diag([10.0, 10.0, 10.0])
@@ -48,6 +49,56 @@ MINIMUM_IMAGE_CASES = {
     "wire": (TRICLINIC, (False, False, True)),
     "cluster": (TRICLINIC, (False, False, False)),
 }
+
+
+@pytest.mark.parametrize(
+    ("cell", "pbc", "offset", "expected"),
+    [
+        (np.diag([10, 7, 12]), True, [5, 0, 0], [-5, 0, 0]),
+        (CELL, [False, False, False], [-5, 0, 0], [-5, 0, 0]),
+        (
+            CELL,
+            [True, True, False],
+            [-5, np.nextafter(5.0, np.inf), -15],
+            [5, np.nextafter(-5.0, 0.0), -15],
+        ),
+        ([[4, 4, 0], [-4, 4, 0], [0, 0, 8]], True, [-2, -2, 0], [2, 2, 0]),
+        # The same cubic lattice written with a long, nearly parallel second row.
+        ([[10, 0, 0], [1e9, 10, 0], [0, 0, 10]], True, [1005, 0, 0], [-5, 0, 0]),
+        # The long tilted vacuum vector makes ASE select a longer periodic image.
+        (
+            [[4, 0, 0], [0, 6, 0], [11, 0, 2]],
+            [True, True, False],
+            [0, 0, 20],
+            [0, 0, 20],
+        ),
+        # One representable step toward the centre breaks the skew-cell tie.
+        (
+            [[10, 0, 0], [3, 12, 0], [0, 0, 13]],
+            True,
+            [np.nextafter(-5.0, 0.0), 0, 1],
+            [np.nextafter(-5.0, 0.0), 0, 1],
+        ),
+    ],
+    ids=[
+        "rectangular",
+        "no-pbc",
+        "mixed-pbc",
+        "rotated",
+        "unreduced",
+        "tilted-vacuum",
+        "near-tie",
+    ],
+)
+def test_unwrap_preserves_catalogue_ties_and_unique_shortest_images(
+    cell: np.ndarray, pbc: bool | list[bool], offset: list[float], expected: list[float]
+) -> None:
+    """Catalogue ties follow ASE while unique shortest images keep their sign.
+
+    Gap: the example environments fit strictly inside half their box lengths.
+    """
+    unwrapped = unwrap_relative_to(np.array(offset), np.zeros(3), cell, pbc)
+    np.testing.assert_array_equal(unwrapped, expected)
 
 
 def _shortest_by_search(vectors: np.ndarray, basis: np.ndarray) -> np.ndarray:

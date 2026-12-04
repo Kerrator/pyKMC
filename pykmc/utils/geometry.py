@@ -14,6 +14,7 @@ __all__ = [
 import functools
 import itertools
 from collections.abc import Sequence
+from fractions import Fraction
 
 import ase.geometry
 import numpy as np
@@ -216,7 +217,7 @@ def minimum_image(
 @functools.lru_cache(maxsize=32)
 def _reduced_lattice(
     cell_bytes: bytes, periodic: tuple[bool, bool, bool]
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Return the reduced periodic basis of a cell and its neighbour vectors.
 
     Parameters
@@ -238,16 +239,20 @@ def _reduced_lattice(
         -1, 0 or 1, without the zero vector.
     neighbours_norm2 : np.ndarray
         Shape (3**d - 1,). Squared lengths of `neighbours`.
+    transform : np.ndarray
+        Integer coefficients of the reduced basis in the original periodic basis.
 
     """
     cell = np.frombuffer(cell_bytes).reshape(3, 3)
     mask = np.array(periodic)
     basis = cell[mask]
+    transform = np.eye(len(basis), dtype=int)
     if len(basis) > 1:
-        reduced, _ = ase.geometry.minkowski_reduce(
+        reduced, operation = ase.geometry.minkowski_reduce(
             ase.geometry.complete_cell(cell), pbc=mask
         )
         basis = np.asarray(reduced)[mask]
+        transform = operation[np.ix_(mask, mask)]
     coefficients = np.array(
         [c for c in itertools.product((-1, 0, 1), repeat=len(basis)) if any(c)]
     )
@@ -257,6 +262,7 @@ def _reduced_lattice(
         np.linalg.pinv(basis),
         neighbours,
         np.einsum("ij,ij->i", neighbours, neighbours),
+        transform,
     )
 
 
@@ -275,7 +281,7 @@ def _wrap_to_reduced_lattice(
         Which cell vectors are periodic.
 
     """
-    basis, to_coordinates, neighbours, neighbours_norm2 = _reduced_lattice(
+    basis, to_coordinates, neighbours, neighbours_norm2, _ = _reduced_lattice(
         cell_bytes, periodic
     )
     images -= np.round(images @ to_coordinates) @ basis
@@ -295,14 +301,12 @@ def unwrap_relative_to(
     positions: np.ndarray,
     reference_position: np.ndarray,
     cell: np.ndarray,
-    pbc: bool = True,
+    pbc: bool | Sequence[bool] | np.ndarray = True,
 ) -> np.ndarray:
     """Unwrap positions into the periodic image closest to a reference position.
 
-    A single-snapshot, reference-relative unwrap (not the trajectory unwrap
-    that reconstructs continuous paths across many frames). Thin wrapper
-    around `minimum_image`, so it works for orthorhombic and triclinic cells
-    alike.
+    Catalogue registration compares Cartesian point clouds. When several
+    images are equally close, preserve the image used by ASE catalogues.
 
     Parameters
     ----------
@@ -312,8 +316,8 @@ def unwrap_relative_to(
         Shape (3,) position each unwrapped position is placed closest to.
     cell : np.ndarray
         3x3 simulation cell (row-wise lattice vectors).
-    pbc : bool
-        Periodic boundary conditions, forwarded to `minimum_image`.
+    pbc : bool or sequence of 3 bool
+        Which cell vectors are periodic.
 
     Returns
     -------
@@ -321,8 +325,83 @@ def unwrap_relative_to(
         Shape (N, 3) unwrapped positions.
 
     """
-    vectors, _ = minimum_image(positions - reference_position, cell, pbc)
-    return reference_position + vectors
+    offsets = np.asarray(positions - reference_position, dtype=float)
+    images, distances = minimum_image(offsets, cell, pbc)
+    cell = np.asarray(cell, dtype=float)
+    periodic = np.logical_and(pbc, cell.any(axis=1))
+    if not periodic.any():
+        return reference_position + images
+
+    vectors = offsets.reshape(-1, 3)
+    rows = images.reshape(-1, 3)
+    diagonal = cell.diagonal()
+    if np.count_nonzero(cell) == np.count_nonzero(diagonal):
+        # Subtracting several cell lengths can round a near miss onto the
+        # boundary. Check the signed remainder of the original displacement.
+        remainder = np.fmod(vectors, diagonal, where=periodic, out=np.zeros_like(rows))
+        half = np.abs(diagonal) / 2
+        tied = (np.abs(remainder) == half) & periodic
+        which = tied.any(axis=1)
+        if which.any():
+            legacy, _ = ase.geometry.find_mic(vectors[which], cell, periodic)
+            rows[which] = np.where(tied[which], np.copysign(half, legacy), rows[which])
+    else:
+        _restore_skew_catalogue_ties(
+            vectors, rows, np.atleast_1d(distances), cell, periodic
+        )
+    return reference_position + images
+
+
+def _restore_skew_catalogue_ties(
+    offsets: np.ndarray,
+    images: np.ndarray,
+    lengths: np.ndarray,
+    cell: np.ndarray,
+    periodic: np.ndarray,
+) -> None:
+    """Restore the catalogue image in place where two skew-cell images tie."""
+    # Below half the shortest lattice translation the nearest image is unique.
+    basis, reciprocal, _, _, transform = _reduced_lattice(
+        cell.tobytes(), tuple(periodic.tolist())
+    )
+    inradius = np.linalg.norm(basis, axis=1).min() / 2
+    scale = max(np.abs(cell).max(), np.abs(offsets).max(initial=0))
+    margin = 16 * np.finfo(float).eps * scale
+    candidates = np.flatnonzero(lengths >= inradius - margin)
+    if not candidates.size:
+        return
+
+    legacy, old_lengths = ase.geometry.find_mic(offsets[candidates], cell, periodic)
+    current = images[candidates]
+    # Exclude identical images and clearly different lengths. A tilted vacuum
+    # vector can make ASE choose an image many cells away from the shortest.
+    close = (np.linalg.norm(legacy - current, axis=1) >= inradius) & (
+        np.abs(old_lengths - lengths[candidates]) <= margin
+    )
+    if not close.any():
+        return
+
+    indices = candidates[close]
+    vectors = offsets[indices]
+    old_shifts = np.rint((vectors - legacy[close]) @ reciprocal).astype(int)
+    new_shifts = np.rint((vectors - current[close]) @ reciprocal).astype(int)
+
+    # Both routines round their returned coordinates. Evaluate the two squared
+    # distances from the original floats exactly so a one-ULP difference in
+    # the input cannot move a catalogue atom to the other side of the cell.
+    exact_cell = transform.astype(object) @ np.array(
+        [[Fraction(x) for x in row] for row in cell[periodic]]
+    )
+    for index, old_shift, new_shift in zip(
+        indices, old_shifts, new_shifts, strict=True
+    ):
+        if np.array_equal(old_shift, new_shift):
+            continue
+        vector = np.array([Fraction(x) for x in offsets[index]])
+        old = vector - old_shift.astype(object) @ exact_cell
+        new = vector - new_shift.astype(object) @ exact_cell
+        if old @ old == new @ new:
+            images[index] = old
 
 
 def minimum_image_distance(
