@@ -70,6 +70,8 @@ as well (``hits_reverse``, ``reverse_stored``, ``reverse_not_stored_*``, and
 these keys, so its record is unchanged. The same holds for
 ``reverse_from_hits`` and the counts of the reverses of executed cache hits
 (``hits_reverse_hit``, ``reverse_hit_stored``, ...).
+``reverse_not_stored_not_finite`` and ``reverse_hit_not_stored_not_finite``
+join only when a step wrote them (not zero), as the search one does.
 
 Usage, from anywhere in the repository::
 
@@ -163,7 +165,10 @@ REVERSE_KEYS = (
     "reverse_not_stored_energy",
     "reverse_not_stored_unrefined",
     "reverse_not_stored_basin",
+    "reverse_not_stored_not_finite",
 )
+# Of those, pyKMC writes this only when not zero (as for the search entries)
+REVERSE_KEYS_WHEN_NONZERO = ("reverse_not_stored_not_finite",)
 # Written only with [EventCache] reverse_from_hits as well
 REVERSE_HIT_KEYS = (
     "hits_reverse_hit",
@@ -172,7 +177,10 @@ REVERSE_HIT_KEYS = (
     "reverse_hit_not_stored_outside",
     "reverse_hit_not_stored_duplicate",
     "reverse_hit_not_stored_full",
+    "reverse_hit_not_stored_not_finite",
 )
+# Of those, pyKMC writes this only when not zero
+REVERSE_HIT_KEYS_WHEN_NONZERO = ("reverse_hit_not_stored_not_finite",)
 # Counters compared with a tolerance, and how each tolerance is measured:
 # "spread" = largest deviation from the median, at least the printed precision;
 # "sigma" = SIGMAS sample standard deviations of the pooled runs.
@@ -512,6 +520,8 @@ def read_outputs(folder: Path) -> dict:
                     )
             if "hits_reverse" in info_cache:
                 for key in REVERSE_KEYS:
+                    if key in REVERSE_KEYS_WHEN_NONZERO and not info_cache.get(key):
+                        continue
                     cache[key] = cache.get(key, 0) + info_cache.get(key, 0)
                 cache.setdefault("reverse_hits_by_step", []).append(
                     info_cache["hits_reverse"]
@@ -523,6 +533,8 @@ def read_outputs(folder: Path) -> dict:
                     )
             if "hits_reverse_hit" in info_cache:
                 for key in REVERSE_HIT_KEYS:
+                    if key in REVERSE_HIT_KEYS_WHEN_NONZERO and not info_cache.get(key):
+                        continue
                     cache[key] = cache.get(key, 0) + info_cache.get(key, 0)
                 cache.setdefault("reverse_hit_hits_by_step", []).append(
                     info_cache["hits_reverse_hit"]
@@ -728,6 +740,8 @@ def cache_summary(result: dict) -> str:
             f"{cache['reverse_not_stored_duplicate']}/"
             f"{cache['reverse_not_stored_full']}"
         )
+        if "reverse_not_stored_not_finite" in cache:
+            text += f", not finite {cache['reverse_not_stored_not_finite']}"
         if "worst_reverse_audit_error" in cache:
             text += (
                 ", worst audited reverse hit "
@@ -744,6 +758,8 @@ def cache_summary(result: dict) -> str:
             f"{cache['reverse_hit_not_stored_duplicate']}/"
             f"{cache['reverse_hit_not_stored_full']}"
         )
+        if "reverse_hit_not_stored_not_finite" in cache:
+            text += f", not finite {cache['reverse_hit_not_stored_not_finite']}"
         if "worst_reverse_hit_audit_error" in cache:
             text += (
                 ", worst audited hit on such an entry "
