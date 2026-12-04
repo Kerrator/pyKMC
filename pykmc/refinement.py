@@ -498,6 +498,7 @@ class Refinement:
         final_displacements: np.ndarray,
         saddle_displacements: np.ndarray,
         positions: np.ndarray,
+        copy: int,
     ) -> None:
         """Store the step's searches that found this copy of the event at this atom.
 
@@ -525,6 +526,9 @@ class Refinement:
             reference's mapped initial positions, (len(neighbors), 3).
         positions : np.ndarray
             The minimum the step starts from, full system.
+        copy : int
+            The copy's index in the reference event's `sym_matrix`: until the
+            step's release the entry serves this copy only.
 
         """
         for searched in self._searched.get(at_idx, ()):
@@ -577,6 +581,7 @@ class Refinement:
                 saddle,
                 event.dE_forward,
                 source="search",
+                copy=copy,
             )
 
     def refine_single(
@@ -684,8 +689,8 @@ class Refinement:
                 self.system.positions.copy()
             )  # save to restore system after
 
-            for sym_matrix, perm_matrix in zip(
-                dfevent.at["sym_matrix"], dfevent.at["sym_perm"], strict=False
+            for copy, (sym_matrix, perm_matrix) in enumerate(
+                zip(dfevent.at["sym_matrix"], dfevent.at["sym_perm"], strict=False)
             ):
                 ###=> Apply symmetries to displacements
                 new_displacement_saddle = geometry.transform_positions(
@@ -749,12 +754,14 @@ class Refinement:
                             new_positions_final - mapped_initial,
                             new_positions_saddle - mapped_initial,
                             current_positions,
+                            copy,
                         )
                         hit = self.event_cache.lookup(
                             int(dfevent["idx_ref"]),
                             self._sphere(at_idx, current_positions),
                             neighbors,
                             new_positions_final - mapped_initial,
+                            copy=copy,
                         )
                     # TODO : same here, we should send the same information to the partn_refine function
                     # TODO : when AV, partn_refine needs the minimum positions to compute the initial energy with AV

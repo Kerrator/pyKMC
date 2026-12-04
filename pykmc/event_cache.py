@@ -718,6 +718,10 @@ class Entry:
         site it was stored at. A search's entry has it until
         :meth:`EventCache.release`, so within the step it is stored in it
         serves its own site only.
+    copy : Optional[int]
+        For a search's entry: the symmetric copy of the reference event it
+        was stored as (its index in the row's `sym_matrix`). While the entry
+        is held at its site, only a lookup of that copy takes it.
 
     """
 
@@ -731,6 +735,7 @@ class Entry:
     turns: Optional[Turns] = None
     source: str = "refined"
     site: Optional[Sphere] = None
+    copy: Optional[int] = None
 
 
 @dataclass
@@ -1621,18 +1626,28 @@ class EventCache:
         return best
 
     def _find(
-        self, reference: int, sphere: Sphere, field: np.ndarray
+        self,
+        reference: int,
+        sphere: Sphere,
+        field: np.ndarray,
+        copy: Optional[int] = None,
     ) -> Optional[tuple[Entry, np.ndarray, Optional[np.ndarray]]]:
         """Return the first entry that pairs with the site, its pairing and its turn.
 
         The turn is None when the entry pairs as it stands. With `any`, an
         entry's unturned pairing competes with its turns (:meth:`_pair_turned`),
         except for an entry still held at its site (:meth:`release`): it pairs
-        as it stands or not at all, so it serves only the copy it was stored as.
+        as it stands or not at all, and only for the `copy` it was stored as
+        (when stored with one), so it serves only that copy. Two copies of a
+        reference event can differ by less than `COPY_ATOL` on the site, so
+        the copy's index decides, not the final displacements.
         """
         site_key = None
         for entry in self.entries.get(reference, []):
-            if entry.site is not None and entry.site is not sphere:
+            if entry.site is not None and (
+                entry.site is not sphere
+                or (entry.copy is not None and entry.copy != copy)
+            ):
                 continue
             pairing = self._pair(entry, sphere, field)
             if self.orientation != "any" or entry.site is not None:
@@ -1655,6 +1670,7 @@ class EventCache:
         sphere: Sphere,
         neighbors: np.ndarray,
         final_displacements: np.ndarray,
+        copy: Optional[int] = None,
     ) -> Optional[Hit]:
         """Look up an event of `reference` at a site, before its refinement.
 
@@ -1669,6 +1685,10 @@ class EventCache:
         final_displacements : np.ndarray
             Their final positions less the reference's mapped initial
             positions, (len(neighbors), 3).
+        copy : Optional[int]
+            The symmetric copy of the reference event looked up (its index in
+            the row's `sym_matrix`). An entry held at its site
+            (:meth:`release`) serves only the copy it was stored as.
 
         Returns
         -------
@@ -1680,7 +1700,7 @@ class EventCache:
         field = None
         if sphere.finite and _finite(sphere.positions, final_displacements):
             field = self.final_field(sphere, neighbors, final_displacements)
-        found = None if field is None else self._find(reference, sphere, field)
+        found = None if field is None else self._find(reference, sphere, field, copy)
         if found is None:
             self.counts["misses"] += 1
             return None
@@ -1708,6 +1728,7 @@ class EventCache:
         saddle_displacements: np.ndarray,
         barrier: float,
         source: str = "refined",
+        copy: Optional[int] = None,
     ) -> None:
         """Store a refined event, unless it moves an atom outside the sphere.
 
@@ -1740,6 +1761,10 @@ class EventCache:
             The refined forward barrier, eV.
         source : str
             Where the event came from (:class:`Entry`).
+        copy : Optional[int]
+            The symmetric copy the event is, as for :meth:`lookup`. A search's
+            entry keeps it while held, and is a duplicate only of a held entry
+            of the same copy.
 
         """
         prefix = "" if source == "refined" else f"{source}_"
@@ -1759,7 +1784,7 @@ class EventCache:
         if field is None or largest > self.position_tol:
             self.counts[f"{prefix}not_stored_outside"] += 1
             return
-        if self._find(reference, sphere, field) is not None:
+        if self._find(reference, sphere, field, copy) is not None:
             self.counts[f"{prefix}not_stored_duplicate"] += 1
             return
         if len(self) >= self.max_entries:
@@ -1778,6 +1803,7 @@ class EventCache:
             barrier=float(barrier),
             source=source,
             site=sphere if source == "search" else None,
+            copy=copy if source == "search" else None,
         )
         if self.orientation == "any":
             entry.turns = self._turns(entry)
