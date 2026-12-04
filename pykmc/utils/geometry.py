@@ -217,7 +217,7 @@ def minimum_image(
 @functools.lru_cache(maxsize=32)
 def _reduced_lattice(
     cell_bytes: bytes, periodic: tuple[bool, bool, bool]
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Return the reduced periodic basis of a cell and its neighbour vectors.
 
     Parameters
@@ -239,16 +239,20 @@ def _reduced_lattice(
         -1, 0 or 1, without the zero vector.
     neighbours_norm2 : np.ndarray
         Shape (3**d - 1,). Squared lengths of `neighbours`.
+    transform : np.ndarray
+        Integer coefficients of the reduced basis in the original periodic basis.
 
     """
     cell = np.frombuffer(cell_bytes).reshape(3, 3)
     mask = np.array(periodic)
     basis = cell[mask]
+    transform = np.eye(len(basis), dtype=int)
     if len(basis) > 1:
-        reduced, _ = ase.geometry.minkowski_reduce(
+        reduced, operation = ase.geometry.minkowski_reduce(
             ase.geometry.complete_cell(cell), pbc=mask
         )
         basis = np.asarray(reduced)[mask]
+        transform = operation[np.ix_(mask, mask)]
     coefficients = np.array(
         [c for c in itertools.product((-1, 0, 1), repeat=len(basis)) if any(c)]
     )
@@ -258,6 +262,7 @@ def _reduced_lattice(
         np.linalg.pinv(basis),
         neighbours,
         np.einsum("ij,ij->i", neighbours, neighbours),
+        transform,
     )
 
 
@@ -276,7 +281,7 @@ def _wrap_to_reduced_lattice(
         Which cell vectors are periodic.
 
     """
-    basis, to_coordinates, neighbours, neighbours_norm2 = _reduced_lattice(
+    basis, to_coordinates, neighbours, neighbours_norm2, _ = _reduced_lattice(
         cell_bytes, periodic
     )
     images -= np.round(images @ to_coordinates) @ basis
@@ -356,7 +361,9 @@ def _restore_skew_catalogue_ties(
 ) -> None:
     """Restore the catalogue image in place where two skew-cell images tie."""
     # Below half the shortest lattice translation the nearest image is unique.
-    basis = _reduced_lattice(cell.tobytes(), tuple(periodic.tolist()))[0]
+    basis, reciprocal, _, _, transform = _reduced_lattice(
+        cell.tobytes(), tuple(periodic.tolist())
+    )
     inradius = np.linalg.norm(basis, axis=1).min() / 2
     scale = max(np.abs(cell).max(), np.abs(offsets).max(initial=0))
     margin = 16 * np.finfo(float).eps * scale
@@ -376,18 +383,20 @@ def _restore_skew_catalogue_ties(
 
     indices = candidates[close]
     vectors = offsets[indices]
-    lattice = cell[periodic]
-    reciprocal = np.linalg.pinv(lattice)
     old_shifts = np.rint((vectors - legacy[close]) @ reciprocal).astype(int)
     new_shifts = np.rint((vectors - current[close]) @ reciprocal).astype(int)
 
     # Both routines round their returned coordinates. Evaluate the two squared
     # distances from the original floats exactly so a one-ULP difference in
     # the input cannot move a catalogue atom to the other side of the cell.
-    exact_cell = np.array([[Fraction(x) for x in row] for row in lattice])
+    exact_cell = transform.astype(object) @ np.array(
+        [[Fraction(x) for x in row] for row in cell[periodic]]
+    )
     for index, old_shift, new_shift in zip(
         indices, old_shifts, new_shifts, strict=True
     ):
+        if np.array_equal(old_shift, new_shift):
+            continue
         vector = np.array([Fraction(x) for x in offsets[index]])
         old = vector - old_shift.astype(object) @ exact_cell
         new = vector - new_shift.astype(object) @ exact_cell
