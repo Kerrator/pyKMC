@@ -123,6 +123,15 @@ the refinements run at each step (``search_hits_by_step``,
 ``search_not_stored_not_finite`` joins only when a step wrote it (not zero). A
 run without search has none of these keys, so its record is unchanged.
 
+With ``[EventCache] reverse`` too, the counts of the reverse entries are read
+as well (``hits_reverse``, ``reverse_stored``, ``reverse_not_stored_*``, and
+``reverse_hits_by_step``): the hits by source. A run without it has none of
+these keys, so its record is unchanged. The same holds for
+``reverse_from_hits`` and the counts of the reverses of executed cache hits
+(``hits_reverse_hit``, ``reverse_hit_stored``, ...).
+``reverse_not_stored_not_finite`` and ``reverse_hit_not_stored_not_finite``
+join only when a step wrote them (not zero), as the search one does.
+
 Usage, from anywhere in the repository::
 
     python scripts/examples_ratchet.py                # the default examples
@@ -205,6 +214,36 @@ SEARCH_KEYS = (
 # Of those, pyKMC writes these only when not zero; they join the record only
 # then, so a record made before they existed is still an exact repeat
 SEARCH_KEYS_WHEN_NONZERO = ("search_not_stored_not_finite",)
+# Written by pyKMC only with [EventCache] reverse: the reverse entries' counts
+REVERSE_KEYS = (
+    "hits_reverse",
+    "reverse_stored",
+    "reverse_stored_outer_dropped",
+    "reverse_not_stored_outside",
+    "reverse_not_stored_duplicate",
+    "reverse_not_stored_full",
+    "reverse_not_stored_no_row",
+    "reverse_not_stored_no_match",
+    "reverse_not_stored_ambiguous",
+    "reverse_not_stored_energy",
+    "reverse_not_stored_unrefined",
+    "reverse_not_stored_basin",
+    "reverse_not_stored_not_finite",
+)
+# Of those, pyKMC writes this only when not zero (as for the search entries)
+REVERSE_KEYS_WHEN_NONZERO = ("reverse_not_stored_not_finite",)
+# Written only with [EventCache] reverse_from_hits as well
+REVERSE_HIT_KEYS = (
+    "hits_reverse_hit",
+    "reverse_hit_stored",
+    "reverse_hit_stored_outer_dropped",
+    "reverse_hit_not_stored_outside",
+    "reverse_hit_not_stored_duplicate",
+    "reverse_hit_not_stored_full",
+    "reverse_hit_not_stored_not_finite",
+)
+# Of those, pyKMC writes this only when not zero
+REVERSE_HIT_KEYS_WHEN_NONZERO = ("reverse_hit_not_stored_not_finite",)
 # Counters compared with a tolerance, and how each tolerance is measured:
 # "spread" = largest deviation from the median, at least the printed precision;
 # "sigma" = SIGMAS sample standard deviations of the pooled runs.
@@ -573,6 +612,32 @@ def read_outputs(folder: Path) -> dict:
                     cache["worst_search_audit_error"] = max(
                         cache.get("worst_search_audit_error", 0), worst
                     )
+            if "hits_reverse" in info_cache:
+                for key in REVERSE_KEYS:
+                    if key in REVERSE_KEYS_WHEN_NONZERO and not info_cache.get(key):
+                        continue
+                    cache[key] = cache.get(key, 0) + info_cache.get(key, 0)
+                cache.setdefault("reverse_hits_by_step", []).append(
+                    info_cache["hits_reverse"]
+                )
+                worst = info_cache.get("worst_reverse_audit_error")
+                if worst is not None:
+                    cache["worst_reverse_audit_error"] = max(
+                        cache.get("worst_reverse_audit_error", 0), worst
+                    )
+            if "hits_reverse_hit" in info_cache:
+                for key in REVERSE_HIT_KEYS:
+                    if key in REVERSE_HIT_KEYS_WHEN_NONZERO and not info_cache.get(key):
+                        continue
+                    cache[key] = cache.get(key, 0) + info_cache.get(key, 0)
+                cache.setdefault("reverse_hit_hits_by_step", []).append(
+                    info_cache["hits_reverse_hit"]
+                )
+                worst = info_cache.get("worst_reverse_hit_audit_error")
+                if worst is not None:
+                    cache["worst_reverse_hit_audit_error"] = max(
+                        cache.get("worst_reverse_hit_audit_error", 0), worst
+                    )
             # [step, atom, reference event, |cached - refined| eV]
             cache["over_line"] += [
                 [step["step"], *audit]
@@ -939,6 +1004,48 @@ def cache_summary(result: dict) -> str:
             text += (
                 ", worst audited search hit "
                 f"{1000 * cache['worst_search_audit_error']:.4f} meV"
+            )
+    if "hits_reverse" in cache:
+        text += (
+            f"\n    reverse entries: hits {cache['hits_reverse']} (by step "
+            f"{cache['reverse_hits_by_step']}), stored {cache['reverse_stored']} "
+            f"({cache['reverse_stored_outer_dropped']} left out atoms beyond the "
+            "radius), not stored (no backward row/no match/ambiguous/barrier/"
+            "not refined nor a stored hit/basin/outside/duplicate/full) "
+            f"{cache['reverse_not_stored_no_row']}/"
+            f"{cache['reverse_not_stored_no_match']}/"
+            f"{cache['reverse_not_stored_ambiguous']}/"
+            f"{cache['reverse_not_stored_energy']}/"
+            f"{cache['reverse_not_stored_unrefined']}/"
+            f"{cache['reverse_not_stored_basin']}/"
+            f"{cache['reverse_not_stored_outside']}/"
+            f"{cache['reverse_not_stored_duplicate']}/"
+            f"{cache['reverse_not_stored_full']}"
+        )
+        if "reverse_not_stored_not_finite" in cache:
+            text += f", not finite {cache['reverse_not_stored_not_finite']}"
+        if "worst_reverse_audit_error" in cache:
+            text += (
+                ", worst audited reverse hit "
+                f"{1000 * cache['worst_reverse_audit_error']:.4f} meV"
+            )
+    if "hits_reverse_hit" in cache:
+        text += (
+            f"\n    reverses of executed hits: hits {cache['hits_reverse_hit']} (by "
+            f"step {cache['reverse_hit_hits_by_step']}), stored "
+            f"{cache['reverse_hit_stored']} "
+            f"({cache['reverse_hit_stored_outer_dropped']} left out atoms beyond the "
+            "radius), not stored (outside/duplicate/full) "
+            f"{cache['reverse_hit_not_stored_outside']}/"
+            f"{cache['reverse_hit_not_stored_duplicate']}/"
+            f"{cache['reverse_hit_not_stored_full']}"
+        )
+        if "reverse_hit_not_stored_not_finite" in cache:
+            text += f", not finite {cache['reverse_hit_not_stored_not_finite']}"
+        if "worst_reverse_hit_audit_error" in cache:
+            text += (
+                ", worst audited hit on such an entry "
+                f"{1000 * cache['worst_reverse_hit_audit_error']:.4f} meV"
             )
     return text
 

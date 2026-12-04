@@ -251,6 +251,72 @@
           "refinements_run": "Fe_bcc_1999at_monovacancy+py_artn+event_cache+audit"
         }
       }
+    },
+    "Fe_bcc_1999at_monovacancy+py_artn+event_cache+reverse+audit": {
+      "about": "The one-vacancy event cache run with audit, and the reverse of each executed event stored as well ([EventCache] reverse). Step 1's hop ends in the split state; the hop back from there is the reverse entry, so the run must have a hit from it (it comes at step 2, and a seed's record keeps the hits of each step). Every audited hit, from either source, must be within 2.5 meV of its fresh refinement.",
+      "base": "Fe_bcc_1999at_monovacancy",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True",
+          "reverse": "True"
+        }
+      },
+      "seeds": [
+        2,
+        3,
+        1
+      ],
+      "require": {
+        "max": {
+          "cache_worst_audit_error": 0.0025
+        },
+        "min": {
+          "cache_audited": 1,
+          "cache_hits_reverse": 1
+        }
+      }
+    },
+    "Fe_bcc_1999at_monovacancy+py_artn+event_cache+reverse+from_hits+audit": {
+      "about": "The reverse variant with [EventCache] reverse_from_hits: an executed event that was a cache hit gives a reverse too. It is for a run long enough that a step executes a hit and a later step hits its reverse, so the run must have a hit of that source as well as one on the reverse of a refined event. No baseline is recorded for it yet. Every audited hit, from any source, must be within 2.5 meV (this ratchet's audit tolerance, not a pyKMC setting) of its fresh refinement.",
+      "base": "Fe_bcc_1999at_monovacancy",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True",
+          "reverse": "True",
+          "reverse_from_hits": "True"
+        }
+      },
+      "seeds": [
+        2,
+        3,
+        1
+      ],
+      "require": {
+        "max": {
+          "cache_worst_audit_error": 0.0025
+        },
+        "min": {
+          "cache_audited": 1,
+          "cache_hits_reverse": 1,
+          "cache_hits_reverse_hit": 1
+        }
+      }
     }
   }
 }

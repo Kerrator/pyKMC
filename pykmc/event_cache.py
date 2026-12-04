@@ -12,6 +12,11 @@ With `search`, an event search of the step also gives an entry, at its own
 move atom (:meth:`EventCache.store` with ``source="search"``): the refinement
 of that atom in the same step is then a hit.
 
+With `reverse`, an executed event also gives an entry: its reverse, at the
+state it leads to, under the backward reference row (:meth:`EventCache.store`
+with ``source="reverse"``). With `reverse_from_hits` too, so does an executed
+event that was a cache hit (``source="reverse_hit"``).
+
 The entries live in memory for one run. The centre (`move_atom`: the move atom
 at the initial minimum) and the orientation (`same`: translation and periodic
 wrap only, or `any`: rotated and mirrored copies as well) are the matcher's
@@ -640,8 +645,59 @@ SEARCH_KEYS = (
     "search_not_stored_not_finite",
 )
 # Counts written only when not zero (the search ones only with `search`), so a
-# run with none keeps the step record it had before they existed
-WHEN_NONZERO = ("not_stored_not_finite", "search_not_stored_not_finite")
+# run with none keeps the step record it had before they existed. The reverse
+# ones can be counted only with `reverse` (`reverse_from_hits`).
+WHEN_NONZERO = (
+    "not_stored_not_finite",
+    "search_not_stored_not_finite",
+    "reverse_not_stored_not_finite",
+    "reverse_hit_not_stored_not_finite",
+)
+
+# Per-step counts written only with `[EventCache] reverse`
+REVERSE_KEYS = (
+    "hits_reverse",
+    "reverse_stored",
+    "reverse_stored_outer_dropped",
+    "reverse_not_stored_outside",
+    "reverse_not_stored_duplicate",
+    "reverse_not_stored_full",
+    "reverse_not_stored_no_row",
+    "reverse_not_stored_no_match",
+    "reverse_not_stored_ambiguous",
+    "reverse_not_stored_energy",
+    "reverse_not_stored_unrefined",
+    "reverse_not_stored_basin",
+)
+# Per-step counts written only with `reverse_from_hits` as well: the reverses
+# of executed cache hits. Those not stored for a reason of the event itself
+# (no row, no match, ambiguous, energy) are in the `reverse_not_stored_*`
+# counts above.
+REVERSE_HIT_KEYS = (
+    "hits_reverse_hit",
+    "reverse_hit_stored",
+    "reverse_hit_stored_outer_dropped",
+    "reverse_hit_not_stored_outside",
+    "reverse_hit_not_stored_duplicate",
+    "reverse_hit_not_stored_full",
+)
+# Entry sources whose barrier is not a search's or refinement's at the site.
+# Such an entry does not refuse a search as a duplicate, and a lookup at a
+# search's site, for the search's own `copy`, takes the search over it while
+# that search is held, in the step that searched it. After release() the
+# first entry that pairs serves again, a reverse entry stored first included.
+# The released search still counts: the duplicate check passes over only these
+# sources, so a later search of the same event (at its site, or at another
+# site that pairs) is refused as a duplicate and the reverse barrier keeps
+# serving. While held, a search pairs only at its own site and `copy`, so a
+# second search of the same event at another site, or at the same site with
+# another `copy`, is stored too and, while held, serves its own site and copy
+# before the reverse: several searches of one event can beat the reverse in
+# one step (`Refinement` stores then looks up for every copy of every atom,
+# and calls release() once after that loop). The released search keeps a
+# `max_entries` slot until its row is purged
+# (:meth:`EventCache.store`, :meth:`EventCache.lookup`)
+REVERSE_SOURCES = ("reverse", "reverse_hit")
 
 
 @dataclass
@@ -713,12 +769,16 @@ class Entry:
     saddle_displacements : np.ndarray
         Their minimum-image displacement from the initial minimum, (k, 3).
     barrier : float
-        The refined forward barrier, eV.
+        The forward barrier, eV: refined, a search's, or for a reverse entry
+        the executed barrier less the energy difference of the two minima.
     turns : Turns or None
         What its turns need, with `orientation = any`.
     source : str
-        Where the entry came from: ``"refined"`` (a refinement at this site)
-        or ``"search"`` (an event search that found the event at this site).
+        Where the entry came from: ``"refined"`` (a refinement at this site),
+        ``"search"`` (an event search that found the event at this site),
+        ``"reverse"`` (the reverse of an executed event that was refined in
+        the step it was executed in) or ``"reverse_hit"`` (the reverse of an
+        executed event that was a cache hit).
     site : Optional[Sphere]
         While set, only a lookup of this very sphere takes the entry: the
         site it was stored at. A search's entry has it until
@@ -805,6 +865,8 @@ class EventCache:
         self.audit = config.audit
         self.max_entries = config.max_entries
         self.search = config.search
+        self.reverse = config.reverse
+        self.reverse_from_hits = config.reverse and config.reverse_from_hits
         self.saddle_disp_thr = saddle_disp_thr
         self.cell = np.asarray(cell, dtype=float)
         self.pbc = np.broadcast_to(np.asarray(pbc, dtype=bool), (3,)).copy()
@@ -1638,6 +1700,8 @@ class EventCache:
         sphere: Sphere,
         field: np.ndarray,
         copy: Optional[int] = None,
+        skip: tuple[str, ...] = (),
+        held: bool = False,
     ) -> Optional[tuple[Entry, np.ndarray, Optional[np.ndarray]]]:
         """Return the first entry that pairs with the site, its pairing and its turn.
 
@@ -1649,9 +1713,14 @@ class EventCache:
         only callers that give none. Two copies of a reference event can
         differ by less than `COPY_ATOL` on the site, so the copy's index
         decides, not the final displacements.
+
+        Entries whose `source` is in `skip` are passed over; with `held`, so
+        is every entry not held at `sphere`.
         """
         site_key = None
         for entry in self.entries.get(reference, []):
+            if entry.source in skip or (held and entry.site is not sphere):
+                continue
             if entry.site is not None and (
                 entry.site is not sphere or entry.copy != copy
             ):
@@ -1696,6 +1765,17 @@ class EventCache:
             The symmetric copy of the reference event looked up (its index in
             the row's `sym_matrix`), or None. An entry held at its site
             (:meth:`release`) serves only the same `copy` (None only None).
+            When the first entry that pairs is a reverse one
+            (`REVERSE_SOURCES`) and a search entry held at `sphere` for this
+            `copy` pairs too, the search entry serves: its barrier is the one
+            searched at this site in this step. The preference lasts only
+            while the search is held; after :meth:`release`, the first entry
+            that pairs serves again (the reverse one, if stored first), and
+            the released search refuses a later search of the same event as
+            a duplicate (:meth:`store`). A held search pairs only at its own
+            site and `copy`, so searches of the same event at other sites,
+            or at this site with another `copy`, held in the same step, each
+            serve their own site and copy before the reverse entry.
 
         Returns
         -------
@@ -1708,6 +1788,15 @@ class EventCache:
         if sphere.finite and _finite(sphere.positions, final_displacements):
             field = self.final_field(sphere, neighbors, final_displacements)
         found = None if field is None else self._find(reference, sphere, field, copy)
+        if (
+            self.search
+            and field is not None
+            and found is not None
+            and found[0].source in REVERSE_SOURCES
+        ):
+            searched = self._find(reference, sphere, field, copy, held=True)
+            if searched is not None:
+                found = searched
         if found is None:
             self.counts["misses"] += 1
             return None
@@ -1737,7 +1826,7 @@ class EventCache:
         source: str = "refined",
         copy: Optional[int] = None,
     ) -> None:
-        """Store a refined event, unless it moves an atom outside the sphere.
+        """Store an event, unless it moves an atom outside the sphere.
 
         Inside the sphere, every atom the saddle displaces by more than
         `saddle_disp_thr` is kept. Outside it, an atom displaced by more than
@@ -1751,11 +1840,30 @@ class EventCache:
         zero).
 
         An entry of another ``source`` than ``"refined"`` is counted under its
-        own names (``search_stored``, ``search_not_stored_outside``, ...), so
+        own names (``search_stored``, ``reverse_not_stored_outside``, ...), so
         the counts of refined events keep their meaning, and it leaves the
-        largest displacement alone (a search refused for a value that is not
-        finite: ``search_not_stored_not_finite``, in the step's counts when not
+        largest displacement alone (one refused for a value that is not
+        finite: ``search_not_stored_not_finite``, ``reverse_not_stored_not_finite``
+        or ``reverse_hit_not_stored_not_finite``, in the step's counts when not
         zero). A search's entry is held at ``sphere`` until :meth:`release`.
+        A reverse entry (``source`` ``"reverse"`` or ``"reverse_hit"``) is not
+        a duplicate of a search offered later: its barrier was not searched or
+        refined at the site, so the search is stored (unless the cache is at
+        `max_entries`: ``search_not_stored_full``, and the reverse entry
+        serves) and, while held, serves its site and copy in that step
+        (:meth:`lookup`). After :meth:`release` the first entry that pairs
+        serves again, so a reverse entry stored before the search serves. The
+        released search is not inert: only reverse entries are passed over
+        here, so a later search of the same event, at its site or at another
+        that pairs, is refused as ``search_not_stored_duplicate`` and the
+        reverse barrier keeps serving. While held, a search pairs only at its
+        own site and `copy`, so a search of the same event at another site,
+        or at this site with another `copy`, is not its duplicate: it is
+        stored and, while held, serves its own site and copy before the
+        reverse. `Refinement` stores then looks up for every copy of every
+        atom and calls :meth:`release` once after that loop, so several
+        searches of one event can beat a reverse entry in the same step. The
+        released search keeps a `max_entries` slot until its row is purged.
 
         Parameters
         ----------
@@ -1765,7 +1873,8 @@ class EventCache:
             Full system, minimum-image displacement from the initial minimum
             to the refined saddle, (N, 3).
         barrier : float
-            The refined forward barrier, eV.
+            The forward barrier, eV (refined, a search's, or a reverse
+            entry's).
         source : str
             Where the event came from (:class:`Entry`).
         copy : Optional[int]
@@ -1791,7 +1900,8 @@ class EventCache:
         if field is None or largest > self.position_tol:
             self.counts[f"{prefix}not_stored_outside"] += 1
             return
-        if self._find(reference, sphere, field, copy) is not None:
+        skip = REVERSE_SOURCES if source == "search" else ()
+        if self._find(reference, sphere, field, copy, skip) is not None:
             self.counts[f"{prefix}not_stored_duplicate"] += 1
             return
         if len(self) >= self.max_entries:
@@ -1846,6 +1956,20 @@ class EventCache:
         for entries in self.entries.values():
             for entry in entries:
                 entry.site = None
+
+    def reverse_not_stored(self, reason: str) -> None:
+        """Count an executed event whose reverse is not stored, by ``reason``.
+
+        Its backward reference row was not identified: ``"no_row"`` (the row is
+        not in the table), ``"no_match"`` (it does not lead back from the new
+        minimum) or ``"ambiguous"`` (more than one of its copies does). Or:
+        ``"energy"`` (the reverse barrier is further from the row's than
+        `refined_energy_thr`, so a hit would be refused), ``"unrefined"`` (the
+        event was not refined in this step; with `reverse_from_hits`, nor was
+        it a cache hit), ``"basin"`` (the step explored a basin, whichever
+        event it executed in the end).
+        """
+        self.counts[f"reverse_not_stored_{reason}"] += 1
 
     def purge(self, references: Iterable[int]) -> int:
         """Remove the entries of purged reference rows; return how many went."""
@@ -1942,6 +2066,22 @@ class EventCache:
             if errors:
                 info["worst_search_audit_error"] = max(errors)
                 info["search_audit_errors"] = [round(e, 7) for e in errors]
+        if self.reverse:
+            # `hits` and the audit lists above cover every source; these are
+            # the reverse entries' share.
+            info.update({key: int(self.counts[key]) for key in REVERSE_KEYS})
+            errors = [e for _, _, e, source in self.audit_errors if source == "reverse"]
+            if errors:
+                info["worst_reverse_audit_error"] = max(errors)
+                info["reverse_audit_errors"] = [round(e, 7) for e in errors]
+        if self.reverse_from_hits:
+            info.update({key: int(self.counts[key]) for key in REVERSE_HIT_KEYS})
+            errors = [
+                e for _, _, e, source in self.audit_errors if source == "reverse_hit"
+            ]
+            if errors:
+                info["worst_reverse_hit_audit_error"] = max(errors)
+                info["reverse_hit_audit_errors"] = [round(e, 7) for e in errors]
         self.counts.clear()
         self.audit_errors = []
         return info
