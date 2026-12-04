@@ -82,8 +82,8 @@ Changes from SEAKMC:
   relaxed with FIRE through the same callback;
 - The translation can use SEAKMC's optional step decay, negative-curvature
   step sizes and positive-curvature perpendicular relaxation.
-- The translation horizon, rotation conjugate gradient (unreachable in
-  SEAKMC) and preloaded starts are not ported.
+- The optional translation horizon uses the perpendicular force on later
+  positive-curvature stretches above its energy threshold.
 
 Dynamic active volume (DAV, Liang and Xu 2023), on by default (``dav``): while
 the dimer climbs out of the basin, each rotation's new mode is multiplied atom
@@ -284,6 +284,8 @@ def dimer_search(
     decay_rate: float = 0.71,
     min_trial_step: float = 0.003,
     perpendicular_relaxation: float = 0.0,
+    trans_horizon: bool = False,
+    horizon_energy: float = 0.1,
     negative_curvature_step: Optional[float] = None,
     push_off: float = 0.1,
     max_translations: int = 1000,
@@ -344,6 +346,11 @@ def dimer_search(
         SEAKMC step schedule at nonnegative curvature. A nonfixed schedule
         adds a trial-step floor (Å) after applying the decay, and scales the
         maximum-step floor by the original maximum-to-trial ratio.
+    trans_horizon : bool
+        Use SEAKMC's translation horizon after the dimer leaves the initial basin.
+    horizon_energy : float
+        Minimum excess energy in eV at the final rotation image for the
+        translation horizon to activate.
     perpendicular_relaxation : float
         Trial-point force coefficient (Å²/eV) for the optional translation
         perpendicular to the mode at positive curvature. Zero disables it.
@@ -436,6 +443,8 @@ def dimer_search(
         raise ValueError("need a positive integer decay_steps and 0 < decay_rate <= 1")
     if not math.isfinite(min_trial_step) or min_trial_step <= 0:
         raise ValueError("min_trial_step must be positive and finite")
+    if not math.isfinite(horizon_energy):
+        raise ValueError("horizon_energy must be finite")
     if not math.isfinite(perpendicular_relaxation) or perpendicular_relaxation < 0:
         raise ValueError("perpendicular_relaxation must be nonnegative and finite")
     if negative_curvature_step is not None and not (
@@ -540,8 +549,8 @@ def dimer_search(
 
     def rotate(
         x0: np.ndarray, f0: np.ndarray, mode: np.ndarray, climbing: bool = False
-    ) -> tuple[np.ndarray, float, bool]:
-        """Rotate the dimer at ``x0``; return the mode, its curvature, exact.
+    ) -> tuple[np.ndarray, float, bool, float]:
+        """Return the mode, its curvature, whether exact, and the last image energy.
 
         ``climbing``: the step meets DAV's conditions other than the curvature,
         which is tested before each rotation.
@@ -549,7 +558,7 @@ def dimer_search(
         n_rotations = 0
         while True:
             image = x0 + separation * mode
-            _, f1 = evaluate(image)
+            image_energy, f1 = evaluate(image)
             f_rot, curvature = _rotational_force(f0, f1, mode, separation)
             f_rot = untranslated(f_rot)
             f_rot_norm = float(np.linalg.norm(f_rot))
@@ -557,14 +566,14 @@ def dimer_search(
             if angle_check:
                 check_angle(step + int(rotation_done), image)
             if rotation_done:
-                return mode, curvature, True
+                return mode, curvature, True, image_energy
 
             # Trial rotation by pi/4 in the plane of the mode and the
             # rotational force.
             direction = f_rot / f_rot_norm
             trial, trial_direction = _rotate(mode, direction, 0.25 * math.pi)
             trial_image = x0 + separation * trial
-            _, f1_trial = evaluate(trial_image)
+            trial_energy, f1_trial = evaluate(trial_image)
             f_rot_trial, curvature_trial = _rotational_force(
                 f0, f1_trial, trial, separation
             )
@@ -577,7 +586,7 @@ def dimer_search(
                 # Native NTSITR advances on the image that ends the rotation.
                 check_angle(step + int(trial_converged or rotation_done), trial_image)
             if trial_converged:
-                return trial, curvature_trial, True
+                return trial, curvature_trial, True, trial_energy
 
             # Rotate to the analytic angle (SEAKMC's fit of the rotational
             # force, written with atan2 so that angle is phi in (0, pi/2]).
@@ -605,7 +614,7 @@ def dimer_search(
 
             n_rotations += 1
             if rotation_done:
-                return mode, curvature, False
+                return mode, curvature, False, trial_energy
 
     found: dict = {}
     try:
@@ -614,6 +623,7 @@ def dimer_search(
         search_dir = np.zeros_like(x0)  # conjugate direction
         line_curvature = 0.0  # from the last line search (SEAKMC's TRCURV)
         in_basin = True  # no step has used a negative curvature yet
+        horizon = False
         kicks = 0  # displacements off a stationary start
         saddle = None
         for step in range(max_translations):
@@ -622,7 +632,7 @@ def dimer_search(
             if angle_check:
                 check_angle(step, x0)
             if step >= min_translations and measure(f0) < force_tolerance:
-                mode, curvature, exact = rotate(x0, f0, mode)
+                mode, curvature, exact, _ = rotate(x0, f0, mode)
                 if not exact:
                     _, f1 = evaluate(x0 + separation * mode)
                     _, curvature = _rotational_force(f0, f1, mode, separation)
@@ -634,10 +644,19 @@ def dimer_search(
             climbing = (
                 dav and in_basin and line_curvature < 0 and step > _DAV_IGNORE_STEPS
             )
-            mode, curvature, _ = rotate(x0, f0, mode, climbing)
+            mode, curvature, _, image_energy = rotate(x0, f0, mode, climbing)
             if curvature < 0:
                 in_basin = False
-            f_eff = _effective_force(f0, mode, curvature)
+            # Native projects the centre before updating TR_HOR, and the trial after.
+            f_eff = _translation_force(f0, mode, curvature, horizon)
+            if trans_horizon:
+                horizon = _translation_horizon(
+                    in_basin,
+                    line_curvature,
+                    curvature,
+                    image_energy - e_start,
+                    horizon_energy,
+                )
             # Native NTSITR advances when rotation finishes, before translation.
             trial, maximum = _translation_steps(
                 step + 1, curvature, trial_step, max_step, step_decay, decay_steps,
@@ -670,14 +689,14 @@ def dimer_search(
             _, f_trial = evaluate(x_trial)
             if angle_check:
                 check_angle(step + 1, x_trial)
-            f_eff_trial = _effective_force(f_trial, mode, curvature)
+            f_eff_trial = _translation_force(f_trial, mode, curvature, horizon)
 
             # Second half: secant step along the direction, capped.
             proj0 = float(np.vdot(f_last, unit_dir))
             proj1 = float(np.vdot(f_eff_trial, unit_dir))
             line_curvature = (proj0 - proj1) / trial
             x0 = x_trial + _secant_step(proj0, proj1, trial, maximum) * unit_dir
-            if perpendicular_relaxation:
+            if perpendicular_relaxation and not horizon:
                 x0 = _relax_perpendicular(
                     x0, f_trial, mode, curvature, perpendicular_relaxation, maximum
                 )
@@ -922,6 +941,33 @@ def _effective_force(
     if curvature < 0:
         return forces - 2.0 * parallel
     return -parallel
+
+
+def _translation_horizon(
+    in_basin: bool,
+    line_curvature: float,
+    curvature: float,
+    image_energy_delta: float,
+    horizon_energy: float,
+) -> bool:
+    """Return the next SEAKMC translation-horizon flag at the end of a rotation."""
+    return (
+        not in_basin
+        and line_curvature < -0.01
+        and curvature > 0.01
+        and image_energy_delta > horizon_energy
+    )
+
+
+def _translation_force(
+    forces: np.ndarray, mode: np.ndarray, curvature: float, horizon: bool
+) -> np.ndarray:
+    """Project the translation force with the horizon flag for this force evaluation."""
+    ordinary = _effective_force(forces, mode, curvature)
+    if horizon and curvature >= 0:
+        # At nonnegative curvature ordinary is minus the parallel component.
+        return forces + ordinary
+    return ordinary
 
 
 def _translation_steps(

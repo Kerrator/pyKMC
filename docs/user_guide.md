@@ -338,6 +338,14 @@ start_radius = 3.0
 - Set `perpendicular_relaxation = 0.04` for the MCM2011 loop's positive-curvature rule.
   It adds the perpendicular trial-point force times this coefficient (Å²/eV) after
   the secant step, limiting its total displacement to the current maximum step. Zero disables it.
+- Set `trans_horizon = True` to use SEAKMC's translation horizon on later positive-curvature
+  stretches. Once a translation has used negative rotational curvature, the horizon activates
+  when the previous line-search curvature is below −0.01 eV/Å², the current rotational
+  curvature exceeds 0.01 eV/Å², and the last rotation image exceeds the starting energy by
+  more than `horizon_energy` (default 0.1 eV). The centre uses the preceding horizon flag
+  and the trial point uses the new flag. While active at positive curvature, the dimer
+  translates along the part of the physical force perpendicular to its mode. The separate
+  `perpendicular_relaxation` correction resumes when the horizon turns off.
 - Use `negative_curvature_step = 0.025` for the Ackland loop's negative-curvature rule.
   This sets the maximum step in Å and scales the trial step by the same factor.
   Omit it for the original fixed negative-curvature step sizes.

@@ -560,6 +560,14 @@
   <details><summary>Description</summary>
   SEAKMC PerpRelax4posDC. For positive curvature, multiply the trial-point force perpendicular to the dimer by this coefficient (Angstrom²/eV) and add that displacement after the secant step, capped in the full movable space.
   </details>
+- **`trans_horizon`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  Enable SEAKMC's translation horizon. After the dimer leaves its initial basin, it can move along the force perpendicular to its mode when rotational curvature becomes positive again.
+  </details>
+- **`horizon_energy`** : `float`, default = `0.1`
+  <details><summary>Description</summary>
+  Minimum energy above the initial state (eV) at the final rotation image for the translation horizon to activate.
+  </details>
 - **`negative_curvature_step`** : `float`, optional
   <details><summary>Description</summary>
   SEAKMC Stepsize4negDC. At negative curvature use this maximum step (in Angstrom) and scale the trial step in the original ratio. Omit to use the original trial and maximum steps in this stage.

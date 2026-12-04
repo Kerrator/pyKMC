@@ -373,6 +373,18 @@ class DimerConfig(BaseModel):
         "trial-point force perpendicular to the dimer by this coefficient (Angstrom²/eV) "
         "and add that displacement after the secant step, capped in the full movable space.",
     )
+    trans_horizon: bool = Field(
+        default=False,
+        description="Enable SEAKMC's translation horizon. After the dimer leaves its "
+        "initial basin, it can move along the force perpendicular to its mode when "
+        "rotational curvature becomes positive again.",
+    )
+    horizon_energy: float = Field(
+        default=0.1,
+        allow_inf_nan=False,
+        description="Minimum energy above the initial state (eV) at the final rotation "
+        "image for the translation horizon to activate.",
+    )
     negative_curvature_step: Optional[float] = Field(
         default=None, gt=0, allow_inf_nan=False,
         description="SEAKMC Stepsize4negDC. At negative curvature use this maximum step "
