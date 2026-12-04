@@ -1,4 +1,6 @@
 from __future__ import annotations
+import sys
+import traceback
 from typing import Callable, Any
 from dataclasses import dataclass
 from enum import Enum
@@ -284,6 +286,9 @@ class Worker:
                     )
                 except Exception:
                     pass
+            # Abort ends this process before the re-raise can print anything
+            traceback.print_exc()
+            sys.stderr.flush()
             MPI.COMM_WORLD.Abort(1)
             raise
 
@@ -404,8 +409,9 @@ class Worker:
             else:
                 result = handler(**kwargs)
             return DispatchResult(DispatchStatus.SUCCESS, value=result)
-        except Exception as e:
-            return DispatchResult(DispatchStatus.ERROR, error=str(e))
+        except Exception:
+            # the whole traceback: rank 0 raises it as the error text
+            return DispatchResult(DispatchStatus.ERROR, error=traceback.format_exc())
         finally:
             self.comm.barrier()
 
