@@ -213,7 +213,10 @@ def test_threshold_decides_which_outer_atoms_are_kept(
 def test_execution_moves_outer_atoms_to_the_saddle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Both minimizations start from a system with atom 5 moved, then it is put back."""
+    """Both minimizations start from a system with atom 5 moved, then it is put back.
+
+    The returned saddle keeps every atom at the saddle after the system is put back.
+    """
     kmc, manager = _refined_kmc(monkeypatch)
 
     result = kmc._reconstruction_active_event(0, kmc.active_table)
@@ -230,6 +233,10 @@ def test_execution_moves_outer_atoms_to_the_saddle(
     np.testing.assert_allclose(toward_min1[6], _MIN[6])
     np.testing.assert_allclose(toward_min2[6], _MIN[6])
     np.testing.assert_allclose(kmc.system.positions, _MIN)
+    # the returned saddle keeps the rcut neighbours and atom 5 at the saddle
+    assembled_saddle = _SADDLE.copy()
+    assembled_saddle[6] = _MIN[6]
+    np.testing.assert_allclose(result.ok_value().saddle_positions, assembled_saddle)
 
 
 def test_carried_row_displaces_outer_atoms_from_where_they_are(
