@@ -568,10 +568,12 @@ def test_a_dimer_event_fills_every_detail_but_the_failure_reason(
     sign = -1.0 if swapped else 1.0
     assert np.allclose(out.mode, sign * raw.mode / np.linalg.norm(raw.mode))
     assert out.failure_reason is None
+    # No force predictor ran, so the predicted count is unset too.
+    assert out.force_calls_predicted is None
     assert all(
         getattr(out, name) is not None
         for name in SEARCH_DETAIL_FIELDS
-        if name != "failure_reason"
+        if name not in ("failure_reason", "force_calls_predicted")
     )
 
 

@@ -70,9 +70,10 @@ A variant's ``require`` can also hold it to another entry's counters:
 that entry's tolerances of its values (for a variant that changes how forces
 are computed, not what they are). A variant with ``needs`` runs only where
 that optional part of pyKMC is built, and is skipped elsewhere with the reason:
-``rust_eam`` is the Rust EAM library (``PYKMC_BUILD_RUST_EAM=1``). A library
-file that is there but does not load, or lacks a function pyKMC calls, fails
-the variant instead.
+``rust_eam`` is the Rust EAM library (``PYKMC_BUILD_RUST_EAM=1``), ``chemgp``
+the ChemGP predictor library (``PYKMC_BUILD_CHEMGP=1``); a list needs each. A
+library file that is there but does not load, or lacks a function pyKMC calls,
+fails the variant instead.
 
 A variant with ``[Frozen_Atoms] indices`` must leave those atoms where they
 are in ``initial_config.xyz``, in every frame of ``trajkmc.xyz``; this is a
@@ -343,21 +344,32 @@ def missing_need(name: str) -> tuple[str, str] | None:
     reason)`` when it is there but unusable (a library that does not load or
     lacks a function pyKMC calls), None when the need is met or there is none.
     """
-    need = load_variants().get(name, {}).get("needs")
-    if need is None:
+    needs = load_variants().get(name, {}).get("needs")
+    if needs is None:
         return None
-    if need != "rust_eam":
-        raise ValueError(f"{name}: unknown need {need!r}")
-    # The run imports pyKMC from this checkout, so the library must be built here.
-    spec = importlib.util.spec_from_file_location(
-        "_ratchet_rust_eam", ROOT / "pykmc" / "engine" / "rust_eam.py"
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    reason = module.missing_library_message()
-    if reason is None:
-        return None
-    return ("skip" if not module.library_path().is_file() else "error", reason)
+    # Each module is loaded from this checkout, which the run imports pyKMC
+    # from, so the library must be built here.
+    checks = {
+        "rust_eam": ("engine/rust_eam.py", "missing_library_message", "library_path"),
+        "chemgp": (
+            "force_predictor.py",
+            "chemgp_library_problem",
+            "chemgp_library_path",
+        ),
+    }
+    for need in [needs] if isinstance(needs, str) else needs:
+        if need not in checks:
+            raise ValueError(f"{name}: unknown need {need!r}")
+        file, problem, path = checks[need]
+        spec = importlib.util.spec_from_file_location(
+            f"_ratchet_{need}", ROOT / "pykmc" / file
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        reason = getattr(module, problem)()
+        if reason is not None:
+            return ("skip" if not getattr(module, path)().is_file() else "error", reason)
+    return None
 
 
 def set_keys(parser: configparser.ConfigParser, keys: dict[str, dict]) -> None:

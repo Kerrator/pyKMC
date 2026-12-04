@@ -12,6 +12,7 @@ from .config import Config, check_pypartn
 from .eventsearch import EventSearch
 from .engine.py_artn_search import with_refiner
 from .engine.rust_eam import check_force_backend
+from .force_predictor import check_force_predictor
 from .rate_constant import RateConstant
 
 
@@ -31,6 +32,7 @@ def main() -> None:
     check_pypartn(config)
     comm = MPI.COMM_WORLD
     check_force_backend(config, comm.Get_size())
+    check_force_predictor(config)
     group_size = (
         (comm.Get_size() - 1)
         if config.control.group_size == -1

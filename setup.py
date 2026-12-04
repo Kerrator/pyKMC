@@ -1,11 +1,15 @@
-"""Build the optional Rust EAM force library, only when asked.
+"""Build the optional Rust libraries, only when asked.
 
 With ``PYKMC_BUILD_RUST_EAM=1`` in the environment, ``pip install .`` (or
 ``pip install -e .``) runs Cargo on ``native/fixed-background-eam`` and puts the
 shared library into the ``pykmc`` package, where
-``pykmc.engine.rust_eam`` loads it with ctypes. Without the variable no Cargo
-runs and pyKMC installs as pure Python. Everything else about the package is in
-``pyproject.toml``.
+``pykmc.engine.rust_eam`` loads it with ctypes. With ``PYKMC_BUILD_CHEMGP=1``
+it builds ``native/chemgp-predictor`` the same way, for
+``pykmc.force_predictor``; that crate depends on ChemGP, pinned in its
+``Cargo.lock``, so Cargo downloads its packages unless they are in its cache
+(``CARGO_NET_OFFLINE=true`` builds from the cache only). Without either
+variable no Cargo runs and pyKMC installs as pure Python. Everything else about
+the package is in ``pyproject.toml``.
 """
 
 import os
@@ -17,29 +21,50 @@ from pathlib import Path
 from setuptools import Extension, setup
 from setuptools.command.build_ext import build_ext
 
-CRATE = Path(__file__).resolve().parent / "native" / "fixed-background-eam"
-# Must match pykmc.engine.rust_eam.LIBRARY_NAMES.
-LIBRARY = {
-    "darwin": "libfixed_background_eam.dylib",
-    "win32": "fixed_background_eam.dll",
-}.get(sys.platform, "libfixed_background_eam.so")
+NATIVE = Path(__file__).resolve().parent / "native"
+
+
+def _library(stem: str) -> str:
+    return {"darwin": f"lib{stem}.dylib", "win32": f"{stem}.dll"}.get(
+        sys.platform, f"lib{stem}.so"
+    )
+
+
+# Extension name: crate, library file, the variable that asks for it, and
+# Cargo's extra flags. The library names must match
+# pykmc.engine.rust_eam.LIBRARY_NAMES and pykmc.force_predictor.LIBRARY_NAMES.
+CRATES = {
+    "pykmc.fixed_background_eam": (
+        NATIVE / "fixed-background-eam",
+        _library("fixed_background_eam"),
+        "PYKMC_BUILD_RUST_EAM",
+        ["--offline"],
+    ),
+    "pykmc.pykmc_chemgp_predictor": (
+        NATIVE / "chemgp-predictor",
+        _library("pykmc_chemgp_predictor"),
+        "PYKMC_BUILD_CHEMGP",
+        [],
+    ),
+}
 
 
 class BuildRustEAM(build_ext):
-    """Build the crate with Cargo; the library is loaded through ctypes, not imported."""
+    """Build each requested crate with Cargo; ctypes loads the library, not import."""
 
     def get_ext_filename(self, fullname: str) -> str:
         """Place the library in the package directory under its Cargo name."""
-        return os.path.join(*fullname.split(".")[:-1], LIBRARY)
+        return os.path.join(*fullname.split(".")[:-1], CRATES[fullname][1])
 
     def build_extension(self, ext: Extension) -> None:
         """Run ``cargo build --release`` and copy the library next to the package."""
+        crate, library, variable, flags = CRATES[ext.name]
         cargo = shutil.which("cargo")
         if cargo is None:
             raise RuntimeError(
-                "PYKMC_BUILD_RUST_EAM=1 builds the Rust EAM library with Cargo, and "
-                "no 'cargo' is on PATH. Install Rust (1.90 or later), or unset "
-                "PYKMC_BUILD_RUST_EAM to install pyKMC without it."
+                f"{variable}=1 builds a Rust library with Cargo, and no 'cargo' is "
+                f"on PATH. Install Rust (1.90 or later), or unset {variable} to "
+                "install pyKMC without it."
             )
         target = Path(self.build_temp).resolve() / "cargo"
         subprocess.run(
@@ -48,9 +73,9 @@ class BuildRustEAM(build_ext):
                 "build",
                 "--release",
                 "--locked",
-                "--offline",
+                *flags,
                 "--manifest-path",
-                str(CRATE / "Cargo.toml"),
+                str(crate / "Cargo.toml"),
                 "--target-dir",
                 str(target),
             ],
@@ -58,14 +83,14 @@ class BuildRustEAM(build_ext):
         )
         destination = Path(self.get_ext_fullpath(ext.name))
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(target / "release" / LIBRARY, destination)
+        shutil.copy2(target / "release" / library, destination)
 
 
 setup(
-    ext_modules=(
-        [Extension("pykmc.fixed_background_eam", sources=[])]
-        if os.environ.get("PYKMC_BUILD_RUST_EAM") == "1"
-        else []
-    ),
+    ext_modules=[
+        Extension(name, sources=[])
+        for name, (_, _, variable, _) in CRATES.items()
+        if os.environ.get(variable) == "1"
+    ],
     cmdclass={"build_ext": BuildRustEAM},
 )

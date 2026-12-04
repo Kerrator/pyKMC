@@ -35,6 +35,12 @@ _PY_ARTN = "style = py_artn\nrefine_style = py_artn\npy_artn_force_backend = rus
             "a single pair_coeff",
         ),
         (_PY_ARTN, {"pair_coeff": "* * a.eam Ni Cr"}, "one species"),
+        (_PY_ARTN + "py_artn_force_predictor = reuse\n", {}, None),
+        (
+            "style = py_artn\nrefine_style = py_artn\npy_artn_force_predictor = chemgp\n",
+            {},
+            "needs py_artn_force_backend = rust",
+        ),
     ],
     ids=[
         "supported",
@@ -43,6 +49,8 @@ _PY_ARTN = "style = py_artn\nrefine_style = py_artn\npy_artn_force_backend = rus
         "eam_fs",
         "two_tables",
         "two_species",
+        "predictor_on_rust",
+        "predictor_without_rust",
     ],
 )
 def test_rust_force_backend_is_refused_when_the_input_is_read(

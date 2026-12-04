@@ -15,7 +15,10 @@ from .config import Config
 
 # Parameters left out of the parameter log while they hold this value: options
 # added later whose default must leave the log as it was before them.
-_LOGGED_ONLY_IF_SET = {("eventsearch", "py_artn_force_backend"): "lammps"}
+_LOGGED_ONLY_IF_SET = {
+    ("eventsearch", "py_artn_force_backend"): "lammps",
+    ("eventsearch", "py_artn_force_predictor"): "exact",
+}
 
 
 def _logged_items(section: str, model: Any) -> list[tuple[str, Any]]:

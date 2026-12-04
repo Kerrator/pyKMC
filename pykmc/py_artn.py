@@ -160,6 +160,7 @@ from typing import Any, Callable, Literal, Mapping, NamedTuple, Optional, Sequen
 import numpy as np
 
 from .dimer import DimerResult, _minimum_image, _wrap
+from .force_predictor import PREDICTORS, PerpendicularPredictor
 
 __all__ = [
     "NumpyVectorSpace",
@@ -457,6 +458,7 @@ def py_artn_search(
     stop_at_saddle: bool = False,
     nperp_start: Optional[int] = None,
     zero_old_lanczos_vec: bool = False,
+    force_predictor: Literal["exact", "reuse", "chemgp"] = "exact",
 ) -> DimerResult:
     """Find a saddle point and the two minima it connects.
 
@@ -586,6 +588,16 @@ def py_artn_search(
         do: ``clean_artn`` zeroes ``old_lanczos_vec`` (clean_artn.f90:69), so
         the first overlap ``a1`` is 0 and the alignment test (C4) can end the
         first perpendicular relaxation out of the basin. For step replay.
+    force_predictor : {"exact", "reuse", "chemgp"}
+        ``"exact"`` (the default) takes every force from the callback. The
+        others let :class:`pykmc.force_predictor.PerpendicularPredictor` stand
+        in for some callback calls of the perpendicular relaxations
+        (``"perp"`` moves): ``"reuse"`` returns the last exact force,
+        ``"chemgp"`` a Gaussian-process prediction. A relaxation that stops on
+        a predicted force is checked again with an exact one, which decides
+        the exit; the saddle, its energy and every Lanczos base force are
+        therefore exact. Predicted calls count as callback calls and also in
+        ``force_calls_predicted``. A single-rank search only.
 
     Returns
     -------
@@ -640,6 +652,10 @@ def py_artn_search(
         raise ValueError(
             "recorded_draws_only requires the initial push and Lanczos vector"
         )
+    if force_predictor not in PREDICTORS:
+        raise ValueError(f"unknown force_predictor {force_predictor!r}")
+    if force_predictor != "exact" and vectors is not None:
+        raise ValueError("force_predictor needs a single-rank search")
 
     weight = mask[:, None].astype(float)
     inv_mass = 1.0 / masses[:, None]
@@ -651,6 +667,13 @@ def py_artn_search(
     e_start: Optional[float] = None
     held = x_start  # the positions as the engine holds them, last call
     lammps_holds = _lammps_images(cell, pbc, vec)
+    guess = (
+        None
+        if force_predictor == "exact"
+        else PerpendicularPredictor(force_predictor, mask, forc_thr, _ENERGY_LIMIT)
+    )
+    predicted_calls = 0
+    last_predicted = False
 
     def evaluate(
         x: np.ndarray,
@@ -658,18 +681,27 @@ def py_artn_search(
         state: Optional[tuple] = None,
         *,
         restored_energy: Optional[float] = None,
+        exit_check: bool = False,
     ) -> tuple[float, np.ndarray]:
-        nonlocal calls, held
+        nonlocal calls, held, predicted_calls, last_predicted
         calls += 1
         if observe is not None:
             observe(move, state)
-        energy, forces, *engine = energy_and_forces(x.copy())
+        estimate = None if guess is None else guess.estimate(move, x, exit_check)
+        if estimate is None:
+            energy, forces, *engine = energy_and_forces(x.copy())
+        else:
+            (energy, forces), engine = estimate, []
+            predicted_calls += 1
         forces = np.asarray(forces, dtype=float)
         if not vec.all_true(forces.shape == (n_atoms, 3)):
             raise ValueError("energy_and_forces must return (N, 3) forces")
         held = np.asarray(engine[0], dtype=float) if engine else lammps_holds(x)
         if not vec.all_true(bool(np.isfinite(energy) and np.all(np.isfinite(forces)))):
             raise _Failed("non_finite_force")
+        if guess is not None:
+            last_predicted = estimate is not None
+            guess.learn(move, x, float(energy), forces, last_predicted)
         if restored_energy is not None:
             energy = restored_energy  # block_pushover restores etot_sad on the return
         if e_start is not None and energy - e_start > _ENERGY_LIMIT:
@@ -729,11 +761,23 @@ def py_artn_search(
         ``direction``), as pARTn's split_field and move_mode do. ``stop`` is
         asked before each step, with the full force and the steps taken.
         """
+        nonlocal at_saddle
         if velocity_direction is None:
             velocity_direction = direction
         v = np.zeros_like(x)
         alpha, dt, last_negative, steps = _ALPHA0, _DT0, 0, 0
-        while not stop(forces, steps):
+        while True:
+            reached = at_saddle
+            if stop(forces, steps):
+                if not last_predicted:
+                    break
+                # A predicted force never ends a relaxation: the exact force
+                # at the same positions decides again.
+                at_saddle = reached
+                energy, forces = evaluate(
+                    x, move, (dt, alpha, v.copy()), exit_check=True
+                )
+                continue
             f = forces if direction is None else forces - along(forces, direction)
             if velocity_direction is not None and steps > 0:
                 v = v - along(v, velocity_direction)
@@ -853,6 +897,7 @@ def py_artn_search(
             force_calls_saddle=calls,
             force_calls_total=calls,
             seed=seed,
+            force_calls_predicted=predicted_calls,
         )
         fields.update(found)
         return DimerResult(**fields)
@@ -1094,6 +1139,8 @@ class RefineAttempt(NamedTuple):
         3N minimum-image distance from the start to that saddle, Å.
     force_calls : int
         Callback calls of the attempt.
+    force_calls_predicted : int
+        Of those, the calls a force predictor answered.
 
     """
 
@@ -1101,6 +1148,7 @@ class RefineAttempt(NamedTuple):
     reason: Optional[str]
     delr_sad: Optional[float]
     force_calls: int
+    force_calls_predicted: int = 0
 
 
 class RefineResult(NamedTuple):
@@ -1135,6 +1183,9 @@ class RefineResult(NamedTuple):
     prerelax_iterations : Optional[int]
         Iterations of the pre-relaxation before the attempts, when an engine
         operation ran one; None otherwise.
+    force_calls_predicted : int
+        Of ``force_calls``, the calls a force predictor answered; the call at
+        ``minimum`` is always exact.
 
     """
 
@@ -1149,6 +1200,7 @@ class RefineResult(NamedTuple):
     attempts: tuple[RefineAttempt, ...]
     force_calls: int
     prerelax_iterations: Optional[int] = None
+    force_calls_predicted: int = 0
 
 
 def py_artn_refine(
@@ -1242,11 +1294,18 @@ def py_artn_refine(
             **given,
         )
         attempts.append(
-            RefineAttempt(seed, raw.reason, raw.delr_sad, raw.force_calls_total)
+            RefineAttempt(
+                seed,
+                raw.reason,
+                raw.delr_sad,
+                raw.force_calls_total,
+                raw.force_calls_predicted or 0,
+            )
         )
         if raw.success and raw.delr_sad < delr_sad_thr:
             break
     calls = sum(attempt.force_calls for attempt in attempts)
+    predicted = sum(attempt.force_calls_predicted for attempt in attempts)
     if not (raw.success and raw.delr_sad < delr_sad_thr):
         return RefineResult(
             success=False,
@@ -1259,6 +1318,7 @@ def py_artn_refine(
             delr_sad=raw.delr_sad,
             attempts=tuple(attempts),
             force_calls=calls,
+            force_calls_predicted=predicted,
         )
     if minimum is not None:
         e_start = float(energy_and_forces(np.array(minimum, dtype=float))[0])
@@ -1278,6 +1338,7 @@ def py_artn_refine(
             delr_sad=raw.delr_sad,
             attempts=tuple(attempts),
             force_calls=calls,
+            force_calls_predicted=predicted,
         )
     return RefineResult(
         success=True,
@@ -1290,4 +1351,5 @@ def py_artn_refine(
         delr_sad=raw.delr_sad,
         attempts=tuple(attempts),
         force_calls=calls,
+        force_calls_predicted=predicted,
     )
