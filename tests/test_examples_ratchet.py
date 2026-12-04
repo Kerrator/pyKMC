@@ -421,8 +421,8 @@ def test_seeded_update_runs_at_least_n_distinct_seeds(
 
 @pytest.mark.parametrize(
     ("barriers", "runs", "written"),
-    [([0.5, 0.5], 2, True), ([0.5, 0.6], 2, False), ([0.5, 0.5, 0.6], 3, False)],
-    ids=["agree", "no_majority", "too_few_kept"],
+    [([0.5, 0.5], 2, True), ([0.5, 0.6, 0.7], 2, False), ([0.5, 0.5, 0.6], 3, False)],
+    ids=["agree", "no_majority_of_three", "too_few_kept"],
 )
 def test_an_entry_keeping_fewer_than_n_runs_is_not_written(
     monkeypatch: pytest.MonkeyPatch, barriers: list[float], runs: int, written: bool
@@ -915,3 +915,125 @@ def test_a_seeded_check_compares_events_with_its_same_events_variant(
     failed, _ = ratchet.check_seeded("on", entry, Path("/none"), args)
 
     assert ratchet.exit_status(failed, args.missing) == status
+
+
+def _barrier_runs(monkeypatch: pytest.MonkeyPatch, barriers: dict) -> None:
+    """Stub run_example: a seeded run's barrier by seed, an unseeded one in order.
+
+    Seed 1's second run differs in its rows, so a seed run twice is not exact.
+    A run past the given barriers fails the test: no further run is allowed.
+    """
+    order = iter(barriers.get(None, []))
+    calls = {}
+
+    def fake_run(name, steps, folder, mpirun, timeout, seed=None):
+        if seed is None:
+            barrier = next(order, None)
+        else:
+            barrier = barriers.get(seed)
+        if barrier is None:
+            pytest.fail(f"an extra run was made: seed {seed}")
+        calls[seed] = calls.get(seed, 0) + 1
+        rows = (ROW, ROW) if seed == 1 and calls[seed] == 2 else (ROW,)
+        return _run(seed=seed, barrier=barrier, rows=rows, **CORE)
+
+    monkeypatch.setattr(ratchet, "run_example", fake_run)
+
+
+@pytest.mark.parametrize(
+    ("barriers", "runs", "kept"),
+    [
+        ([0.5, 0.6, 0.5], 2, [True, False, True]),
+        ([0.5, 0.6, 0.6], 2, [False, True, True]),
+        ([0.5, 0.5], 2, [True, True]),
+        ([0.5, 0.5, 0.6], 3, [True, True, False]),
+    ],
+    ids=["third_sides_with_first", "third_sides_with_second", "agree", "n3_unchanged"],
+)
+def test_an_n2_update_of_disagreeing_runs_adds_one_run(
+    monkeypatch: pytest.MonkeyPatch, barriers: list[float], runs: int, kept: list[bool]
+) -> None:
+    """Two runs that disagree on the first barrier get one more; two of three agree.
+
+    The entry keeps the two that agree (N=2 again) and records the third as left
+    out. Agreeing runs, or N=3, make no extra run.
+
+    Gap: an N=2 update of two disagreeing runs wrote nothing and never asked
+    for a third run.
+    """
+    _barrier_runs(monkeypatch, {None: barriers})
+
+    entry = ratchet.baseline_entry("ex", 3, Path("/none"), _args(runs=runs))
+
+    assert [o["kept"] for o in entry["observations"]] == kept
+    assert entry["runs"] == kept.count(True)
+    assert entry["first_barrier"] == max(set(barriers), key=barriers.count)
+
+
+@pytest.mark.parametrize(
+    ("declared", "barriers", "extra", "kept"),
+    [
+        ([1], {1: 0.5, 2: 0.6, 3: 0.5}, 3, {"1": True, "2": False, "3": True}),
+        ([2, 5], {2: 0.5, 5: 0.6, 1: 0.6}, 1, {"2": False, "5": True, "1": True}),
+    ],
+    ids=["schedule_1_2_adds_3", "declared_2_5_adds_1"],
+)
+def test_an_n2_seeded_update_of_disagreeing_seeds_adds_the_next_unused_seed(
+    monkeypatch: pytest.MonkeyPatch,
+    declared: list[int],
+    barriers: dict,
+    extra: int,
+    kept: dict,
+) -> None:
+    """The extra seed is the next unused one, run twice like the others.
+
+    Seed 1's two runs differ, so it is recorded as not exact: it ran twice.
+
+    Gap: an N=2 update of two disagreeing seeds wrote nothing and never asked
+    for a third seed.
+    """
+    _barrier_runs(monkeypatch, barriers)
+
+    entry = ratchet.seeded_entry("v", declared, 3, Path("/none"), _args(runs=2))
+
+    assert list(entry["seeds"]) == [
+        str(s) for s in [*ratchet.seed_schedule(declared, 2), extra]
+    ]
+    assert {seed: item["kept"] for seed, item in entry["seeds"].items()} == kept
+    assert entry["seeds"]["1"]["exact"] is False
+    assert entry["runs"] == 2
+    assert [o["seed"] for o in entry["observations"] if not o["kept"]] == [
+        int(s) for s, k in kept.items() if not k
+    ]
+
+
+@pytest.mark.parametrize("seeded", [False, True])
+def test_no_majority_of_three_writes_nothing_and_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture,
+    seeded: bool,
+) -> None:
+    """Three runs on three barriers: nothing is written, the update exits 1.
+
+    The message names the three barriers and asks for more independent runs.
+
+    Gap: lint runs no code.
+    """
+    baseline = tmp_path / "baseline.json"
+    text = json.dumps({"notes": [], "default": [], "examples": {}})
+    baseline.write_text(text)
+    monkeypatch.setattr(ratchet, "BASELINE", baseline)
+    monkeypatch.setattr(ratchet, "is_known", lambda name: True)
+    variants = {"ex": {"seeds": [1]}} if seeded else {}
+    monkeypatch.setattr(ratchet, "load_variants", lambda: variants)
+    _barrier_runs(monkeypatch, {1: 0.5, 2: 0.6, 3: 0.7, None: [0.5, 0.6, 0.7]})
+    argv = ["examples_ratchet.py", "--update", "--keep", str(tmp_path / "runs"), "ex"]
+    monkeypatch.setattr(ratchet.sys, "argv", argv)
+
+    status = ratchet.main()
+
+    assert status == 1
+    assert baseline.read_text() == text
+    out = capsys.readouterr().out
+    assert "no first barrier has a majority of the three runs: [0.5, 0.6, 0.7]" in out

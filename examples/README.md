@@ -71,6 +71,8 @@ older entry lacks is only a note. The audit variant's event comparison takes the
 everywhere until Kerrator/ai-workflow-engineering#101 is fixed. After an intended change, `--update` rewrites the
 baseline from at least two retained runs: for a seeded variant, at least two distinct seeds, the declared seeds first
 (a variant declaring three seeds keeps all three). A seeded check runs the first kept seed in that order.
+If the two runs of an N=2 update disagree on the first barrier, `--update` makes exactly one extra run (the next unused seed for a
+seeded variant) and keeps the two that agree; with no majority of the three it writes nothing and fails.
 
 # Nickel systems : 
 

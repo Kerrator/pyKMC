@@ -46,6 +46,14 @@ seeds to the declared ones if there are fewer, and refuses to write an entry
 that keeps fewer runs than that. Each entry lists its observations (seed,
 first barrier, ranks, platform, kept or not).
 
+With two runs (``--runs 2``, two scheduled seeds) whose first barriers
+disagree, ``--update`` makes exactly one extra run before pooling: one more
+run of an unseeded example, or the next unused seed of a seeded variant (run
+twice like the others). Two of the three must agree; the entry keeps those
+two and records the third as left out. If no barrier has a majority of the
+three, nothing is written and the update fails: more independent runs and a
+review are needed. No other extra run is ever made.
+
 A check runs one recorded seed once, with no retry, and compares it with the
 tolerances, measured across the seeds, on every platform. The platform (OS,
 Python, LAMMPS, MPI, ranks) and whether the run repeats its recording are
@@ -936,6 +944,30 @@ def seed_schedule(seeds: list[int], runs: int) -> list[int]:
     return schedule
 
 
+def needs_third_run(results: list[dict], runs: int) -> bool:
+    """Whether an N=2 update's two runs disagree on the first barrier."""
+    if runs != 2 or len(results) != 2:
+        return False
+    first, second = (r["first_barrier"] for r in results)
+    return abs(first - second) > BARRIER_TOLERANCE
+
+
+def without_majority(entry: dict, results: list[dict]) -> dict:
+    """Name all three barriers when the extra run left no majority."""
+    if "problems" not in entry or len(results) != 3 or "observations" in entry:
+        return entry
+    if not entry["problems"][0].startswith("the runs disagree"):
+        return entry
+    barriers = [r["first_barrier"] for r in results]
+    return {
+        "problems": [
+            f"no first barrier has a majority of the three runs: {barriers} eV; "
+            "a fourth and fifth independent run and a review are needed, "
+            "entry not written"
+        ]
+    }
+
+
 def retained_problems(entry: dict, runs: int) -> list[str]:
     """List why a pooled entry keeps too few runs to be written."""
     if "problems" in entry or entry["runs"] >= runs:
@@ -960,7 +992,17 @@ def baseline_entry(
         if result["problems"]:
             return {"problems": result["problems"]}
         results.append(result)
-    return pool(steps, results)
+    if needs_third_run(results, args.runs):
+        barriers = [r["first_barrier"] for r in results]
+        print(f"    the two runs disagree on the first barrier {barriers}: run 3 added")
+        result = run_example(
+            name, steps, scratch / f"{name}_3", args.mpirun, args.timeout
+        )
+        print(f"{name}, run 3: {summary(result)}")
+        if result["problems"]:
+            return {"problems": result["problems"]}
+        results.append(result)
+    return without_majority(pool(steps, results), results)
 
 
 def seeded_entry(
@@ -975,7 +1017,9 @@ def seeded_entry(
     it exact; it adds no seed variation to the pool.
     """
     results, seeded = [], {}
-    for seed in seed_schedule(seeds, args.runs):
+    schedule = seed_schedule(seeds, args.runs)
+    while len(results) < len(schedule):
+        seed = schedule[len(results)]
         pair = []
         for number in (1, 2):
             folder = scratch / f"{name}_seed{seed}_{number}"
@@ -993,7 +1037,14 @@ def seeded_entry(
             "record": record(pair[0]),
         }
         results.append(pair[0])
-    entry = pool(steps, results)
+        if len(results) == len(schedule) and needs_third_run(results, args.runs):
+            schedule = seed_schedule(schedule, 3)
+            barriers = [r["first_barrier"] for r in results]
+            print(
+                f"    seeds {schedule[:2]} disagree on the first barrier {barriers}: "
+                f"seed {schedule[2]} added"
+            )
+    entry = without_majority(pool(steps, results), results)
     if "problems" in entry:
         return entry
     for item in seeded.values():
@@ -1319,7 +1370,8 @@ def main() -> int:
         type=int,
         default=DEFAULT_RUNS,
         help="runs retained in an entry, with --update (seeded: distinct seeds, "
-        f"declared ones extended if fewer; default {DEFAULT_RUNS})",
+        f"declared ones extended if fewer; default {DEFAULT_RUNS}); with 2 runs "
+        "whose first barriers disagree, one extra run decides the majority",
     )
     parser.add_argument("--mpirun", default="mpirun", help="MPI launcher")
     parser.add_argument("--timeout", type=int, default=1800, help="seconds per run")
