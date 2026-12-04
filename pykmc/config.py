@@ -1042,7 +1042,8 @@ class EventCacheConfig(BaseModel):
     orientation: Literal["same", "any"] = Field(
         default="same",
         description="Copies that match: 'same' = translation and periodic wrap only; "
-        "'any' = rotated and mirrored copies as well.",
+        "'any' = rotated and mirrored copies as well. 'any' needs centre = "
+        "move_atom and lookup_centre = stored.",
     )
     audit: bool = Field(
         default=False,
@@ -1086,6 +1087,20 @@ class EventCacheConfig(BaseModel):
         "difference of the two minima, so the error of the hit goes into it. No "
         "effect without `reverse`.",
     )
+
+    @model_validator(mode="after")
+    def check_orientation_and_centre(self) -> "EventCacheConfig":
+        """Refuse `orientation = any` with a midpoint or mapped centre, as `EventCache` does."""
+        if (
+            self.enabled
+            and self.orientation == "any"
+            and (self.centre != "move_atom" or self.lookup_centre != "stored")
+        ):
+            raise ValueError(
+                f"[EventCache] orientation = any with centre = {self.centre}, "
+                f"lookup_centre = {self.lookup_centre}"
+            )
+        return self
 
 
 class RegionConfig(BaseModel):
