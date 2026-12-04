@@ -95,7 +95,7 @@ from collections import Counter
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from functools import cached_property
-from typing import Iterable, Optional
+from typing import Iterable, NamedTuple, Optional
 
 import numpy as np
 from scipy.optimize import linprog
@@ -844,6 +844,8 @@ class Hit:
         Their displacement from the current minimum to the saddle, (k, 3).
     source : str
         The source of the entry that gave the hit (:class:`Entry`).
+    turned : bool
+        Whether lookup applied a turn to the stored saddle displacements.
 
     """
 
@@ -851,6 +853,17 @@ class Hit:
     atoms: np.ndarray
     displacements: np.ndarray
     source: str = "refined"
+    turned: bool = False
+
+
+class AuditError(NamedTuple):
+    """The barrier error (eV) and winning match for one successful audit."""
+
+    atom: int
+    reference: int
+    error: float
+    source: str
+    turned: bool
 
 
 class EventCache:
@@ -936,7 +949,7 @@ class EventCache:
         # Per reference row, the entries that get no turns (`orientation = any`)
         self.without_turns: Counter = Counter()
         self.counts: Counter = Counter()
-        self.audit_errors: list[tuple[int, int, float, str]] = []
+        self.audit_errors: list[AuditError] = []
         # With `search`: the step's successful event searches
         # (`EventSearchOutput`), set by the step and taken by its refinement
         self.searched: list = []
@@ -2074,6 +2087,7 @@ class EventCache:
             atoms=cut.indices[partners[kept]],
             displacements=displacements,
             source=entry.source,
+            turned=turn is not None,
         )
 
     def store(
@@ -2256,22 +2270,29 @@ class EventCache:
         cached: float,
         refined: Optional[float],
         source: str = "refined",
+        turned: bool = False,
     ) -> None:
         """Record an audited hit: its cached barrier and the fresh refinement's.
 
         ``refined`` is None when the audit refinement did not converge.
-        ``source`` is the hit's (:class:`Hit`).
+        ``source`` and ``turned`` describe the winning :class:`Hit`.
         """
         if refined is None:
             self.counts["audit_failed"] += 1
             return
         self.counts["audited"] += 1
         self.audit_errors.append(
-            (int(atom), int(reference), float(abs(cached - refined)), source)
+            AuditError(
+                int(atom), int(reference), float(abs(cached - refined)), source, turned
+            )
         )
 
     def take_step_info(self) -> dict:
-        """Return this step's counts, and reset them."""
+        """Return this step's counts and audit results, and reset them.
+
+        With audit enabled and `orientation = any`, each successful audit also
+        appears in `audit_records` as [atom, reference, error in eV, source, turned].
+        """
         info = {
             key: int(self.counts[key])
             for key in (
@@ -2303,11 +2324,19 @@ class EventCache:
         info["largest_outside_displacement"] = round(self.largest_outside, 6)
         self.largest_outside = 0.0
         if self.audit_errors:
-            info["worst_audit_error"] = max(e for _, _, e, _ in self.audit_errors)
+            info["worst_audit_error"] = max(row.error for row in self.audit_errors)
             # [atom, reference event, |cached - refined| eV], one per audited hit
             info["audit_errors"] = [
-                [a, r, round(e, 7)] for a, r, e, _ in self.audit_errors
+                [row.atom, row.reference, round(row.error, 7)]
+                for row in self.audit_errors
             ]
+            if self.audit and self.orientation == "any":
+                info["audit_records"] = [
+                    [*triple, row.source, row.turned]
+                    for triple, row in zip(
+                        info["audit_errors"], self.audit_errors, strict=True
+                    )
+                ]
         if self.search:
             # `hits` and the audit lists above cover every source; these are
             # the search entries' share.
@@ -2322,7 +2351,7 @@ class EventCache:
                 if key in SEARCH_KEYS and self.counts[key]:
                     # Searches refused for a NaN or inf value
                     info[key] = int(self.counts[key])
-            errors = [e for _, _, e, source in self.audit_errors if source == "search"]
+            errors = [row.error for row in self.audit_errors if row.source == "search"]
             if errors:
                 info["worst_search_audit_error"] = max(errors)
                 info["search_audit_errors"] = [round(e, 7) for e in errors]
@@ -2330,14 +2359,14 @@ class EventCache:
             # `hits` and the audit lists above cover every source; these are
             # the reverse entries' share.
             info.update({key: int(self.counts[key]) for key in REVERSE_KEYS})
-            errors = [e for _, _, e, source in self.audit_errors if source == "reverse"]
+            errors = [row.error for row in self.audit_errors if row.source == "reverse"]
             if errors:
                 info["worst_reverse_audit_error"] = max(errors)
                 info["reverse_audit_errors"] = [round(e, 7) for e in errors]
         if self.reverse_from_hits:
             info.update({key: int(self.counts[key]) for key in REVERSE_HIT_KEYS})
             errors = [
-                e for _, _, e, source in self.audit_errors if source == "reverse_hit"
+                row.error for row in self.audit_errors if row.source == "reverse_hit"
             ]
             if errors:
                 info["worst_reverse_hit_audit_error"] = max(errors)

@@ -554,6 +554,7 @@ class Refinement:
             ctx["cached_barrier"],
             refined,
             source=ctx["hit_source"],
+            turned=ctx["hit_turned"],
         )
 
     def _take_searches(self) -> None:
@@ -942,6 +943,7 @@ class Refinement:
                         )
                         future_context[f]["cached_barrier"] = hit.barrier
                         future_context[f]["hit_source"] = hit.source
+                        future_context[f]["hit_turned"] = hit.turned
 
                 # => Restore the system to its initial state
                 self.system.update_positions(current_positions)
