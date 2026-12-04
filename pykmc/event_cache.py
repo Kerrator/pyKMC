@@ -704,22 +704,8 @@ REVERSE_HIT_KEYS = (
     "reverse_hit_not_stored_duplicate",
     "reverse_hit_not_stored_full",
 )
-# Entry sources whose barrier is not a search's or refinement's at the site.
-# Such an entry does not refuse a search as a duplicate, and a lookup at a
-# search's site, for the search's own `copy`, takes the search over it while
-# that search is held, in the step that searched it. After release() the
-# first entry that pairs serves again, a reverse entry stored first included.
-# The released search still counts: the duplicate check passes over only these
-# sources, so a later search of the same event (at its site, or at another
-# site that pairs) is refused as a duplicate and the reverse barrier keeps
-# serving. While held, a search pairs only at its own site and `copy`, so a
-# second search of the same event at another site, or at the same site with
-# another `copy`, is stored too and, while held, serves its own site and copy
-# before the reverse: several searches of one event can beat the reverse in
-# one step (`Refinement` stores then looks up for every copy of every atom,
-# and calls release() once after that loop). The released search keeps a
-# `max_entries` slot until its row is purged
-# (:meth:`EventCache.store`, :meth:`EventCache.lookup`)
+# These barriers are inferred from an executed event. A matching search
+# can be stored alongside them and supplies the barrier whenever it pairs.
 REVERSE_SOURCES = ("reverse", "reverse_hit")
 
 
@@ -1969,7 +1955,7 @@ class EventCache:
         final_displacements: np.ndarray,
         copy: Optional[int] = None,
         skip: tuple[str, ...] = (),
-        held: bool = False,
+        search_only: bool = False,
         own: Optional[tuple] = None,
     ) -> Optional[tuple[Entry, Sphere, np.ndarray, Optional[np.ndarray]]]:
         """Return the first entry that pairs with the site, its sphere, pairing and turn.
@@ -1987,13 +1973,13 @@ class EventCache:
         differ by less than `COPY_ATOL` on the site, so the copy's index
         decides, not the final displacements.
 
-        Entries whose `source` is in `skip` are passed over; with `held`, so
-        is every entry not held at `around`.
+        `skip` excludes the listed sources. `search_only` considers only
+        entries stored from a search.
         """
         memo: dict = {} if own is None else {"own": own}
         site_key = None
         for entry in self.entries.get(reference, []):
-            if entry.source in skip or (held and entry.site is not around):
+            if entry.source in skip or (search_only and entry.source != "search"):
                 continue
             if entry.site is not None and (
                 entry.site is not around or entry.copy != copy
@@ -2045,17 +2031,10 @@ class EventCache:
             The symmetric copy of the reference event looked up (its index in
             the row's `sym_matrix`), or None. An entry held at its site
             (:meth:`release`) serves only the same `copy` (None only None).
-            When the first entry that pairs is a reverse one
-            (`REVERSE_SOURCES`) and a search entry held at `sphere` for this
-            `copy` pairs too, the search entry serves: its barrier is the one
-            searched at this site in this step. The preference lasts only
-            while the search is held; after :meth:`release`, the first entry
-            that pairs serves again (the reverse one, if stored first), and
-            the released search refuses a later search of the same event as
-            a duplicate (:meth:`store`). A held search pairs only at its own
-            site and `copy`, so searches of the same event at other sites,
-            or at this site with another `copy`, held in the same step, each
-            serve their own site and copy before the reverse entry.
+            If the first match is a reverse entry and search is enabled, a
+            matching search takes precedence. A held search must match this
+            site and copy. A released search uses the ordinary geometry and
+            final-displacement checks.
 
         Returns
         -------
@@ -2069,7 +2048,12 @@ class EventCache:
             found = self._find(reference, sphere, neighbors, final_displacements, copy)
         if self.search and found is not None and found[0].source in REVERSE_SOURCES:
             searched = self._find(
-                reference, sphere, neighbors, final_displacements, copy, held=True
+                reference,
+                sphere,
+                neighbors,
+                final_displacements,
+                copy,
+                search_only=True,
             )
             if searched is not None:
                 found = searched
@@ -2127,24 +2111,10 @@ class EventCache:
         finite: ``search_not_stored_not_finite``, ``reverse_not_stored_not_finite``
         or ``reverse_hit_not_stored_not_finite``, in the step's counts when not
         zero). A search's entry is held at ``sphere`` until :meth:`release`.
-        A reverse entry (``source`` ``"reverse"`` or ``"reverse_hit"``) is not
-        a duplicate of a search offered later: its barrier was not searched or
-        refined at the site, so the search is stored (unless the cache is at
-        `max_entries`: ``search_not_stored_full``, and the reverse entry
-        serves) and, while held, serves its site and copy in that step
-        (:meth:`lookup`). After :meth:`release` the first entry that pairs
-        serves again, so a reverse entry stored before the search serves. The
-        released search is not inert: only reverse entries are passed over
-        here, so a later search of the same event, at its site or at another
-        that pairs, is refused as ``search_not_stored_duplicate`` and the
-        reverse barrier keeps serving. While held, a search pairs only at its
-        own site and `copy`, so a search of the same event at another site,
-        or at this site with another `copy`, is not its duplicate: it is
-        stored and, while held, serves its own site and copy before the
-        reverse. `Refinement` stores then looks up for every copy of every
-        atom and calls :meth:`release` once after that loop, so several
-        searches of one event can beat a reverse entry in the same step. The
-        released search keeps a `max_entries` slot until its row is purged.
+        A search can be stored alongside a matching reverse entry if there
+        is room. While held, it serves its own site and copy. After release
+        it serves wherever it pairs, ahead of the reverse entry, and later
+        searches that pair with it count as duplicates.
 
         Parameters
         ----------

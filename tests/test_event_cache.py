@@ -1174,26 +1174,9 @@ def test_a_reverse_entry_does_not_refuse_a_later_search_as_a_duplicate(
 ) -> None:
     """A search offered at a site where a reverse entry pairs is stored, not counted a duplicate.
 
-    A reverse entry is held at no site (``site`` None), so it pairs with
-    every site and copy, and a search of the same event at its site used to
-    be refused as ``search_not_stored_duplicate``, so the search's barrier
-    was never kept. Stored, it serves its site and copy before the reverse
-    entry only while held, in the step that searched it; after ``release()``
-    the reverse entry, first in the row, serves again (the sibling test
-    below). The released search is not inert: the duplicate check passes
-    over only reverse entries, so it refuses a later search of the same
-    event (the three-step test below). While held, a search pairs only at
-    its own site and copy, so other searches of the same event held in the
-    same step (another site, or another copy) are stored and also serve
-    their own site and copy before the reverse; this test does not cover
-    that. Rows:
-
-    - the reverse entry, then a second reverse and a refined event at the
-      site, against a row that holds only the reverse: duplicates (only a
-      search passes the reverse entry by);
-    - a search of copy 0 at its site: stored;
-    - once released, a second search of copy 0: a duplicate of the released
-      search.
+    A second reverse and a refinement are duplicates of the reverse entry.
+    A search is stored alongside it. Once released, that search counts as
+    a duplicate of later searches of the same event.
 
     Gap: no examples-ratchet variant runs `search` and `reverse` together.
     """
@@ -1225,17 +1208,9 @@ def test_a_held_search_serves_its_site_and_copy_before_a_reverse_entry(
 ) -> None:
     """While a search entry is held, a lookup at its site and copy takes it over a reverse entry stored before it.
 
-    Rows, the reverse entry first in its row:
-
-    - before the search: the reverse barrier serves the site;
-    - the search held, at its site and copy: the search's barrier;
-    - another copy at that site, and the lattice-translated site: the
-      reverse barrier (the held search serves neither);
-    - once released: the reverse barrier again, the first entry that pairs
-      (the preference holds only while the search is held, in the step that
-      searched it).
-
-    With `search` off, the same lookups serve the first entry that pairs.
+    The reverse serves until a search is stored. The held search serves its
+    own site and copy. Once released, it also serves a matching copy at a
+    translated site. With search switched off, the reverse continues to serve.
 
     Gap: no examples-ratchet variant runs `search` and `reverse` together.
     """
@@ -1255,10 +1230,10 @@ def test_a_held_search_serves_its_site_and_copy_before_a_reverse_entry(
     assert barrier(0, copy=1) == barrier(0, copy=None) == (0.70, source)
     assert barrier(1) == (0.70, source)
     cache.release()
-    assert barrier(0) == (0.70, source)
+    assert barrier(0) == barrier(1, copy=1) == (0.65, "search")
     info = cache.take_step_info()
-    assert (info["hits"], info["misses"]) == (6, 0)
-    assert (info["hits_search"], info[f"hits_{source}"]) == (1, 5)
+    assert (info["hits"], info["misses"]) == (7, 0)
+    assert (info["hits_search"], info[f"hits_{source}"]) == (3, 4)
 
     off, spheres, fields, saddle = _reverse_cache(orientation, search=False)
     first = spheres[0]
@@ -1270,25 +1245,14 @@ def test_a_held_search_serves_its_site_and_copy_before_a_reverse_entry(
 
 @pytest.mark.parametrize("orientation", ["same", "any"])
 @pytest.mark.parametrize("source", ["reverse", "reverse_hit"])
-def test_a_released_search_refuses_a_later_search_and_the_reverse_keeps_serving(
+def test_a_released_search_serves_before_a_reverse_and_refuses_duplicate_searches(
     source: str, orientation: str
 ) -> None:
-    """After `release`, a search stored past a reverse entry refuses a later search of the same event, and the reverse barrier serves.
+    """A released search keeps serving its barrier when later searches are duplicates.
 
-    Three steps, the reverse entry first in its row:
-
-    - step 1: the reverse entry is stored;
-    - step 2: a search of copy 0 at the first site is stored past it, then
-      released;
-    - step 3: a second search of the same event, at the first site and at
-      the lattice-translated site, is refused as
-      ``search_not_stored_duplicate`` (the released search pairs with both),
-      and a lookup at either site serves the reverse barrier.
-
-    This pins only the after-release case: in step 2, a second search held
-    at another site or with another copy would not be a duplicate and would
-    serve its own site and copy before the reverse too. The released search
-    keeps its slot (``entries`` 2).
+    A reverse is stored in step one. A search of the same event is stored
+    in step two, then released. In step three both sites use that search
+    and a new search at either site costs no extra entry.
 
     Gap: no examples-ratchet variant runs `search` and `reverse` together.
     """
@@ -1322,12 +1286,12 @@ def test_a_released_search_refuses_a_later_search_and_the_reverse_keeps_serving(
     store(0, 0.64, "search", 0)
     store(1, 0.63, "search", 0)
     assert [e.source for e in cache.entries[7]] == [source, "search"]
-    assert barrier(0) == barrier(1) == (0.70, source)
+    assert barrier(0) == barrier(1) == (0.65, "search")
     cache.release()
     info = cache.take_step_info()
     assert (info["search_stored"], info["search_not_stored_duplicate"]) == (1, 2)
     assert (info[f"{source}_stored"], info["entries"]) == (1, 2)
-    assert (info["hits"], info[f"hits_{source}"], info["hits_search"]) == (2, 2, 0)
+    assert (info["hits"], info[f"hits_{source}"], info["hits_search"]) == (2, 0, 2)
     assert info["misses"] == 0
 
 
