@@ -63,7 +63,7 @@ force calls per search, refinement and cache counts) is outside its tolerance: t
 the baseline's pooled runs and a fixed floor per counter. This tolerance gate is the verdict on every OS; the platform a
 baseline was recorded on is reported, never used to skip or fail a run. Searches are random, so a failed unseeded
 example is run a second time before the failure counts. An entry without counters, or a comparison that cannot be
-made, is reported as missing coverage (exit status 3), not as a pass. `Cu_fcc_2047at_monovacancy` is skipped
+made, is reported as missing coverage (exit status 3), not as a pass; a non-core counter an older entry lacks is only a note. The audit variant's event comparison takes the hop from the selected event in `pykmc.events`: in a basin step that is the event selected before the basin, while `pykmc.out` records the basin exit (no variant turns the basin on). `Cu_fcc_2047at_monovacancy` is skipped
 everywhere until Kerrator/ai-workflow-engineering#101 is fixed. After an intended change, `--update` rewrites the
 baseline from two retained runs (two distinct seeds for a seeded variant).
 

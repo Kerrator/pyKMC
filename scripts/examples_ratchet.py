@@ -23,6 +23,8 @@ counter's own units: max(measured spread, floor). A count's floor is
 max(1, 5% of the median), converted to counts before the max is taken. A
 check applies the floor to the stored entry too, so an entry recorded under
 smaller floors is held to max(stored tolerance, floor) without re-recording.
+Every floor is coarser than the precision ``pykmc.out`` prints, so the floor,
+not that precision, is the smallest tolerance.
 
 Event searches are random, so two runs of the same code differ, and now and
 then a run never finds the event the others select first. The script allows
@@ -68,20 +70,33 @@ is run, or reused from the same invocation, with the seed of this check, and
 every step must have the same hop (central atom and reference event of the
 selected event in ``pykmc.events``, ``Ref`` and ``Nmoved`` in ``pykmc.out``),
 the same time draw (``dT * k_tot``, equal within ``DRAW_TOLERANCE``), and the
-barrier, energy, drmax and drtot within ``EVENT_BOUNDS``.
+barrier, energy, drmax and drtot within ``EVENT_BOUNDS``. In a basin step
+the hop compared from ``pykmc.events`` is the event selected before the basin
+(its ``Selected=`` row), while ``pykmc.out`` records the basin exit's ``Ref``;
+no current variant turns the basin on.
 The draws of one step come one after the other from the run's generator, so
 equal time draws mean the selection draw before each was equal too. A part of
 the comparison that cannot be made is reported as missing coverage.
 
-Missing coverage (an entry with no counters at all, an expected value that
-cannot be read, or an event comparison that could not be made) is reported on
-its own line and makes the exit status 3 when nothing failed; it is never
-reported as a pass. A counter the run measured but its entry has no value for
-is a note, not gated, and leaves the exit status alone; a counter the entry
-holds but the run lacks fails.
+Missing coverage is reported on its own line and makes the exit status 3
+when nothing failed; it is never reported as a pass. It is an entry lacking a
+``CORE_COUNTERS`` value (or every counter), a seeded entry with no kept seed,
+or an event comparison that could not be made (a step value either run lacks
+or prints unreadable). A counter the entry holds but a live run lacks or
+reads as non-finite fails; only ``--dry-check``, whose stored records do not
+hold every counter (``refinements_run`` without the cache), reports such a
+value as missing coverage. A non-core counter the run measured but its entry
+has no value for (``refinements_run``, ``cache_*``) is a note, not gated, and
+leaves the exit status alone.
 
 ``SKIPPED`` lists entries that are skipped everywhere (default, named,
-``--all``, ``--update``, ``--dry-check``), with the reason printed.
+``--all``, ``--update``, ``--dry-check``), with the reason printed. A skip is
+not a verdict and leaves the exit status alone: naming only skipped entries
+runs nothing, says so, and exits 0.
+
+``--update`` refuses an entry when a core counter is missing from some
+retained run, warns when a non-core counter is (it is left out), and prints a
+notice when the new entry keeps fewer runs than the one it replaces.
 
 Usage, from anywhere in the repository::
 
