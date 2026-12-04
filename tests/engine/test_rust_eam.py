@@ -11,6 +11,7 @@ import shutil
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -242,7 +243,7 @@ def test_fire_gets_each_atoms_mass_from_the_setfl_file(
 
 
 def test_rust_matches_lammps_through_list_refreshes_and_rebuilds() -> None:
-    """Rust energy and movable forces equal LAMMPS eam/alloy's, also after a list update.
+    """Rust energy and movable forces equal LAMMPS eam/alloy's, also after list updates.
 
     Each geometry is evaluated by one evaluator in turn: within the skin, past
     half the skin (the movable pairs are listed again) and with a background
@@ -650,18 +651,27 @@ def test_rust_gives_nan_beyond_the_coordinate_bound(geometries) -> None:  # noqa
 
 
 class _CallLog:
-    """A stand-in library that records the native calls made and always succeeds."""
+    """A stand-in library that records its calls and answers as the crate does.
+
+    eam_eval asks for a rebuild (status 1) once a background atom has moved
+    since eam_create, and succeeds otherwise.
+    """
 
     def __init__(self) -> None:
         self.calls: list[str] = []
+        self.background: np.ndarray | None = None
 
-    def eam_create(self, *_: object) -> int:
+    def eam_create(
+        self, n: int, xyz: np.ndarray, box: object, mask: np.ndarray, *_: object
+    ) -> int:
         self.calls.append("eam_create")
+        self.mask = mask.astype(bool)
+        self.background = xyz[~self.mask].copy()
         return 1
 
-    def eam_eval(self, *_: object) -> int:
+    def eam_eval(self, handle: object, xyz: np.ndarray, *_: object) -> int:
         self.calls.append("eam_eval")
-        return 0
+        return int(not np.array_equal(xyz[~self.mask], self.background))
 
     def eam_refresh_mobile(self, *_: object) -> int:
         self.calls.append("eam_refresh_mobile")
@@ -686,9 +696,10 @@ def test_the_adapter_refuses_an_out_of_bound_coordinate_without_the_library(
 
     ``first_call``: a movable atom out of bound before any build;
     ``rebuild``: after a finite call, a background atom (only the first 40
-    move) out of bound, which would rebuild the evaluator. The stand-in
-    library answers every call with success, so only the adapter's own
-    check (COORDINATE_BOUND in pykmc/engine/rust_eam.py) gives the NaN.
+    move) out of bound. The stand-in library answers as the crate does, so
+    a background atom moved within the bound rebuilds the evaluator (checked
+    first); only the adapter's own check (COORDINATE_BOUND in
+    pykmc/engine/rust_eam.py) keeps the out-of-bound one from the library.
 
     Gap: the crate refuses the same geometry, so the NaN tests pass without
     the adapter's check; lint and the ratchet never place such a coordinate.
@@ -712,11 +723,78 @@ def test_the_adapter_refuses_an_out_of_bound_coordinate_without_the_library(
     ) as evaluator:
         if before:
             evaluator(atoms.positions)
-            assert library.calls == ["eam_create", "eam_eval"]
+            nudged = atoms.positions.copy()
+            nudged[atom] += [0.05, 0.0, 0.0]
+            evaluator(nudged)
+            assert library.calls == [
+                *("eam_create", "eam_eval"),
+                *("eam_eval", "eam_create", "eam_eval"),  # the rebuild
+            ]
+            assert evaluator.stats["frozen_change_rebuilds"] == 1
             library.calls.clear()
         energy, forces = evaluator(far)
     assert np.isnan(energy) and np.isnan(forces).all()
-    assert library.calls == []
+    assert library.calls == []  # neither eam_create nor eam_eval
+
+
+class _Native:
+    """A stand-in native function: records its calls, takes ctypes signatures."""
+
+    def __init__(self, calls: list[str], name: str, value: object = 0) -> None:
+        self.calls, self.name, self.value = calls, name, value
+
+    def __call__(self, *_: object) -> object:
+        self.calls.append(self.name)
+        return self.value
+
+
+@pytest.mark.parametrize(
+    ("version", "refused"),
+    [
+        (None, "which does not export eam_abi_version"),
+        (1, "which has ABI version 1, not 2: it was built from another pyKMC"),
+    ],
+    ids=["no_abi_version", "abi_version_1"],
+)
+def test_building_an_evaluator_refuses_a_library_of_another_revision(
+    monkeypatch: pytest.MonkeyPatch, version: int | None, refused: str
+) -> None:
+    """An evaluator built on a library of another ABI is refused by name, unused.
+
+    The stand-in library has every other function. The refusal is the
+    start-up check's (naming PYKMC_BUILD_RUST_EAM=1), raised as the
+    evaluator binds the library, before eam_create could be called with
+    arguments of the wrong layout.
+
+    Gap: the start-up check catches this only in a pyKMC run; lint and the
+    ratchet build every library from the revision they run, and a direct
+    construction (a script, a test) skips the start-up check.
+    """
+    calls: list[str] = []
+    library = SimpleNamespace(
+        **{
+            name: _Native(calls, name)
+            for name in rust_eam.REQUIRED_SYMBOLS
+            if name != "eam_abi_version"
+        }
+    )
+    if version is not None:
+        library.eam_abi_version = _Native(calls, "eam_abi_version", version)
+    monkeypatch.setattr(rust_eam.ct, "CDLL", lambda path: library)
+    atoms = _ni()
+    with pytest.raises(RuntimeError) as refusal:
+        rust_eam.FixedBackgroundEAM(
+            tmp := Path("stale") / "libfixed_background_eam.so",
+            POTENTIAL,
+            atoms.cell,
+            atoms.pbc,
+            atoms.get_chemical_symbols(),
+            np.ones(len(atoms), dtype=bool),
+        )
+    message = str(refusal.value)
+    assert refused in message and "PYKMC_BUILD_RUST_EAM=1" in message
+    assert tmp.name in message
+    assert "eam_create" not in calls
 
 
 def test_a_non_finite_rust_evaluation_fails_one_search() -> None:

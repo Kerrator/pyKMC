@@ -127,7 +127,11 @@ impl Model {
         let (ti, tj) = (self.types[i], self.types[j]);
         let (index, p) = self.density[tj].interval(r);
         let rho_i = self.density[tj].sample(index, p).0;
-        let rho_j = self.density[ti].sample(index, p).0;
+        let rho_j = if ti == tj {
+            rho_i
+        } else {
+            self.density[ti].sample(index, p).0
+        };
         (rho_i, rho_j, self.rphi(ti, tj).sample(index, p).0 / r)
     }
 }
@@ -180,7 +184,12 @@ fn sample_pair(
     let (ti, tj) = (model.types[i], model.types[j]);
     let (index, p) = model.density[tj].interval(r);
     let (rho_i, density_derivative_i) = model.density[tj].sample(index, p);
-    let (rho_j, density_derivative_j) = model.density[ti].sample(index, p);
+    // Two atoms of one type get the same density from each other: one sample.
+    let (rho_j, density_derivative_j) = if ti == tj {
+        (rho_i, density_derivative_i)
+    } else {
+        model.density[ti].sample(index, p)
+    };
     let (rphi, rphi_derivative) = model.rphi(ti, tj).sample(index, p);
     let phi = rphi * inverse;
     Ok(Some(Value {

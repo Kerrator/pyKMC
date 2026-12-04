@@ -847,7 +847,7 @@ RUST_BACKEND = "[EventSearch] py_artn_force_backend = rust"
 
 
 def rust_eam_potential(lammps_config: Any) -> tuple[str, list[str]]:
-    """Return the setfl file and the elements the Rust EAM backend reads, from `[Lammps]`.
+    """Return the setfl file and elements the Rust EAM backend reads, from `[Lammps]`.
 
     The search instance's pair style must be ``eam/alloy`` and ``pair_coeff``
     a single ``* * <file> <element> ...`` command, one element per atom type

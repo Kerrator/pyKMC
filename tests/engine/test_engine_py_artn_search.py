@@ -233,7 +233,7 @@ class TestPyArtnSearchAVSerial:
         if backend == "rust":
             rust_query = PyArtnSearchExtension._rust_query
 
-            def recording(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+            def recording(self: object, *args: object, **kwargs: object) -> object:
                 built.append(rust_query(self, *args, **kwargs))
                 return built[-1]
 

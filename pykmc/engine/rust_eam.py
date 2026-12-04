@@ -31,7 +31,7 @@ import math
 import os
 import re
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from operator import index
 from pathlib import Path
 from time import perf_counter
@@ -127,19 +127,32 @@ def missing_library_message() -> Optional[str]:
         except OSError as err:
             problem = f"which does not load ({err})"
         else:
-            absent = [name for name in REQUIRED_SYMBOLS if not hasattr(lib, name)]
-            if absent:
-                problem = f"which does not export {', '.join(absent)}"
-            else:
-                lib.eam_abi_version.restype = ct.c_uint32
-                version = lib.eam_abi_version()
-                if version != ABI_VERSION:
-                    problem = (
-                        f"which has ABI version {version}, not {ABI_VERSION}: it "
-                        "was built from another pyKMC revision"
-                    )
-    if problem is None:
-        return None
+            problem = _interface_problem(lib)
+    return None if problem is None else _refusal(path, problem)
+
+
+def _interface_problem(lib: Any) -> Optional[str]:
+    """Return why a loaded library is not this adapter's, or None.
+
+    It must export :data:`REQUIRED_SYMBOLS`, and its eam_abi_version must
+    return :data:`ABI_VERSION`.
+    """
+    absent = [name for name in REQUIRED_SYMBOLS if not hasattr(lib, name)]
+    if absent:
+        return f"which does not export {', '.join(absent)}"
+    lib.eam_abi_version.argtypes = []
+    lib.eam_abi_version.restype = ct.c_uint32
+    version = lib.eam_abi_version()
+    if version != ABI_VERSION:
+        return (
+            f"which has ABI version {version}, not {ABI_VERSION}: it was built "
+            "from another pyKMC revision"
+        )
+    return None
+
+
+def _refusal(path: Path, problem: str) -> str:
+    """Return the start-up refusal of the library at ``path``, for ``problem``."""
     return (
         f"{_BACKEND} needs the Rust EAM library {path.name}, {problem} "
         f"({path.parent}). Install pyKMC with {BUILD_VARIABLE}=1 and Rust's cargo "
@@ -190,7 +203,21 @@ def threads_from_environment() -> int:
 
 
 def _bind(path: Path) -> ct.CDLL:
-    lib = ct.CDLL(str(Path(path).resolve()))
+    """Load the library at ``path`` and declare the signatures the adapter calls.
+
+    Raises
+    ------
+    RuntimeError
+        As :func:`missing_library_message` words it, if the library lacks a
+        function the adapter calls or has another ABI version: one built
+        from another revision would be called with the wrong arguments.
+
+    """
+    path = Path(path).resolve()
+    lib = ct.CDLL(str(path))
+    problem = _interface_problem(lib)
+    if problem is not None:
+        raise RuntimeError(_refusal(path, problem))
     f64 = np.ctypeslib.ndpointer(dtype=np.float64, flags="C_CONTIGUOUS")
     i32 = np.ctypeslib.ndpointer(dtype=np.int32, flags="C_CONTIGUOUS")
     u8 = np.ctypeslib.ndpointer(dtype=np.uint8, flags="C_CONTIGUOUS")
@@ -228,16 +255,15 @@ def _bind(path: Path) -> ct.CDLL:
     lib.eam_worker_pairs.restype = ct.c_size_t
     lib.eam_refresh_mobile.argtypes = [ct.c_void_p, f64, ct.c_size_t, i32]
     lib.eam_refresh_mobile.restype = ct.c_int
-    lib.eam_abi_version.argtypes = []
-    lib.eam_abi_version.restype = ct.c_uint32
     return lib
 
 
-#: File layouts :func:`read_eam_file` parses. An ``eam/fs`` (Finnis-Sinclair)
-#: file differs from setfl only inside its element blocks, which hold one
-#: density table per element of the file instead of one; ``EamFile.density`` is
-#: shaped for both, and ``per_block`` in :func:`read_eam_file` counts them.
-LAYOUTS = ("setfl",)
+#: File layouts :func:`read_eam_file` parses, each with the number of density
+#: tables in an element block, given the file's element count. An ``eam/fs``
+#: (Finnis-Sinclair) file differs from setfl only there: its blocks hold one
+#: density table per element (``lambda n: n``), and ``EamFile.density`` is
+#: shaped for both.
+LAYOUTS: dict[str, Callable[[int], int]] = {"setfl": lambda n: 1}
 
 
 class EamFile(NamedTuple):
@@ -248,7 +274,7 @@ class EamFile(NamedTuple):
     """
 
     path: Path
-    layout: str  # one of LAYOUTS: "setfl" is pair_style eam/alloy's file
+    layout: str  # a key of LAYOUTS: "setfl" is pair_style eam/alloy's file
     elements: list[str]
     nrho: int
     drho: float
@@ -263,7 +289,7 @@ class EamFile(NamedTuple):
     rphi: list[list[np.ndarray]]  # [a][b], the same array as [b][a]: r*phi_ab, eV Å
 
     def type_elements(self, symbols: Any) -> list[int]:
-        """Return the element of each atom type, as ``pair_coeff * * file symbols`` maps it.
+        """Return each atom type's element, as ``pair_coeff * * file symbols`` maps it.
 
         Type ``k`` (from 1) takes the file element named ``symbols[k - 1]``.
         ``NULL``, which leaves a type to another style of ``pair_style
@@ -428,7 +454,7 @@ def read_eam_file(
     path : str | Path
         The potential file.
     layout : str
-        One of :data:`LAYOUTS`.
+        A key of :data:`LAYOUTS`.
     header_only : bool
         Read only the elements, grid and cutoff (``masses`` and the tables
         come back empty).
@@ -440,7 +466,7 @@ def read_eam_file(
 
     """
     if layout not in LAYOUTS:
-        raise ValueError(f"EAM file layout {layout!r} is not one of {LAYOUTS}")
+        raise ValueError(f"EAM file layout {layout!r} is not one of {tuple(LAYOUTS)}")
     path = potential_file_path(path)
     with path.open() as source:
         comments = [source.readline() for _ in range(3)]
@@ -480,9 +506,7 @@ def read_eam_file(
         )
         if header_only:
             return read
-        # Density tables per element block: one in setfl. An eam/fs block
-        # holds len(elements), rho_ab for each b: the one place it differs.
-        per_block = 1
+        per_block = LAYOUTS[layout](len(elements))
         for symbol in elements:
             element = _next_values(lines, 2)
             try:
@@ -512,7 +536,7 @@ def read_eam_file(
 
 
 def read_setfl(path: str | Path, header_only: bool = False) -> EamFile:
-    """Read a setfl (``eam/alloy``) file: :func:`read_eam_file` with ``layout="setfl"``."""
+    """Read a setfl (``eam/alloy``) file: :func:`read_eam_file`, layout ``"setfl"``."""
     return read_eam_file(path, "setfl", header_only)
 
 
