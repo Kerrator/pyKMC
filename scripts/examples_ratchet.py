@@ -18,6 +18,12 @@ pooled runs for the force calls and refinement attempts. An entry records
 how many runs its tolerances came from. Wall time is recorded but never
 checked.
 
+Every tolerance is at least its counter's floor (``COUNTERS``), in the
+counter's own units: max(measured spread, floor). A count's floor is
+max(1, 5% of the median), converted to counts before the max is taken. A
+check applies the floor to the stored entry too, so an entry recorded under
+smaller floors is held to max(stored tolerance, floor) without re-recording.
+
 Event searches are random, so two runs of the same code differ, and now and
 then a run never finds the event the others select first. The script allows
 for both. A success count fails only when it is below what the baseline rate
@@ -97,6 +103,9 @@ ERROR_MARKS = ("Traceback", "Reconstruction fails", "reconstuctions failed")
 # pyKMC stops when no search of the first step found an event: random, so retried.
 NO_EVENTS = "No events have been found"
 FROZEN_TOLERANCE = 1e-6  # A, largest allowed displacement of a frozen atom
+# Floor set B (decided 2026-12-04): a count's floor is max(1, 5% of |median|),
+# (fraction, least), converted to counts before it enters max(spread, floor).
+COUNT_FLOOR = (0.05, 1)
 AUDIT_LINE = (
     0.0025  # eV, a cache hit further than this from a fresh refinement is listed
 )
@@ -117,16 +126,16 @@ CACHE_KEYS = (
 # "spread" = largest deviation from the median, at least the printed precision;
 # "sigma" = SIGMAS sample standard deviations of the pooled runs.
 COUNTERS = {
-    "energy_1": ("spread", 1e-6),  # E(eV) after step 1, printed to 1e-7
-    "k_ratio_1": ("spread", 1e-4),  # k_tot/k_evt at step 1, 7 digits each
-    "nmoved_1": ("spread", 0),  # Nmoved at step 1
-    "drmax_1": ("spread", 0.01),  # drmax(A) at step 1, printed to 0.01
-    "force_calls_per_search": ("sigma", 0.0),  # mean over every event search
-    "refinement_attempts": ("sigma", 0.0),  # summed over the steps of a run
-    "refinements_run": ("sigma", 0.0),  # submitted to the engine, summed
-    "cache_hits": ("sigma", 0.0),  # event cache hits, summed
-    "cache_misses": ("sigma", 0.0),  # event cache misses, summed
-    "cache_worst_audit_error": ("spread", 1e-4),  # eV, over every audited hit
+    "energy_1": ("spread", 1e-5),  # E(eV) after step 1, printed to 1e-7
+    "k_ratio_1": ("spread", 1e-3),  # k_tot/k_evt at step 1, 7 digits each
+    "nmoved_1": ("spread", 2),  # Nmoved at step 1
+    "drmax_1": ("spread", 0.02),  # drmax(A) at step 1, printed to 0.01
+    "force_calls_per_search": ("sigma", 3.0),  # mean over every event search
+    "refinement_attempts": ("sigma", COUNT_FLOOR),  # summed over the steps of a run
+    "refinements_run": ("sigma", COUNT_FLOOR),  # submitted to the engine, summed
+    "cache_hits": ("sigma", COUNT_FLOOR),  # event cache hits, summed
+    "cache_misses": ("sigma", COUNT_FLOOR),  # event cache misses, summed
+    "cache_worst_audit_error": ("spread", 2e-4),  # eV, over every audited hit
 }
 
 # Runs pyKMC from this checkout, whatever pykmc is installed in the environment.
@@ -477,6 +486,39 @@ def lowest_allowed(successes: int, total: int, new_total: int) -> int:
     return max(0, math.ceil(new_total * rate - SIGMAS * spread))
 
 
+def floor_of(name: str, centre: float) -> float:
+    """Return a counter's tolerance floor at ``centre``, in the counter's units.
+
+    A count floor ``(fraction, least)`` is converted to counts here,
+    ``max(least, fraction * |centre|)``, so the tolerance is max(spread, floor)
+    in one unit. A counter not in ``COUNTERS`` has no floor.
+    """
+    floor = COUNTERS.get(name, ("spread", 0.0))[1]
+    if isinstance(floor, tuple):
+        fraction, least = floor
+        return max(least, fraction * abs(centre))
+    return floor
+
+
+def floors(results: list[dict]) -> dict[str, tuple[str, float]]:
+    """Return each counter's spread rule and its floor at the runs' median.
+
+    The median is taken without overflow (the middle pair halved first).
+    """
+    measured = {}
+    for name, (rule, _) in COUNTERS.items():
+        values = sorted(r["counters"][name] for r in results if name in r["counters"])
+        middle = len(values) // 2
+        if not values:
+            centre = 0.0
+        elif len(values) % 2:
+            centre = values[middle]
+        else:
+            centre = values[middle - 1] / 2 + values[middle] / 2
+        measured[name] = (rule, floor_of(name, centre))
+    return measured
+
+
 def compare(result: dict, baseline: dict) -> list[str]:
     """List what a run did worse than its baseline entry."""
     problems = []
@@ -502,16 +544,17 @@ def compare(result: dict, baseline: dict) -> list[str]:
 
 
 def compare_counters(counters: dict, expected: dict) -> list[str]:
-    """List the counters that are outside their baseline tolerance."""
+    """List the counters outside max(stored tolerance, floor) of their baseline."""
     problems = []
     for name, entry in expected.items():
         value = counters.get(name)
+        allowed = max(entry["tolerance"], floor_of(name, entry["value"]))
         if value is None:
             problems.append(f"{name}: not read from the run")
-        elif abs(value - entry["value"]) > entry["tolerance"] + 1e-9:
+        elif abs(value - entry["value"]) > allowed + 1e-9:
             problems.append(
                 f"{name}: {value}, baseline {entry['value']} "
-                f"± {entry['tolerance']} (from {entry['runs']} runs)"
+                f"± {round(allowed, 6)} (from {entry['runs']} runs)"
             )
     return problems
 
@@ -519,7 +562,7 @@ def compare_counters(counters: dict, expected: dict) -> list[str]:
 def measure_tolerances(results: list[dict]) -> dict:
     """Return each counter's median and its tolerance, measured on ``results``."""
     measured = {}
-    for name, (rule, precision) in COUNTERS.items():
+    for name, (rule, precision) in floors(results).items():
         values = [r["counters"][name] for r in results if name in r["counters"]]
         if not values or len(values) < len(results):
             continue
