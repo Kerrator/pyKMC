@@ -1113,16 +1113,20 @@ def test_a_reverse_entry_does_not_refuse_a_later_search_as_a_duplicate(
     A reverse entry is held at no site (``site`` None), so it pairs with
     every site and copy, and a search of the same event at its site used to
     be refused as ``search_not_stored_duplicate``, so the search's barrier
-    was never kept. Stored, it serves its site and copy only while held, in
-    the step that searched it; after ``release()`` the reverse entry, first
-    in the row, serves again and the search entry stays as an unused
-    duplicate (the sibling test below). Rows:
+    was never kept. Stored, it serves its site and copy before the reverse
+    entry only while held, in the step that searched it; after ``release()``
+    the reverse entry, first in the row, serves again (the sibling test
+    below). The released search is not inert: the duplicate check passes
+    over only reverse entries, so it refuses a later search of the same
+    event, and only the first search of an event beats the reverse, only
+    while held (the three-step test below). Rows:
 
-    - the reverse entry, then a search of copy 0 at its site: stored;
+    - the reverse entry, then a second reverse and a refined event at the
+      site, against a row that holds only the reverse: duplicates (only a
+      search passes the reverse entry by);
+    - a search of copy 0 at its site: stored;
     - once released, a second search of copy 0: a duplicate of the released
-      search, as before;
-    - a second reverse, and a refined event, at the site: duplicates, as
-      before (only a search passes the reverse entry by).
+      search.
 
     Gap: no examples-ratchet variant runs `search` and `reverse` together.
     """
@@ -1134,12 +1138,13 @@ def test_a_reverse_entry_does_not_refuse_a_later_search_as_a_duplicate(
 
     store(0.70, source)
     assert cache.entries[7][0].site is None
+    store(0.71, source)
+    store(0.72, "refined")
+    assert [e.source for e in cache.entries[7]] == [source]
     store(0.65, "search", 0)
     assert [e.source for e in cache.entries[7]] == [source, "search"]
     cache.release()
     store(0.66, "search", 0)
-    store(0.71, source)
-    store(0.72, "refined")
     info = cache.take_step_info()
     assert (info["search_stored"], info["search_not_stored_duplicate"]) == (1, 1)
     assert (info[f"{source}_stored"], info[f"{source}_not_stored_duplicate"]) == (1, 1)
@@ -1194,6 +1199,67 @@ def test_a_held_search_serves_its_site_and_copy_before_a_reverse_entry(
     off.store(7, first, first.indices, fields[0], saddle, 0.65, "search", 0)
     hit = off.lookup(7, first, first.indices, fields[0], copy=0)
     assert (hit.barrier, hit.source) == (0.70, source)
+
+
+@pytest.mark.parametrize("orientation", ["same", "any"])
+@pytest.mark.parametrize("source", ["reverse", "reverse_hit"])
+def test_a_released_search_refuses_a_later_search_and_the_reverse_keeps_serving(
+    source: str, orientation: str
+) -> None:
+    """After `release`, a search stored past a reverse entry refuses a later search of the same event, and the reverse barrier serves.
+
+    Three steps, the reverse entry first in its row:
+
+    - step 1: the reverse entry is stored;
+    - step 2: a search of copy 0 at the first site is stored past it, then
+      released;
+    - step 3: a second search of the same event, at the first site and at
+      the lattice-translated site, is refused as
+      ``search_not_stored_duplicate`` (the released search pairs with both),
+      and a lookup at either site serves the reverse barrier.
+
+    Only the first search of an event beats the reverse, and only while
+    held; the released search keeps its slot (``entries`` 2).
+
+    Gap: no examples-ratchet variant runs `search` and `reverse` together.
+    """
+    cache, spheres, fields, saddle = _reverse_cache(orientation, search=True)
+    saddles = [saddle, np.zeros_like(saddle)]  # the second site's: translated
+    mover = spheres[1].indices[np.flatnonzero(np.any(fields[1] != 0, axis=1))]
+    saddles[1][mover] = saddle[np.any(saddle != 0, axis=1)]
+
+    def store(site: int, barrier: float, source: str, copy: int | None) -> None:
+        sphere = spheres[site]
+        cache.store(
+            7,
+            sphere,
+            sphere.indices,
+            fields[site],
+            saddles[site],
+            barrier,
+            source,
+            copy,
+        )
+
+    def barrier(site: int) -> tuple[float, str] | None:
+        sphere = spheres[site]
+        hit = cache.lookup(7, sphere, sphere.indices, fields[site], copy=0)
+        return None if hit is None else (hit.barrier, hit.source)
+
+    store(0, 0.70, source, None)
+    cache.release()
+    store(0, 0.65, "search", 0)
+    cache.release()
+    store(0, 0.64, "search", 0)
+    store(1, 0.63, "search", 0)
+    assert [e.source for e in cache.entries[7]] == [source, "search"]
+    assert barrier(0) == barrier(1) == (0.70, source)
+    cache.release()
+    info = cache.take_step_info()
+    assert (info["search_stored"], info["search_not_stored_duplicate"]) == (1, 2)
+    assert (info[f"{source}_stored"], info["entries"]) == (1, 2)
+    assert (info["hits"], info[f"hits_{source}"], info["hits_search"]) == (2, 2, 0)
+    assert info["misses"] == 0
 
 
 DEFAULT_STEP_KEYS = {

@@ -681,11 +681,17 @@ REVERSE_HIT_KEYS = (
     "reverse_hit_not_stored_duplicate",
     "reverse_hit_not_stored_full",
 )
-# Entry sources whose barrier is not a search's or refinement's at the site:
-# such an entry does not refuse a search as a duplicate, and does not win a
-# lookup over a search while that search is held at the site, for that step;
-# after release() the first entry that pairs serves again, a reverse entry
-# stored first included (:meth:`EventCache.store`, :meth:`EventCache.lookup`)
+# Entry sources whose barrier is not a search's or refinement's at the site.
+# Such an entry does not refuse a search as a duplicate, and a lookup at a
+# search's site, for the search's own `copy`, takes the search over it while
+# that search is held, in the step that searched it. After release() the
+# first entry that pairs serves again, a reverse entry stored first included.
+# The released search still counts: the duplicate check passes over only these
+# sources, so a later search of the same event (at its site, or at another
+# site that pairs) is refused as a duplicate and the reverse barrier keeps
+# serving. Only the first search of an event beats the reverse, and only while
+# held. The released search keeps a `max_entries` slot until its row is purged
+# (:meth:`EventCache.store`, :meth:`EventCache.lookup`)
 REVERSE_SOURCES = ("reverse", "reverse_hit")
 
 
@@ -1759,7 +1765,10 @@ class EventCache:
             `copy` pairs too, the search entry serves: its barrier is the one
             searched at this site in this step. The preference lasts only
             while the search is held; after :meth:`release`, the first entry
-            that pairs serves again (the reverse one, if stored first).
+            that pairs serves again (the reverse one, if stored first). The
+            released search still refuses a later search of the same event as
+            a duplicate (:meth:`store`), so only the first search of an event
+            beats a reverse entry, and only while held.
 
         Returns
         -------
@@ -1832,11 +1841,17 @@ class EventCache:
         zero). A search's entry is held at ``sphere`` until :meth:`release`.
         A reverse entry (``source`` ``"reverse"`` or ``"reverse_hit"``) is not
         a duplicate of a search offered later: its barrier was not searched or
-        refined at the site, so the search is stored and, while held, serves
-        its site and copy in that step (:meth:`lookup`). After :meth:`release`
-        the first entry that pairs serves again, so a reverse entry stored
-        before the search serves, and the search entry stays as an unused
-        duplicate.
+        refined at the site, so the search is stored (unless the cache is at
+        `max_entries`: ``search_not_stored_full``, and the reverse entry
+        serves) and, while held, serves its site and copy in that step
+        (:meth:`lookup`). After :meth:`release` the first entry that pairs
+        serves again, so a reverse entry stored before the search serves. The
+        released search is not inert: only reverse entries are passed over
+        here, so a later search of the same event, at its site or at another
+        that pairs, is refused as ``search_not_stored_duplicate`` and the
+        reverse barrier keeps serving. Only the first search of an event beats
+        a reverse entry, and only while held. The released search keeps a
+        `max_entries` slot until its row is purged.
 
         Parameters
         ----------
