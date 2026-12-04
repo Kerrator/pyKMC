@@ -320,7 +320,10 @@ def test_map_reference_event_maps_each_copy_as_refine_single_does() -> None:
         "stored",
         "hit",
         "hit_without_from_hits",
+        "recycled",
+        "recycled_from_hits",
         "unrefined",
+        "unrefined_from_hits",
         "no_row",
         "no_backward_row",
         "energy",
@@ -343,8 +346,9 @@ def test_store_reverse_event_stores_the_one_copy_that_leads_back_or_counts_why_n
       backward row, at the hopped atom, and a lookup of it there (as the
       next step's refinement would map it) is a hit with that barrier;
     - ``hit``: a cache hit with `reverse_from_hits` is stored as
-      `reverse_hit`; ``hit_without_from_hits``: without it, `unrefined`;
-    - ``unrefined``: an event used unrefined (``F``);
+      `reverse_hit`; without the option, it counts as a refused `hit`;
+    - recycled (``RT``) and unrefined (``F``) rows count separately with
+      either setting of `reverse_from_hits`;
     - ``no_row`` / ``no_backward_row``: the executed or backward row is not
       in the table;
     - ``energy``: the backward row's barrier is 0.2 eV off (over
@@ -370,8 +374,10 @@ def test_store_reverse_event_stores_the_one_copy_that_leads_back_or_counts_why_n
         refined, from_hits = "C", True
     elif case == "hit_without_from_hits":
         refined = "C"
-    elif case == "unrefined":
-        refined = "F"
+    elif case in ("recycled", "recycled_from_hits"):
+        refined, from_hits = "RT", case == "recycled_from_hits"
+    elif case in ("unrefined", "unrefined_from_hits"):
+        refined, from_hits = "F", case == "unrefined_from_hits"
     elif case == "no_row":
         forward["idx_ref"] = 9
     elif case == "no_backward_row":
@@ -422,6 +428,7 @@ def test_store_reverse_event_stores_the_one_copy_that_leads_back_or_counts_why_n
     source = "reverse_hit" if case == "hit" else "reverse"
     if case in ("stored", "hit"):
         assert info[f"{source}_stored"] == 1 and len(cache) == 1
+        assert sum(info[key] for key in REVERSE_KEYS if "not_stored" in key) == 0
         entry = cache.entries[4][0]
         assert (entry.source, entry.barrier) == (source, pytest.approx(0.70))
         mapped = map_reference_event(
@@ -441,7 +448,9 @@ def test_store_reverse_event_stores_the_one_copy_that_leads_back_or_counts_why_n
         np.testing.assert_allclose(hit.displacements, [-0.5 * hop], atol=1e-9)
         return
     reason = {
-        "hit_without_from_hits": "unrefined",
+        "hit_without_from_hits": "hit",
+        "recycled_from_hits": "recycled",
+        "unrefined_from_hits": "unrefined",
         "no_backward_row": "no_row",
         "no_registration": "no_match",
     }.get(case, case)

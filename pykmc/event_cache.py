@@ -689,6 +689,8 @@ REVERSE_KEYS = (
     "reverse_not_stored_no_match",
     "reverse_not_stored_ambiguous",
     "reverse_not_stored_energy",
+    "reverse_not_stored_hit",
+    "reverse_not_stored_recycled",
     "reverse_not_stored_unrefined",
     "reverse_not_stored_basin",
 )
@@ -2238,10 +2240,10 @@ class EventCache:
         not in the table), ``"no_match"`` (it does not lead back from the new
         minimum) or ``"ambiguous"`` (more than one of its copies does). Or:
         ``"energy"`` (the reverse barrier is further from the row's than
-        `refined_energy_thr`, so a hit would be refused), ``"unrefined"`` (the
-        event was not refined in this step; with `reverse_from_hits`, nor was
-        it a cache hit), ``"basin"`` (the step explored a basin, whichever
-        event it executed in the end).
+        `refined_energy_thr`, so a hit would be refused), ``"hit"`` (executed
+        cache hit, C, with `reverse_from_hits` off), ``"recycled"`` (recycled
+        refinement, RT), ``"unrefined"`` (unrefined row, F), or ``"basin"``
+        (the step explored a basin, whichever event it executed in the end).
         """
         self.counts[f"reverse_not_stored_{reason}"] += 1
 

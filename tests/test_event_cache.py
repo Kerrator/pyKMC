@@ -1485,7 +1485,16 @@ def test_reverse_entries_are_counted_under_their_own_names(from_hits: bool) -> N
         cache.record_audit(movers[0], reference, 0.70, 0.703, source=source)
         entry = cache.entries[reference][0]
         assert (entry.source, entry.site, entry.copy) == (source, None, None)
-    reasons = ("no_row", "no_match", "ambiguous", "energy", "unrefined", "basin")
+    reasons = (
+        "no_row",
+        "no_match",
+        "ambiguous",
+        "energy",
+        "hit",
+        "recycled",
+        "unrefined",
+        "basin",
+    )
     for reason in reasons:
         cache.reverse_not_stored(reason)
     info = cache.take_step_info()

@@ -1014,8 +1014,8 @@ class KMC:
         starts from the cached one, so it carries the error of that hit.
 
         Nothing is stored, and the case is counted, when the executed row is
-        neither of those (``unrefined``); when the backward row is not
-        identified: the row or its backward row is gone (``no_row``), the
+        ineligible (``hit``, ``recycled``, or ``unrefined``); when the backward row
+        is not identified: the row or its backward row is gone (``no_row``), the
         backward row does not register at that atom or none of its copies leads
         back within `[PSR] matching_score_thr` (``no_match``), or more than one
         does (``ambiguous``); and when the reverse barrier is further from the
@@ -1040,7 +1040,10 @@ class KMC:
         elif executed.at["refined"] == "C" and cache.reverse_from_hits:
             source = "reverse_hit"
         else:
-            cache.reverse_not_stored("unrefined")
+            reason = {"C": "hit", "RT": "recycled"}.get(
+                executed.at["refined"], "unrefined"
+            )
+            cache.reverse_not_stored(reason)
             return
         table = self.reference_table.table
         row = table[table["idx_ref"] == executed.at["num_reference_event"]]
