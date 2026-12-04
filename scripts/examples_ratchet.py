@@ -31,7 +31,9 @@ then a run never finds the event the others select first. The script allows
 for both. A success count fails only when it is below what the baseline rate
 can give by chance. An example that fails is run a second time before the
 failure counts. A baseline entry pools several runs and keeps the ones that
-agree on the first barrier.
+agree on the first barrier pairwise: the largest set whose barriers are all
+within ``BARRIER_TOLERANCE`` of each other, holding more than half the runs.
+A tie between two such sets, or no majority, writes nothing.
 
 A baseline entry can also name a variant from ``scripts/ratchet_variants.json``:
 an example with some input keys set, such as another search style. The keys
@@ -862,21 +864,20 @@ def cache_summary(result: dict) -> str:
 def pool(steps: int, results: list[dict]) -> dict:
     """Pool several runs of one example into a baseline entry.
 
-    The entry keeps the runs that agree with most of the others on the first
-    barrier and adds up their counts. It holds ``problems`` instead if no first
-    barrier has a majority.
+    The entry keeps the runs of ``pairwise_majority`` and adds up their
+    counts; its first barrier is that of the first kept run in recording
+    order. It holds ``problems`` instead if there is no such majority.
     """
-
-    def agreeing(reference: dict) -> list[dict]:
-        barrier = reference["first_barrier"]
-        return [
-            r for r in results if abs(r["first_barrier"] - barrier) <= BARRIER_TOLERANCE
-        ]
-
-    kept = max((agreeing(reference) for reference in results), key=len)
+    kept = pairwise_majority(results)
     barriers = [r["first_barrier"] for r in results]
-    if 2 * len(kept) <= len(results):
-        return {"problems": [f"the runs disagree on the first barrier: {barriers}"]}
+    if kept is None:
+        return {
+            "problems": [
+                "the runs disagree on the first barrier: no unique majority of "
+                f"runs within {BARRIER_TOLERANCE} eV of each other: {barriers} eV; "
+                "entry not written"
+            ]
+        }
     if len(kept) < len(results):
         print(f"    left out {len(results) - len(kept)} run(s): barriers {barriers}")
     entry = {
@@ -919,6 +920,30 @@ def dropped_counters(kept: list[dict]) -> tuple[list[str], list[str]]:
     return core, partial
 
 
+def pairwise_majority(results: list[dict]) -> list[dict] | None:
+    """Return the runs that agree pairwise on the first barrier, in recording order.
+
+    Every kept barrier is within ``BARRIER_TOLERANCE`` of every other kept
+    one (not linked through a chain of neighbours). The set is the largest
+    such one; it must hold more than half the runs, hence at least two of two
+    or more (a ``--runs 1`` update keeps its one run). Two different largest
+    sets of the same size are a tie, not a majority: None, as when there is no
+    majority. No tie-break rule is needed: a tie writes nothing.
+    """
+    barriers = [r["first_barrier"] for r in results]
+    windows = {
+        frozenset(
+            i for i, b in enumerate(barriers) if low <= b <= low + BARRIER_TOLERANCE
+        )
+        for low in barriers
+    }
+    size = max(len(w) for w in windows)
+    largest = [w for w in windows if len(w) == size]
+    if len(largest) > 1 or 2 * size <= len(results):
+        return None
+    return [r for i, r in enumerate(results) if i in largest[0]]
+
+
 def observations(results: list[dict], kept: list[dict]) -> list[dict]:
     """Describe each pooled run: seed, first barrier, ranks, platform, kept or not."""
     return [
@@ -952,9 +977,12 @@ def needs_third_run(results: list[dict], runs: int) -> bool:
     return abs(first - second) > BARRIER_TOLERANCE
 
 
-def without_majority(entry: dict, results: list[dict]) -> dict:
-    """Name all three barriers when the extra run left no majority."""
-    if "problems" not in entry or len(results) != 3 or "observations" in entry:
+def without_majority(entry: dict, results: list[dict], extra: bool) -> dict:
+    """Name all three barriers when the automatic extra run left no majority.
+
+    Without an extra run (``extra`` false) the entry is returned as it is.
+    """
+    if not extra or "problems" not in entry or "observations" in entry:
         return entry
     if not entry["problems"][0].startswith("the runs disagree"):
         return entry
@@ -992,7 +1020,8 @@ def baseline_entry(
         if result["problems"]:
             return {"problems": result["problems"]}
         results.append(result)
-    if needs_third_run(results, args.runs):
+    extra = needs_third_run(results, args.runs)
+    if extra:
         barriers = [r["first_barrier"] for r in results]
         print(f"    the two runs disagree on the first barrier {barriers}: run 3 added")
         result = run_example(
@@ -1002,7 +1031,7 @@ def baseline_entry(
         if result["problems"]:
             return {"problems": result["problems"]}
         results.append(result)
-    return without_majority(pool(steps, results), results)
+    return without_majority(pool(steps, results), results, extra)
 
 
 def seeded_entry(
@@ -1016,7 +1045,7 @@ def seeded_entry(
     ``"kept": false`` and never checked. The second run of a seed only marks
     it exact; it adds no seed variation to the pool.
     """
-    results, seeded = [], {}
+    results, seeded, extra = [], {}, False
     schedule = seed_schedule(seeds, args.runs)
     while len(results) < len(schedule):
         seed = schedule[len(results)]
@@ -1038,19 +1067,19 @@ def seeded_entry(
         }
         results.append(pair[0])
         if len(results) == len(schedule) and needs_third_run(results, args.runs):
+            extra = True
             schedule = seed_schedule(schedule, 3)
             barriers = [r["first_barrier"] for r in results]
             print(
                 f"    seeds {schedule[:2]} disagree on the first barrier {barriers}: "
                 f"seed {schedule[2]} added"
             )
-    entry = without_majority(pool(steps, results), results)
+    entry = without_majority(pool(steps, results), results, extra)
     if "problems" in entry:
         return entry
-    for item in seeded.values():
-        item["kept"] = (
-            abs(item["first_barrier"] - entry["first_barrier"]) <= BARRIER_TOLERANCE
-        )
+    # One source for both: a seed is kept iff its run is in the pooled set.
+    for item, seen in zip(seeded.values(), entry["observations"], strict=True):
+        item["kept"] = seen["kept"]
     entry["platform"] = results[0]["platform"]
     entry["seeds"] = seeded
     return entry

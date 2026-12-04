@@ -1037,3 +1037,172 @@ def test_no_majority_of_three_writes_nothing_and_fails(
     assert baseline.read_text() == text
     out = capsys.readouterr().out
     assert "no first barrier has a majority of the three runs: [0.5, 0.6, 0.7]" in out
+
+
+def _scripted_runs(monkeypatch: pytest.MonkeyPatch, script: dict) -> None:
+    """Stub run_example from a script: key = seed (None for unseeded runs).
+
+    Each value lists one outcome per execution, in order: a first barrier, or
+    "crash" for a run that reports a problem. An execution past the script
+    fails the test: no other run may be made.
+    """
+    left = {key: list(outcomes) for key, outcomes in script.items()}
+
+    def fake_run(name, steps, folder, mpirun, timeout, seed=None):
+        if not left.get(seed):
+            pytest.fail(f"a run not in the script was made: seed {seed}")
+        outcome = left[seed].pop(0)
+        if outcome == "crash":
+            result = _run(seed=seed, **CORE)
+            result["problems"] = ["mpirun exited with code 1"]
+            return result
+        return _run(seed=seed, barrier=outcome, **CORE)
+
+    monkeypatch.setattr(ratchet, "run_example", fake_run)
+
+
+def _seeded_script(barriers: dict) -> dict:
+    """Each seed runs twice (the exactness repeat) with the same barrier."""
+    return {seed: [b, b] for seed, b in barriers.items()}
+
+
+def _kept_flags(entry: dict) -> tuple[list[bool], list[bool]]:
+    """Return the kept flags of the observations and of the seeds, in order."""
+    return (
+        [o["kept"] for o in entry["observations"]],
+        [item["kept"] for item in entry["seeds"].values()],
+    )
+
+
+@pytest.mark.parametrize("seeded", [False, True])
+@pytest.mark.parametrize(
+    ("barriers", "runs", "extra"),
+    [
+        ([0.500, 0.506, 0.503], 2, True),
+        ([0.500, 0.506, 0.503], 3, False),
+        ([0.5, 0.51, 0.52], 3, False),
+    ],
+    ids=["chain_after_extra_run", "chain_at_n3", "three_apart_at_n3"],
+)
+def test_a_chained_or_split_majority_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    seeded: bool,
+    barriers: list[float],
+    runs: int,
+    extra: bool,
+) -> None:
+    """No unique pairwise majority: nothing is written, all barriers are named.
+
+    0.500 and 0.506 are 0.006 apart, so 0.503 makes two pairs, {0.500, 0.503}
+    and {0.503, 0.506}: a tie, not a majority. Only the N=2 update made an
+    extra run, and only its message says so.
+
+    Gap: runs within the tolerance of one reference were kept together, so
+    0.500 and 0.506 were pooled through 0.503.
+    """
+    seeds = dict(zip((1, 2, 3), barriers, strict=True))
+    if seeded:
+        _scripted_runs(monkeypatch, _seeded_script(seeds))
+        declared = [1, 2] if extra else [1, 2, 3]
+        entry = ratchet.seeded_entry("v", declared, 3, Path("/n"), _args(runs=runs))
+    else:
+        _scripted_runs(monkeypatch, {None: barriers})
+        entry = ratchet.baseline_entry("ex", 3, Path("/n"), _args(runs=runs))
+
+    assert list(entry) == ["problems"]
+    (message,) = entry["problems"]
+    assert str(barriers) in message
+    assert ("fourth and fifth" in message) is extra
+
+
+@pytest.mark.parametrize(
+    ("barriers", "kept", "stored"),
+    [
+        ([0.500, 0.504, 0.520], [True, True, False], 0.500),
+        ([0.503, 0.507, 0.506, 0.499], [True, True, True, False], 0.503),
+    ],
+    ids=["pair_and_outlier", "chain_neighbour_left_out"],
+)
+@pytest.mark.parametrize("seeded", [False, True])
+def test_a_pairwise_majority_is_kept_and_both_kept_flags_agree(
+    monkeypatch: pytest.MonkeyPatch,
+    seeded: bool,
+    barriers: list[float],
+    kept: list[bool],
+    stored: float,
+) -> None:
+    """The unique largest pairwise set is kept; seeds and observations agree.
+
+    0.499 is within the tolerance of the stored 0.503 but 0.008 from 0.507:
+    it is left out, so a seed's flag cannot come from the stored barrier.
+
+    Gap: a seed's kept flag was recomputed from the stored barrier and could
+    disagree with the pooled set.
+    """
+    seeds = dict(zip(range(1, len(barriers) + 1), barriers, strict=True))
+    if seeded:
+        _scripted_runs(monkeypatch, _seeded_script(seeds))
+        entry = ratchet.seeded_entry("v", list(seeds), 3, Path("/n"), _args(runs=2))
+        observed, by_seed = _kept_flags(entry)
+        assert observed == by_seed == kept
+    else:
+        _scripted_runs(monkeypatch, {None: barriers})
+        entry = ratchet.baseline_entry("ex", 3, Path("/n"), _args(runs=len(barriers)))
+        assert [o["kept"] for o in entry["observations"]] == kept
+
+    assert entry["first_barrier"] == stored
+    assert entry["runs"] == kept.count(True)
+
+
+@pytest.mark.parametrize(
+    ("declared", "barriers", "seeds_run", "kept"),
+    [
+        ([1, 2, 3], {1: 0.5, 2: 0.6, 3: 0.5}, ["1", "2", "3"], [True, False, True]),
+        ([1, 2, 4], {1: 0.5, 2: 0.6, 4: 0.6}, ["1", "2", "4"], [False, True, True]),
+    ],
+    ids=["declared_third_seed", "declared_seed_4_not_3"],
+)
+def test_a_declared_third_seed_is_run_and_no_fourth_is_added(
+    monkeypatch: pytest.MonkeyPatch,
+    declared: list[int],
+    barriers: dict,
+    seeds_run: list,
+    kept: list[bool],
+) -> None:
+    """With three declared seeds and --runs 2, exactly the declared seeds run.
+
+    Gap: lint runs no code.
+    """
+    _scripted_runs(monkeypatch, _seeded_script(barriers))
+
+    entry = ratchet.seeded_entry("v", declared, 3, Path("/n"), _args(runs=2))
+
+    assert list(entry["seeds"]) == seeds_run
+    observed, by_seed = _kept_flags(entry)
+    assert observed == by_seed == kept
+
+
+@pytest.mark.parametrize(
+    ("seeded", "script"),
+    [
+        (False, {None: [0.5, 0.6, "crash"]}),
+        (True, {1: [0.5, 0.5], 2: [0.6, 0.6], 3: ["crash"]}),
+        (True, {1: [0.5, 0.5], 2: [0.6, 0.6], 3: [0.5, "crash"]}),
+    ],
+    ids=["third_run", "extra_seed_first_run", "extra_seed_repeat"],
+)
+def test_a_crash_in_the_extra_run_is_returned_and_nothing_is_pooled(
+    monkeypatch: pytest.MonkeyPatch, seeded: bool, script: dict
+) -> None:
+    """The extra run's problem is the result; no entry is pooled from the others.
+
+    Gap: lint runs no code.
+    """
+    _scripted_runs(monkeypatch, script)
+
+    if seeded:
+        entry = ratchet.seeded_entry("v", [1], 3, Path("/n"), _args(runs=2))
+    else:
+        entry = ratchet.baseline_entry("ex", 3, Path("/n"), _args(runs=2))
+
+    assert entry == {"problems": ["mpirun exited with code 1"]}
