@@ -1118,8 +1118,11 @@ def test_a_reverse_entry_does_not_refuse_a_later_search_as_a_duplicate(
     the reverse entry, first in the row, serves again (the sibling test
     below). The released search is not inert: the duplicate check passes
     over only reverse entries, so it refuses a later search of the same
-    event, and only the first search of an event beats the reverse, only
-    while held (the three-step test below). Rows:
+    event (the three-step test below). While held, a search pairs only at
+    its own site and copy, so other searches of the same event held in the
+    same step (another site, or another copy) are stored and also serve
+    their own site and copy before the reverse; this test does not cover
+    that. Rows:
 
     - the reverse entry, then a second reverse and a refined event at the
       site, against a row that holds only the reverse: duplicates (only a
@@ -1218,8 +1221,10 @@ def test_a_released_search_refuses_a_later_search_and_the_reverse_keeps_serving(
       ``search_not_stored_duplicate`` (the released search pairs with both),
       and a lookup at either site serves the reverse barrier.
 
-    Only the first search of an event beats the reverse, and only while
-    held; the released search keeps its slot (``entries`` 2).
+    This pins only the after-release case: in step 2, a second search held
+    at another site or with another copy would not be a duplicate and would
+    serve its own site and copy before the reverse too. The released search
+    keeps its slot (``entries`` 2).
 
     Gap: no examples-ratchet variant runs `search` and `reverse` together.
     """

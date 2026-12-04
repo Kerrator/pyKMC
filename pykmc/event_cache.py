@@ -689,8 +689,13 @@ REVERSE_HIT_KEYS = (
 # The released search still counts: the duplicate check passes over only these
 # sources, so a later search of the same event (at its site, or at another
 # site that pairs) is refused as a duplicate and the reverse barrier keeps
-# serving. Only the first search of an event beats the reverse, and only while
-# held. The released search keeps a `max_entries` slot until its row is purged
+# serving. While held, a search pairs only at its own site and `copy`, so a
+# second search of the same event at another site, or at the same site with
+# another `copy`, is stored too and, while held, serves its own site and copy
+# before the reverse: several searches of one event can beat the reverse in
+# one step (`Refinement` stores then looks up for every copy of every atom,
+# and calls release() once after that loop). The released search keeps a
+# `max_entries` slot until its row is purged
 # (:meth:`EventCache.store`, :meth:`EventCache.lookup`)
 REVERSE_SOURCES = ("reverse", "reverse_hit")
 
@@ -1765,10 +1770,12 @@ class EventCache:
             `copy` pairs too, the search entry serves: its barrier is the one
             searched at this site in this step. The preference lasts only
             while the search is held; after :meth:`release`, the first entry
-            that pairs serves again (the reverse one, if stored first). The
-            released search still refuses a later search of the same event as
-            a duplicate (:meth:`store`), so only the first search of an event
-            beats a reverse entry, and only while held.
+            that pairs serves again (the reverse one, if stored first), and
+            the released search refuses a later search of the same event as
+            a duplicate (:meth:`store`). A held search pairs only at its own
+            site and `copy`, so searches of the same event at other sites,
+            or at this site with another `copy`, held in the same step, each
+            serve their own site and copy before the reverse entry.
 
         Returns
         -------
@@ -1849,9 +1856,14 @@ class EventCache:
         released search is not inert: only reverse entries are passed over
         here, so a later search of the same event, at its site or at another
         that pairs, is refused as ``search_not_stored_duplicate`` and the
-        reverse barrier keeps serving. Only the first search of an event beats
-        a reverse entry, and only while held. The released search keeps a
-        `max_entries` slot until its row is purged.
+        reverse barrier keeps serving. While held, a search pairs only at its
+        own site and `copy`, so a search of the same event at another site,
+        or at this site with another `copy`, is not its duplicate: it is
+        stored and, while held, serves its own site and copy before the
+        reverse. `Refinement` stores then looks up for every copy of every
+        atom and calls :meth:`release` once after that loop, so several
+        searches of one event can beat a reverse entry in the same step. The
+        released search keeps a `max_entries` slot until its row is purged.
 
         Parameters
         ----------
