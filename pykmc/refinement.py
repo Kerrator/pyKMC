@@ -347,10 +347,10 @@ class Refinement:
                         self._sphere(central_atom, self.system.positions),
                         ctx["neighbors"],
                         ctx["final_displacements"],
-                        ase.geometry.find_mic(
+                        geometry.minimum_image(
                             full_saddle - self.system.positions,
                             self.system.cell,
-                            pbc=True,
+                            self.system.pbc,
                         )[0],
                         refined_barrier,
                     )
@@ -407,8 +407,10 @@ class Refinement:
             minimum-image displacement vectors, shape (M, 3).
 
         """
-        displacements, distances = ase.geometry.find_mic(
-            saddle_positions - self.system.positions, self.system.cell, pbc=True
+        displacements, distances = geometry.minimum_image(
+            saddle_positions - self.system.positions,
+            self.system.cell,
+            self.system.pbc,
         )
         displaced = distances > self.config.reconstruction.saddle_disp_thr
         displaced[neighbors] = False

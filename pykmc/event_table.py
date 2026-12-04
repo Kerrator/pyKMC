@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pandas as pd
-from ase.geometry import find_mic
 from .rate_constant import RateConstant, RateRequest
 from .config import Config
 import numpy as np
@@ -24,7 +23,12 @@ from .result import (
     EventRefinementOutput,
 )
 from .psr import PointSetRegistration
-from .utils.geometry import compute_delr, per_atom_displacement, unwrap_relative_to
+from .utils.geometry import (
+    compute_delr,
+    minimum_image,
+    per_atom_displacement,
+    unwrap_relative_to,
+)
 
 if TYPE_CHECKING:
     from .event_recycling import Recycling
@@ -509,7 +513,7 @@ class ReferenceEventTable:
         # Key the backward event as a search started from the second minimum keys
         # it, so that the same transition found later from that end has the same
         # event_id and is known. Minimum image, as the positions are wrapped.
-        _, dist = find_mic(min2_positions - saddle_positions, cell, pbc=True)
+        _, dist = minimum_image(min2_positions - saddle_positions, cell)
         index_move_backward = np.argmax(dist)
 
         # compute neighbors list for initial, saddle and final positions -> to compute graphs

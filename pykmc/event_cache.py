@@ -20,11 +20,11 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Iterable, Optional
 
-import ase.geometry
 import numpy as np
 from scipy.spatial import cKDTree
 
 from .config import EventCacheConfig
+from .utils.geometry import minimum_image
 
 # Two copies of one reference event are the same copy when no component of
 # their final displacements differs by more than this, in A: the tolerance
@@ -197,8 +197,8 @@ class EventCache:
         """
         if self.centre != "move_atom":
             raise NotImplementedError(f"[EventCache] centre = {self.centre}")
-        relative, distances = ase.geometry.find_mic(
-            positions - positions[central_atom], self.cell, pbc=self.pbc
+        relative, distances = minimum_image(
+            positions - positions[central_atom], self.cell, self.pbc
         )
         inside = np.flatnonzero(distances < self.radius)
         return Sphere(

@@ -267,14 +267,17 @@ class Bias(ABC):
             else:
                 target_position = final_positions[0]
             return minimum_image_vector(
-                system.positions[atom_idx], target_position, system.cell
+                system.positions[atom_idx], target_position, system.cell, system.pbc
             )
         neighborhood = np.asarray(
             neighbors_list.get_neighbors("rcut", int(event["atom_index"]))
         )
         k = int(np.where(neighborhood == atom_idx)[0][0])
         return minimum_image_vector(
-            system.positions[atom_idx], event["final_positions"][k], system.cell
+            system.positions[atom_idx],
+            event["final_positions"][k],
+            system.cell,
+            system.pbc,
         )
 
     def _biased_atom_displacements(
@@ -452,7 +455,9 @@ class PointBias(Bias):
             if self._atom_set is not None and atom_idx not in self._atom_set:
                 return self.pass_unlisted
             current_pos = system.positions[atom_idx]
-            to_target = minimum_image_vector(current_pos, self._target, system.cell)
+            to_target = minimum_image_vector(
+                current_pos, self._target, system.cell, system.pbc
+            )
             dist = np.linalg.norm(to_target)
             if dist < 1e-10:
                 return True
@@ -466,7 +471,9 @@ class PointBias(Bias):
             event, system, neighbors_list
         ):
             current_pos = system.positions[atom_idx]
-            to_target = minimum_image_vector(current_pos, self._target, system.cell)
+            to_target = minimum_image_vector(
+                current_pos, self._target, system.cell, system.pbc
+            )
             dist = np.linalg.norm(to_target)
             if dist < 1e-10:
                 return True
@@ -589,12 +596,18 @@ class TopoBias(Bias):
 
         current_min_dist = min(
             float(
-                np.linalg.norm(minimum_image_vector(current_pos, target, system.cell))
+                np.linalg.norm(
+                    minimum_image_vector(current_pos, target, system.cell, system.pbc)
+                )
             )
             for target in self._target_positions
         )
         final_min_dist = min(
-            float(np.linalg.norm(minimum_image_vector(final_pos, target, system.cell)))
+            float(
+                np.linalg.norm(
+                    minimum_image_vector(final_pos, target, system.cell, system.pbc)
+                )
+            )
             for target in self._target_positions
         )
         return final_min_dist < current_min_dist

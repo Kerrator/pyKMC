@@ -40,7 +40,11 @@ def _refinement(outcomes: dict[int, object]) -> tuple[Refinement, StubLoggers]:
     loggers = StubLoggers()
     atomic_environment = SimpleNamespace(get_atoms_with_id=lambda event_id: [2])
     # Every atom is an rcut neighbour, so the saddle keeps no outer atoms.
-    system = SimpleNamespace(positions=np.zeros((N_ATOMS, 3)), cell=np.eye(3) * 10.0)
+    system = SimpleNamespace(
+        positions=np.zeros((N_ATOMS, 3)),
+        cell=np.eye(3) * 10.0,
+        pbc=np.array([True, True, True]),
+    )
     refinement = Refinement(config, loggers, system, None, atomic_environment, None)
     refinement.get_total_refinements_todo = lambda df: (len(df), 1.0)
     refinement.get_rate_thr_refine = lambda df, k: 0.0
