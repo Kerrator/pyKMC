@@ -568,8 +568,9 @@ def test_assembled_periodic_endpoints_reach_the_catalogue(
         (row.saddle_positions, saddle),
         (row.final_positions, final),
     ):
-        expected = translate(source[[mover]], shift, system.cell)
-        np.testing.assert_array_equal(stored[row.move_atom_idx], expected[0])
+        # Wrap every row, as the search does: BLAS may round one row differently alone.
+        expected = translate(source.copy(), shift, system.cell)
+        np.testing.assert_array_equal(stored[row.move_atom_idx], expected[mover])
 
 
 @pytest.mark.parametrize(
