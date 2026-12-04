@@ -162,7 +162,10 @@ COUNTERS = {
     "cache_misses": ("sigma", COUNT_FLOOR),  # event cache misses, summed
     "cache_worst_audit_error": ("spread", 2e-4),  # eV, over every audited hit
 }
-# Counters every entry is expected to hold; an entry without one lacks coverage.
+# Counters every entry must hold: one an entry lacks is missing coverage (exit
+# status 3), and --update refuses an entry that some retained run lacks one of.
+# Every tolerance's floor (below COUNTERS' rules) is coarser than the precision
+# pykmc.out prints.
 CORE_COUNTERS = (
     "energy_1",
     "k_ratio_1",
@@ -566,11 +569,15 @@ def read_selections(folder: Path) -> list[dict]:
 
 
 def row_field(fields: list[str], index: int, kind: type) -> float | int | None:
-    """Return field ``index`` of a step row as ``kind``, None if absent or unreadable."""
+    """Return field ``index`` of a step row as ``kind``, None if absent or unreadable.
+
+    A non-finite number (``nan``, ``inf``) counts as unreadable.
+    """
     try:
-        return kind(fields[index])
+        value = kind(fields[index])
     except (IndexError, ValueError):
         return None
+    return value if math.isfinite(value) else None
 
 
 def event_trace(rows: list[str], selections: list[dict] | None) -> list[dict]:
@@ -588,12 +595,13 @@ def event_trace(rows: list[str], selections: list[dict] | None) -> list[dict]:
         step = row_field(fields, 0, int)
         found = selected.get(step, {})
         dt, k_tot = row_field(fields, 1, float), row_field(fields, 7, float)
+        draw = dt * 1e12 * k_tot if finite(dt, k_tot) else None
         trace.append(
             {
                 "step": number if step is None else step,
                 "ref": row_field(fields, 5, int),
                 "nmoved": row_field(fields, 10, int),
-                "draw": None if dt is None or k_tot is None else dt * 1e12 * k_tot,
+                "draw": draw if finite(draw) else None,  # inf if it overflows
                 "energy": row_field(fields, 3, float),
                 "ea": row_field(fields, 4, float),
                 "drmax": row_field(fields, 8, float),
@@ -651,6 +659,11 @@ def lowest_allowed(successes: int, total: int, new_total: int) -> int:
     return max(0, math.ceil(new_total * rate - SIGMAS * spread))
 
 
+def finite(*values: float | None) -> bool:
+    """Whether every value is a finite number (None is not)."""
+    return all(v is not None and math.isfinite(v) for v in values)
+
+
 def floor_of(name: str, centre: float) -> float:
     """Return a counter's tolerance floor at ``centre``, in the counter's units.
 
@@ -685,22 +698,29 @@ def floors(results: list[dict]) -> dict[str, tuple[str, float]]:
 
 
 def coverage_gaps(expected: dict) -> list[str]:
-    """List why an entry's counters cannot be compared at all: it has none.
+    """List the ``CORE_COUNTERS`` an entry holds no value for: missing coverage.
 
-    Such an entry (recorded before the counters existed) is missing coverage.
+    An entry recorded before the counters existed holds none of them.
     """
-    if expected:
-        return []
-    return ["the entry has no counters: " + ", ".join(CORE_COUNTERS) + " unchecked"]
+    if not expected:
+        return ["the entry has no counters: " + ", ".join(CORE_COUNTERS) + " unchecked"]
+    absent = [name for name in CORE_COUNTERS if name not in expected]
+    return [f"core counter(s) {', '.join(absent)}: no baseline value"] if absent else []
 
 
 def unbaselined(counters: dict, expected: dict) -> list[str]:
-    """List the counters a run measured that its entry has no value for.
+    """List the non-core counters a run measured that its entry has no value for.
 
-    A note, not gated: such a counter is checked once the entry is re-recorded.
-    A counter the entry holds but the run lacks fails in ``compare_counters``.
+    A note, not gated: such a counter (``refinements_run``, ``cache_*``) is
+    checked once the entry is re-recorded. A missing core counter is coverage
+    (``coverage_gaps``); a counter the entry holds but the run lacks fails in
+    ``compare_counters``.
     """
-    absent = [name for name in COUNTERS if name in counters and name not in expected]
+    absent = [
+        name
+        for name in COUNTERS
+        if name in counters and name not in expected and name not in CORE_COUNTERS
+    ]
     if not absent:
         return []
     return [f"{', '.join(absent)}: measured, no baseline value (not gated)"]
@@ -710,7 +730,7 @@ def compare(result: dict, baseline: dict) -> list[str]:
     """List what a run did worse than its baseline entry."""
     problems = []
     barrier, expected = result["first_barrier"], baseline["first_barrier"]
-    if barrier is None or abs(barrier - expected) > BARRIER_TOLERANCE:
+    if not finite(barrier, expected) or abs(barrier - expected) > BARRIER_TOLERANCE:
         problems.append(f"first barrier {barrier} eV, baseline {expected} eV")
     for kind, total_key, ok_key in (
         ("event searches", "searches", "search_successes"),
@@ -738,6 +758,8 @@ def compare_counters(counters: dict, expected: dict) -> list[str]:
         allowed = max(entry["tolerance"], floor_of(name, entry["value"]))
         if value is None:
             problems.append(f"{name}: not read from the run")
+        elif not finite(value, entry["value"], entry["tolerance"]):
+            problems.append(f"{name}: {value}, baseline {entry['value']}: not finite")
         elif abs(value - entry["value"]) > allowed + 1e-9:
             problems.append(
                 f"{name}: {value}, baseline {entry['value']} "
@@ -836,9 +858,37 @@ def pool(steps: int, results: list[dict]) -> dict:
     }
     entry.update({key: sum(r[key] for r in kept) for key in COUNT_KEYS})
     entry["counters"] = measure_tolerances(kept)
+    core, partial = dropped_counters(kept)
+    if core:
+        return {
+            "problems": [
+                f"core counter(s) {', '.join(core)} missing from some retained "
+                "runs: entry not written"
+            ]
+        }
+    for name in partial:
+        print(f"    WARNING: {name} is missing from some retained runs: left out")
     entry["wall_seconds"] = round(sum(r["wall_seconds"] for r in kept) / len(kept), 1)
     entry["observations"] = observations(results, kept)
     return entry
+
+
+def dropped_counters(kept: list[dict]) -> tuple[list[str], list[str]]:
+    """Return the counters an entry pooled from ``kept`` would lack.
+
+    (core counters missing from any retained run, non-core counters present in
+    some retained runs but not all). ``measure_tolerances`` leaves both out.
+    """
+    present = [set(r["counters"]) for r in kept]
+    core = [n for n in CORE_COUNTERS if not all(n in p for p in present)]
+    partial = [
+        n
+        for n in COUNTERS
+        if n not in CORE_COUNTERS
+        and any(n in p for p in present)
+        and not all(n in p for p in present)
+    ]
+    return core, partial
 
 
 def observations(results: list[dict], kept: list[dict]) -> list[dict]:
@@ -948,6 +998,11 @@ def check_seeded(
     seed is run a second time as a diagnostic that does not change the verdict.
     """
     kept = {seed: item for seed, item in baseline["seeds"].items() if item["kept"]}
+    if not kept:
+        gap = "no kept seed to run: every recorded seed was left out"
+        print(f"{name}: MISSING COVERAGE\n    missing coverage: {gap}")
+        args.missing.append(f"{name}: {gap}")
+        return False, False
     exact = [seed for seed, item in kept.items() if item["exact"]]
     seed = (exact or list(kept))[0]
     steps = baseline["steps"]
@@ -1101,6 +1156,13 @@ def check(
     return bool(problems), bool(problems) and not crashed
 
 
+def shrink_notice(name: str, old: int | None, new: int) -> str | None:
+    """Return the notice that a re-recorded entry keeps fewer runs than before."""
+    if old is None or new >= old:
+        return None
+    return f"entry {name}: runs {old} -> {new} (shrinks the pool)"
+
+
 def skip_listed(names: list[str]) -> list[str]:
     """Return ``names`` without the ``SKIPPED`` entries, printing why for each."""
     for name in names:
@@ -1177,6 +1239,10 @@ def dry_check(names: list[str], entries: dict[str, dict]) -> int:
                 print(f"    missing coverage: {gap}")
             missing += [f"{name}: {gap}" for gap in gaps]
             continue
+        if not any(item["kept"] for item in baseline["seeds"].values()):
+            gap = "no kept seed: every recorded seed was left out"
+            print(f"{name}: MISSING COVERAGE\n    missing coverage: {gap}")
+            missing.append(f"{name}: {gap}")
         for seed, item in baseline["seeds"].items():
             if not item["kept"]:
                 print(f"{name}, seed {seed}: left out when recorded, not compared")
@@ -1252,7 +1318,10 @@ def main() -> int:
     data = json.loads(BASELINE.read_text())
     entries: dict[str, dict] = data["examples"]
     names = args.examples or (sorted(entries) if args.all else data["default"])
-    names = skip_listed(names)
+    names, asked = skip_listed(names), names
+    if asked and not names:
+        print(f"nothing to run: {', '.join(asked)} skipped; a skip is not a failure")
+        return 0
     unknown = [n for n in names if not is_known(n)]
     unknown += [n for n in names if n not in entries and not args.update]
     if unknown:
@@ -1287,6 +1356,9 @@ def main() -> int:
         old = entries.get(name, {}).get("first_barrier")
         if old and abs(old - entry["first_barrier"]) > BARRIER_TOLERANCE:
             print(f"    note: the baseline had a first barrier of {old} eV")
+        shrink = shrink_notice(name, entries.get(name, {}).get("runs"), entry["runs"])
+        if shrink:
+            print(shrink)
         entries[name] = entry
         data["examples"] = dict(sorted(entries.items()))
         BASELINE.write_text(json.dumps(data, indent=2) + "\n")

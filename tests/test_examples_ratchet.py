@@ -23,6 +23,18 @@ ROW = (
     "2.631223e-09 4.610298e-08 1.07 2.14 12"
 )
 PLATFORM = "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun 5.0.7, 6 ranks"
+# The core counters of a run of ROW.
+CORE = {
+    "energy_1": -27064.6109716,
+    "k_ratio_1": 17.521502,
+    "nmoved_1": 12,
+    "drmax_1": 1.07,
+    "force_calls_per_search": 717.23,
+    "refinement_attempts": 446,
+}
+# The core counters --dry-check reads from the stored record of _run():
+# force_calls / searches = 100 / 10 and its 5 refinements.
+RECORD_CORE = {**CORE, "force_calls_per_search": 10.0, "refinement_attempts": 5}
 
 
 def _run(seed=1, platform=PLATFORM, barrier=0.5703, rows=(ROW,), **counters):
@@ -246,16 +258,13 @@ def test_the_linux_darwin_gaps_under_floor_set_b(
 def test_a_stored_entry_is_held_to_its_floor_without_re_recording() -> None:
     """A stored tolerance under the floor is widened to it when a run is checked.
 
-    The Fe 6746 entry stores refinement_attempts 446 +/- 0 (one seed, old
-    floor 0): 430 now passes (floor 22.3) and 395 still fails.
+    An entry stored like Fe 6746 at 446 +/- 0 (one seed, old floor 0): 430
+    now passes (floor 22.3) and 395 still fails.
 
     Gap: lint runs no code; the stored entries predate the floors.
     """
-    data = json.loads(ratchet.BASELINE.read_text())
-    stored = data["examples"]["Fe_bcc_6746at_bivacancies+py_artn"]["counters"]
-    attempts = {"refinement_attempts": stored["refinement_attempts"]}
+    attempts = {"refinement_attempts": {"value": 446, "tolerance": 0.0, "runs": 1}}
 
-    assert stored["refinement_attempts"]["tolerance"] == 0.0
     assert ratchet.compare_counters({"refinement_attempts": 430}, attempts) == []
     assert ratchet.compare_counters({"refinement_attempts": 395}, attempts) != []
 
@@ -372,7 +381,7 @@ def test_an_entry_keeping_fewer_than_n_runs_is_not_written(
     barrier = dict(enumerate(barriers, start=1))
 
     def fake_run(name, steps, folder, mpirun, timeout, seed=None):
-        return _run(seed=seed, barrier=barrier[seed], energy_1=-1.0)
+        return _run(seed=seed, barrier=barrier[seed], **CORE)
 
     monkeypatch.setattr(ratchet, "run_example", fake_run)
 
@@ -382,35 +391,187 @@ def test_an_entry_keeping_fewer_than_n_runs_is_not_written(
     assert (problems == []) is written
 
 
-def test_a_missing_counter_fails_an_unbaselined_one_is_a_note() -> None:
-    """A counter the entry holds but the run lacks fails; the reverse is a note.
+def test_a_missing_core_counter_is_coverage_a_missing_other_one_a_note() -> None:
+    """An entry lacking a core counter is coverage; lacking a run-only one, a note.
 
-    An entry with no counters at all is missing coverage.
+    A counter the entry holds but the run lacks fails.
 
-    Gap: the legacy entries hold no counters, and nothing reported it.
+    Gap: the legacy entries hold no counters, and an entry missing some core
+    counters passed silently.
     """
-    entry = {"energy_1": {"value": -1.0, "tolerance": 0.0, "runs": 1}}
+    one = {"value": 1.0, "tolerance": 0.0, "runs": 1}
+    full = {name: one for name in ratchet.CORE_COUNTERS}
+    partial = {"refinement_attempts": one}
+    run = {**CORE, "refinements_run": 65}
 
-    assert ratchet.compare_counters({}, entry) == ["energy_1: not read from the run"]
-    assert ratchet.coverage_gaps(entry) == []
+    assert ratchet.compare_counters({}, {"energy_1": one}) == [
+        "energy_1: not read from the run"
+    ]
+    assert ratchet.coverage_gaps(full) == []
+    assert ratchet.coverage_gaps(partial) == [
+        "core counter(s) energy_1, k_ratio_1, nmoved_1, drmax_1, "
+        "force_calls_per_search: no baseline value"
+    ]
     assert ratchet.coverage_gaps({}) == [
         "the entry has no counters: " + ", ".join(ratchet.CORE_COUNTERS) + " unchecked"
     ]
-    assert ratchet.unbaselined({"refinements_run": 65, "energy_1": -1.0}, entry) == [
+    assert ratchet.unbaselined(run, partial) == [
         "refinements_run: measured, no baseline value (not gated)"
     ]
-    assert ratchet.unbaselined({"energy_1": -1.0}, entry) == []
+    assert ratchet.unbaselined(CORE, full) == []
 
 
-# The counters of a run of ROW, and an entry holding each with tolerance 0.
-CORE = {
-    "energy_1": -27064.6109716,
-    "k_ratio_1": 17.521502,
-    "nmoved_1": 12,
-    "drmax_1": 1.07,
-    "force_calls_per_search": 717.23,
-    "refinement_attempts": 446,
-}
+@pytest.mark.parametrize("seeded", [True, False])
+@pytest.mark.parametrize(
+    "held", [(), ("refinement_attempts",)], ids=["no_counters", "one_core_counter"]
+)
+def test_a_live_check_of_an_entry_lacking_core_counters_exits_3(
+    monkeypatch: pytest.MonkeyPatch, seeded: bool, held: tuple[str, ...]
+) -> None:
+    """A run checked against an entry lacking core counters is missing coverage.
+
+    Gap: the gate passed an entry holding only refinement_attempts with exit 0.
+    """
+    result = _run(**CORE)
+    entry = _seeded_entry(**{name: (CORE[name], 0.0) for name in held})
+    if not held:
+        del entry["counters"]
+    if not seeded:
+        del entry["seeds"], entry["platform"]
+    monkeypatch.setattr(ratchet, "run_example", lambda *a, **k: result)
+    args = _args()
+
+    failed, _ = ratchet.check("x", entry, Path("/none"), args)
+
+    assert (failed, ratchet.exit_status(failed, args.missing)) == (False, 3)
+
+
+def test_a_live_seeded_check_with_no_kept_seed_is_missing_coverage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A seeded entry whose seeds were all left out runs nothing and exits 3.
+
+    Gap: the check indexed the first kept seed and crashed when there was none.
+    """
+    entry = _seeded_entry(**{n: (v, 0.0) for n, v in CORE.items()})
+    entry["seeds"]["1"]["kept"] = False
+    monkeypatch.setattr(ratchet, "run_example", lambda *a, **k: pytest.fail("ran"))
+    args = _args()
+
+    failed, _ = ratchet.check("x", entry, Path("/none"), args)
+
+    assert (failed, ratchet.exit_status(failed, args.missing)) == (False, 3)
+
+
+@pytest.mark.parametrize(
+    ("failed", "missing", "status"),
+    [(True, ["gap"], 1), (True, [], 1), (False, ["gap"], 3), (False, [], 0)],
+    ids=["failed_and_gap", "failed", "gap", "clean"],
+)
+def test_a_failure_outranks_missing_coverage_in_the_exit_status(
+    failed: bool, missing: list[str], status: int
+) -> None:
+    """Exit status 1 if anything failed, else 3 if coverage is missing, else 0.
+
+    Gap: lint runs no code.
+    """
+    assert ratchet.exit_status(failed, missing) == status
+
+
+def test_update_refuses_a_core_counter_missing_from_a_retained_run(
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """--update refuses an entry missing a core counter from one retained run.
+
+    A non-core counter missing from one run is left out with a warning.
+
+    Gap: measure_tolerances silently drops a counter any retained run lacks.
+    """
+    without_core = {k: v for k, v in CORE.items() if k != "force_calls_per_search"}
+    refused = ratchet.pool(3, [_run(seed=1, **CORE), _run(seed=2, **without_core)])
+    warned = ratchet.pool(
+        3,
+        [
+            _run(seed=1, **CORE, cache_worst_audit_error=1e-4),
+            _run(seed=2, **CORE),
+        ],
+    )
+
+    assert refused == {
+        "problems": [
+            "core counter(s) force_calls_per_search missing from some retained "
+            "runs: entry not written"
+        ]
+    }
+    assert set(warned["counters"]) == set(CORE)
+    assert "WARNING: cache_worst_audit_error is missing" in capsys.readouterr().out
+
+
+def test_update_says_when_it_shrinks_a_larger_pool(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    """Re-recording a 22-run entry from 2 runs writes it and prints the shrink.
+
+    Gap: --update replaced larger validated pools without a word.
+    """
+    old = {**_seeded_entry(), "runs": 22}
+    del old["seeds"], old["platform"]
+    baseline = tmp_path / "baseline.json"
+    data = {"notes": [], "default": [], "examples": {"ex": old}}
+    baseline.write_text(json.dumps(data))
+    monkeypatch.setattr(ratchet, "BASELINE", baseline)
+    monkeypatch.setattr(ratchet, "is_known", lambda name: True)
+    monkeypatch.setattr(ratchet, "load_variants", lambda: {})
+    monkeypatch.setattr(ratchet, "run_example", lambda *a, **k: _run(**CORE))
+    argv = ["examples_ratchet.py", "--update", "--keep", str(tmp_path / "runs"), "ex"]
+    monkeypatch.setattr(ratchet.sys, "argv", argv)
+
+    status = ratchet.main()
+
+    assert status == 0
+    assert json.loads(baseline.read_text())["examples"]["ex"]["runs"] == 2
+    assert "entry ex: runs 22 -> 2 (shrinks the pool)" in capsys.readouterr().out
+    assert ratchet.shrink_notice("ex", 2, 2) is None
+    assert ratchet.shrink_notice("ex", None, 2) is None
+
+
+def test_naming_only_a_skipped_entry_runs_nothing_and_exits_0(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """Naming only the #101 Cu entry runs nothing, says so, and exits 0.
+
+    Gap: the skip left an empty run list that looked like a pass.
+    """
+    argv = ["examples_ratchet.py", "Cu_fcc_2047at_monovacancy"]
+    monkeypatch.setattr(ratchet.sys, "argv", argv)
+    monkeypatch.setattr(ratchet, "run_example", lambda *a, **k: pytest.fail("ran"))
+
+    assert ratchet.main() == 0
+    assert "nothing to run" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("where", "value"),
+    [("run", math.nan), ("run", math.inf), ("entry", math.nan)],
+    ids=["nan_in_run", "inf_in_run", "nan_in_entry"],
+)
+def test_a_non_finite_counter_or_barrier_fails(where: str, value: float) -> None:
+    """A NaN or infinite counter or first barrier, in a run or its entry, fails.
+
+    Gap: abs(nan - x) > bound is False, so a NaN passed every comparison.
+    """
+    entry = _seeded_entry(**{n: (v, 0.0) for n, v in CORE.items()})
+    result = _run(**CORE)
+    if where == "run":
+        result["counters"]["energy_1"] = value
+        result["first_barrier"] = value
+    else:
+        entry["counters"]["energy_1"]["value"] = value
+        entry["first_barrier"] = value
+
+    problems = ratchet.compare(result, entry)
+
+    assert len(problems) == 2
 
 
 @pytest.mark.parametrize("seeded", [True, False])
@@ -530,6 +691,34 @@ def test_audit_on_and_off_must_select_the_same_events(
     assert (len(found), len(missing)) == (problems, gaps)
 
 
+def test_a_different_step_count_or_a_non_finite_step_value_is_reported() -> None:
+    """Three steps against two is a difference; a nan or inf value is coverage.
+
+    So is a time draw dT * k_tot that overflows to inf from finite values.
+
+    Gap: abs(nan - x) > bound is False, so a NaN barrier passed.
+    """
+    rows = [ROW, ROW.replace("1 ", "2 ", 1), ROW.replace("1 ", "3 ", 1)]
+    selections = [{**_SELECTED[0], "step": n} for n in (1, 2, 3)]
+    nan_barrier = ROW.replace("0.5702536", "nan")
+    inf_rate = ROW.replace("4.610298e-08", "inf")
+    overflow = ROW.replace("1.045136e-05 1.045136e-05", "1e+300 1e+300").replace(
+        "4.610298e-08", "1e+300"
+    )
+
+    found, missing = ratchet.compare_events(
+        ratchet.event_trace(rows, selections),
+        ratchet.event_trace(rows[:2], selections),
+    )
+    assert (found, missing) == (["3 steps, 2 in the other run"], [])
+    for row, key in ((nan_barrier, "ea"), (inf_rate, "draw"), (overflow, "draw")):
+        found, missing = ratchet.compare_events(
+            ratchet.event_trace([row], _SELECTED),
+            ratchet.event_trace([ROW], _SELECTED),
+        )
+        assert (found, missing) == ([], [f"{key}: not read from both runs (pykmc.out)"])
+
+
 def test_a_failed_audit_off_run_is_missing_coverage_not_a_pass() -> None:
     """When the audit-off run of the same seed fails, the comparison is missing.
 
@@ -551,11 +740,12 @@ def test_a_failed_audit_off_run_is_missing_coverage_not_a_pass() -> None:
 def test_every_stored_record_passes_its_own_entry() -> None:
     """The dry check finds no stored seed record outside its own entry.
 
-    The default list exits 0. --all exits 3, missing coverage and no failure:
-    the two legacy SIA entries have no counters, the Fe 6746 cache-off record
-    holds no refinements_run, and stored records hold no pykmc.events for the
-    audit comparison. It is 0 once those entries are re-recorded. The #101 Cu
-    entry is skipped.
+    Reads the committed baseline. The default list exits 0. --all exits 3,
+    missing coverage and no failure: the two legacy SIA entries have no
+    counters, the Fe 6746 cache-off record holds no refinements_run, and
+    stored records hold no pykmc.events for the audit comparison. EXPECTED TO
+    CHANGE on re-record: --all becomes 0 once those entries are re-recorded.
+    The #101 Cu entry is skipped.
 
     Gap: --update never checked its records against the entry, and the floors
     changed after they were recorded.
@@ -566,78 +756,93 @@ def test_every_stored_record_passes_its_own_entry() -> None:
 
     assert "Cu_fcc_2047at_monovacancy" not in default + every
     assert ratchet.dry_check(default, data["examples"]) == 0
-    assert ratchet.dry_check(every, data["examples"]) == 3
+    assert ratchet.dry_check(every, data["examples"]) == 3, "changes on re-record"
 
 
 def test_the_dry_check_fails_a_record_outside_and_flags_an_empty_entry() -> None:
-    """A record inside its entry passes, one outside fails, no counters is coverage.
+    """A record inside its entry passes, one outside fails, a gap is coverage.
+
+    Gaps: no counters, a core counter missing, a counter the record cannot
+    give (refinements_run without the cache), every seed left out.
 
     Gap: lint runs no code.
     """
-    result = _run()
-    stored = ratchet.record(result)
-    inside = _seeded_entry(record=stored, energy_1=(-27064.6109716, 1e-6))
-    outside = _seeded_entry(record=stored, energy_1=(-27064.6, 1e-6))
+    stored = ratchet.record(_run())
+    held = {name: (v, 0.0) for name, v in RECORD_CORE.items()}
+    inside = _seeded_entry(record=stored, **held)
+    outside = _seeded_entry(record=stored, **{**held, "energy_1": (-27064.6, 1e-6)})
     legacy = {key: inside[key] for key in ("steps", "runs", "first_barrier")}
+    no_energy = _seeded_entry(
+        record=stored, **{k: v for k, v in held.items() if k != "energy_1"}
+    )
+    unrecorded = _seeded_entry(record=stored, **held, refinements_run=(65, 0.0))
+    none_kept = _seeded_entry(record=stored, **held)
+    none_kept["seeds"]["1"]["kept"] = False
+    nan_record = ratchet.record(_run())
+    nan_record["rows"] = [ROW.replace("-27064.6109716", "nan")]
+    nan_entry = _seeded_entry(record=nan_record, **held)
 
     assert ratchet.dry_check(["x"], {"x": inside}) == 0
     assert ratchet.dry_check(["x"], {"x": outside}) == 1
-    assert ratchet.dry_check(["x"], {"x": legacy}) == 3
+    assert ratchet.dry_check(["x"], {"x": nan_entry}) == 1
+    for gap in (legacy, no_energy, unrecorded, none_kept):
+        assert ratchet.dry_check(["x"], {"x": gap}) == 3
 
 
+def _audit_off(kind: str) -> dict:
+    """Return an audit-off run: the same events as _run(), or one way not."""
+    run = _run(**CORE)
+    run["selections"] = _SELECTED
+    if kind == "other_atom":
+        run["selections"] = [{"step": 1, "atom": 2133, "ref": 4}]
+    elif kind == "other_barrier":
+        run["rows"] = [ROW.replace("0.5702536", "0.5702636")]
+    elif kind == "failed":
+        run["problems"] = ["mpirun exited with code 1"]
+    return run
+
+
+@pytest.mark.parametrize("platform", [PLATFORM, "Linux x86_64, 6 ranks"])
 @pytest.mark.parametrize(
-    ("sibling", "cached", "fails", "status"),
+    ("cached", "fresh", "status"),
     [
-        ("same", True, False, 0),
-        ("same", False, False, 0),
-        ("other_atom", True, True, 1),
-        ("other_barrier", True, True, 1),
-        ("failed", False, False, 3),
+        ("same", "other_atom", 0),
+        (None, "same", 0),
+        ("other_atom", "same", 1),
+        ("other_barrier", "same", 1),
+        (None, "failed", 3),
     ],
     ids=["reused", "run_here", "other_atom", "other_barrier", "missing_sibling"],
 )
 def test_a_seeded_check_compares_events_with_its_same_events_variant(
     monkeypatch: pytest.MonkeyPatch,
-    sibling: str,
-    cached: bool,
-    fails: bool,
+    platform: str,
+    cached: str | None,
+    fresh: str,
     status: int,
 ) -> None:
     """The audit-on check runs or reuses audit-off with its seed and compares events.
 
     A differing hop or barrier fails the variant; an audit-off run that fails
-    is missing coverage (exit status 3), not a pass. The audit-off run is
-    reused under (variant, seed, steps), or run here and stored under it.
+    is missing coverage (exit status 3), not a pass. An audit-off run already
+    made with the same seed and steps is reused: a fresh run here would select
+    another atom ("reused"), so only reuse passes. The comparison runs on a
+    platform other than the recording's too.
 
-    Gap: no test or CI job runs a seeded check; lint runs no code.
+    Gap: no test or CI job runs a seeded check; the exact-row check it
+    replaced was skipped on another platform.
     """
-    audit_on = _run(**CORE)
+    audit_on = _run(platform=platform, **CORE)
     audit_on["selections"] = _SELECTED
-    audit_off = _run(**CORE)
-    audit_off["selections"] = _SELECTED
-    if sibling == "other_atom":
-        audit_off["selections"] = [{"step": 1, "atom": 2133, "ref": 4}]
-    elif sibling == "other_barrier":
-        audit_off["rows"] = [ROW.replace("0.5702536", "0.5702636")]
-    elif sibling == "failed":
-        audit_off["problems"] = ["mpirun exited with code 1"]
     variants = {"on": {"require": {"same_events": {"entry": "off"}}}}
     monkeypatch.setattr(ratchet, "load_variants", lambda: variants)
-    ran = []
-
-    def fake_run(name, steps, folder, mpirun, timeout, seed=None):
-        ran.append((name, seed, steps))
-        return {"on": audit_on, "off": audit_off}[name]
-
-    monkeypatch.setattr(ratchet, "run_example", fake_run)
+    runs = {"on": audit_on, "off": _audit_off(fresh)}
+    monkeypatch.setattr(ratchet, "run_example", lambda name, *a, **k: runs[name])
     args = _args()
     if cached:
-        args.seeded_runs[("off", 1, 3)] = audit_off
+        args.seeded_runs[("off", 1, 3)] = _audit_off(cached)
     entry = _seeded_entry(**{name: (v, 0.0) for name, v in CORE.items()})
 
     failed, _ = ratchet.check_seeded("on", entry, Path("/none"), args)
 
-    assert failed is fails
     assert ratchet.exit_status(failed, args.missing) == status
-    assert ran == [("on", 1, 3)] + ([] if cached else [("off", 1, 3)])
-    assert args.seeded_runs[("off", 1, 3)] is audit_off
