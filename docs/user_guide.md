@@ -330,6 +330,17 @@ start_radius = 3.0
   (default 1e-3 eV/Å), and the curvature at the saddle is negative.
 - `separation`, `trial_step` and `max_step` : the dimer's half-length and its two translation step sizes, in Å
   (defaults 0.005, 0.015 and 0.05).
+- Use `step_decay = staircase` or `exponential` to reduce the translation steps at nonnegative
+  curvature. The staircase changes every `decay_steps` translations. The exponential schedule
+  changes at every translation. Each period multiplies the original steps by `decay_rate`.
+  Both schedules add `min_trial_step` to the decayed trial step and add a proportional
+  floor to the maximum step. The default schedule is `fixed`.
+- Set `perpendicular_relaxation = 0.04` for the MCM2011 loop's positive-curvature rule.
+  It adds the perpendicular trial-point force times this coefficient (Å²/eV) after
+  the secant step, limiting its total displacement to the current maximum step. Zero disables it.
+- Use `negative_curvature_step = 0.025` for the Ackland loop's negative-curvature rule.
+  This sets the maximum step in Å and scales the trial step by the same factor.
+  Omit it for the original fixed negative-curvature step sizes.
 - `dav` : SEAKMC's dynamic active volume (Liang and Xu 2023), on by default. While the dimer climbs out of the
   basin, its direction is weighted atom by atom towards the atoms that move most. The weights come from the movable
   atoms only; DAV never adds or removes atoms and is separate from `active_volume` in `[Control]`.

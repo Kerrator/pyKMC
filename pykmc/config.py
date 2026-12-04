@@ -352,6 +352,33 @@ class DimerConfig(BaseModel):
         gt=0,
         description="Largest translation step (in Angstrom).",
     )
+    step_decay: Literal["fixed", "staircase", "exponential"] = Field(
+        default="fixed",
+        description="SEAKMC DecayStyle for nonnegative curvature. Use 'fixed' for constant "
+        "steps, 'staircase' to decrease them every decay_steps, or 'exponential' "
+        "to decrease them at every translation.",
+    )
+    decay_steps: int = Field(default=20, gt=0, description="Translation steps per decay period.")
+    decay_rate: float = Field(
+        default=0.71, gt=0, le=1, description="Step-size multiplier per decay period.",
+    )
+    min_trial_step: float = Field(
+        default=0.003, gt=0, allow_inf_nan=False,
+        description="Trial-step floor (in Angstrom) added to the decaying trial step. "
+        "The maximum-step floor has the same maximum-to-trial ratio.",
+    )
+    perpendicular_relaxation: float = Field(
+        default=0.0, ge=0, allow_inf_nan=False,
+        description="SEAKMC PerpRelax4posDC. For positive curvature, multiply the "
+        "trial-point force perpendicular to the dimer by this coefficient (Angstrom²/eV) "
+        "and add that displacement after the secant step, capped in the full movable space.",
+    )
+    negative_curvature_step: Optional[float] = Field(
+        default=None, gt=0, allow_inf_nan=False,
+        description="SEAKMC Stepsize4negDC. At negative curvature use this maximum step "
+        "(in Angstrom) and scale the trial step in the original ratio. Omit to use the "
+        "original trial and maximum steps in this stage.",
+    )
     dav: bool = Field(
         default=True,
         description="Dynamic active volume (SEAKMC, Liang and Xu 2023): while the dimer climbs "

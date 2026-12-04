@@ -80,8 +80,10 @@ Changes from SEAKMC:
   of the value measured before the rotation;
 - the push-off is a fixed distance along the mode, and both sides are
   relaxed with FIRE through the same callback;
-- SEAKMC's TransHorizon rule, rotation conjugate gradient (unreachable there),
-  step decay and preloaded starts are not ported.
+- The translation can use SEAKMC's optional step decay, negative-curvature
+  step sizes and positive-curvature perpendicular relaxation.
+- The translation horizon, rotation conjugate gradient (unreachable in
+  SEAKMC) and preloaded starts are not ported.
 
 Dynamic active volume (DAV, Liang and Xu 2023), on by default (``dav``): while
 the dimer climbs out of the basin, each rotation's new mode is multiplied atom
@@ -277,6 +279,12 @@ def dimer_search(
     separation: float = 0.005,
     trial_step: float = 0.015,
     max_step: float = 0.05,
+    step_decay: Literal["fixed", "staircase", "exponential"] = "fixed",
+    decay_steps: int = 20,
+    decay_rate: float = 0.71,
+    min_trial_step: float = 0.003,
+    perpendicular_relaxation: float = 0.0,
+    negative_curvature_step: Optional[float] = None,
     push_off: float = 0.1,
     max_translations: int = 1000,
     max_minimisation_steps: int = 5000,
@@ -332,6 +340,16 @@ def dimer_search(
         Trial translation step, Å (SEAKMC ``TrialStepsize``).
     max_step : float
         Translation step cap, Å (SEAKMC ``MaxStepsize``).
+    step_decay, decay_steps, decay_rate, min_trial_step
+        SEAKMC step schedule at nonnegative curvature. A nonfixed schedule
+        adds a trial-step floor (Å) after applying the decay, and scales the
+        maximum-step floor by the original maximum-to-trial ratio.
+    perpendicular_relaxation : float
+        Trial-point force coefficient (Å²/eV) for the optional translation
+        perpendicular to the mode at positive curvature. Zero disables it.
+    negative_curvature_step : Optional[float]
+        Maximum step (Å) at negative curvature, preserving the initial
+        maximum-to-trial ratio. Defaults to the original fixed step sizes.
     push_off : float
         3N distance along the mode from the saddle to each side's starting
         point for the minimisation, Å.
@@ -412,6 +430,18 @@ def dimer_search(
         raise ValueError(f"unknown convergence measure {convergence!r}")
     if not 0 < trial_step < max_step:
         raise ValueError("need 0 < trial_step < max_step")
+    if step_decay not in ("fixed", "staircase", "exponential"):
+        raise ValueError("unknown translation step decay")
+    if decay_steps < 1 or int(decay_steps) != decay_steps or not 0 < decay_rate <= 1:
+        raise ValueError("need a positive integer decay_steps and 0 < decay_rate <= 1")
+    if not math.isfinite(min_trial_step) or min_trial_step <= 0:
+        raise ValueError("min_trial_step must be positive and finite")
+    if not math.isfinite(perpendicular_relaxation) or perpendicular_relaxation < 0:
+        raise ValueError("perpendicular_relaxation must be nonnegative and finite")
+    if negative_curvature_step is not None and not (
+        math.isfinite(negative_curvature_step) and negative_curvature_step > 0
+    ):
+        raise ValueError("negative_curvature_step must be positive and finite")
 
     if angle_check:
         if not 0.0 < angle_cut <= 180.0 or angle_check_steps < 1:
@@ -608,6 +638,11 @@ def dimer_search(
             if curvature < 0:
                 in_basin = False
             f_eff = _effective_force(f0, mode, curvature)
+            # Native NTSITR advances when rotation finishes, before translation.
+            trial, maximum = _translation_steps(
+                step + 1, curvature, trial_step, max_step, step_decay, decay_steps,
+                decay_rate, min_trial_step, negative_curvature_step,
+            )
 
             # First half: Polak-Ribiere direction with Powell restart, then a
             # trial step.
@@ -627,11 +662,11 @@ def dimer_search(
                 if step != kicks or kicks == _MAX_KICKS:
                     return result("zero_force")
                 kicks += 1
-                x0 = x0 + trial_step * mode
+                x0 = x0 + trial * mode
                 continue
             unit_dir = search_dir / dir_norm
             f_last = f_eff
-            x_trial = x0 + trial_step * unit_dir
+            x_trial = x0 + trial * unit_dir
             _, f_trial = evaluate(x_trial)
             if angle_check:
                 check_angle(step + 1, x_trial)
@@ -640,8 +675,12 @@ def dimer_search(
             # Second half: secant step along the direction, capped.
             proj0 = float(np.vdot(f_last, unit_dir))
             proj1 = float(np.vdot(f_eff_trial, unit_dir))
-            line_curvature = (proj0 - proj1) / trial_step
-            x0 = x_trial + _secant_step(proj0, proj1, trial_step, max_step) * unit_dir
+            line_curvature = (proj0 - proj1) / trial
+            x0 = x_trial + _secant_step(proj0, proj1, trial, maximum) * unit_dir
+            if perpendicular_relaxation:
+                x0 = _relax_perpendicular(
+                    x0, f_trial, mode, curvature, perpendicular_relaxation, maximum
+                )
         if saddle is None:
             return result("max_iterations")
 
@@ -883,6 +922,36 @@ def _effective_force(
     if curvature < 0:
         return forces - 2.0 * parallel
     return -parallel
+
+
+def _translation_steps(
+    step: int, curvature: float, trial: float, maximum: float, style: str,
+    period: int, rate: float, floor: float, negative_maximum: Optional[float],
+) -> tuple[float, float]:
+    """SEAKMC trial and maximum steps for the current (one-based) translation."""
+    if curvature < 0:
+        if negative_maximum is not None:
+            return negative_maximum / (maximum / trial), negative_maximum
+        return trial, maximum
+    if style == "fixed":
+        return trial, maximum
+    exponent = step // period if style == "staircase" else step / period
+    factor = rate ** exponent
+    return trial * factor + floor, maximum * factor + floor * (maximum / trial)
+
+
+def _relax_perpendicular(
+    position: np.ndarray, trial_forces: np.ndarray, mode: np.ndarray,
+    curvature: float, coefficient: float, maximum: float,
+) -> np.ndarray:
+    """Apply SEAKMC's positive-curvature correction after the secant step."""
+    if curvature <= 0:
+        return position
+    delta = coefficient * (trial_forces - mode * np.vdot(trial_forces, mode))
+    length = float(np.linalg.norm(delta))
+    if length > maximum:
+        delta *= maximum / length
+    return position + delta
 
 
 def _secant_step(

@@ -540,6 +540,30 @@
   <details><summary>Description</summary>
   Largest translation step (in Angstrom).
   </details>
+- **`step_decay`** : `Literal['fixed', 'staircase', 'exponential']`, default = `'fixed'`
+  <details><summary>Description</summary>
+  SEAKMC DecayStyle for nonnegative curvature. Use 'fixed' for constant steps, 'staircase' to decrease them every decay_steps, or 'exponential' to decrease them at every translation.
+  </details>
+- **`decay_steps`** : `int`, default = `20`
+  <details><summary>Description</summary>
+  Translation steps per decay period.
+  </details>
+- **`decay_rate`** : `float`, default = `0.71`
+  <details><summary>Description</summary>
+  Step-size multiplier per decay period.
+  </details>
+- **`min_trial_step`** : `float`, default = `0.003`
+  <details><summary>Description</summary>
+  Trial-step floor (in Angstrom) added to the decaying trial step. The maximum-step floor has the same maximum-to-trial ratio.
+  </details>
+- **`perpendicular_relaxation`** : `float`, default = `0.0`
+  <details><summary>Description</summary>
+  SEAKMC PerpRelax4posDC. For positive curvature, multiply the trial-point force perpendicular to the dimer by this coefficient (Angstrom²/eV) and add that displacement after the secant step, capped in the full movable space.
+  </details>
+- **`negative_curvature_step`** : `float`, optional
+  <details><summary>Description</summary>
+  SEAKMC Stepsize4negDC. At negative curvature use this maximum step (in Angstrom) and scale the trial step in the original ratio. Omit to use the original trial and maximum steps in this stage.
+  </details>
 - **`dav`** : `bool`, default = `True`
   <details><summary>Description</summary>
   Dynamic active volume (SEAKMC, Liang and Xu 2023): while the dimer climbs out of the basin, its direction is weighted atom by atom towards the atoms that move most. It never adds or removes atoms, and it is separate from `[Control] active_volume`.
