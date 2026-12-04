@@ -675,6 +675,10 @@ WHEN_NONZERO = (
     "search_not_stored_not_finite",
     "reverse_not_stored_not_finite",
     "reverse_hit_not_stored_not_finite",
+    "failed_cached_refined",
+    "failed_cached_search",
+    "failed_cached_reverse",
+    "failed_cached_reverse_hit",
 )
 
 # Per-step counts written only with `[EventCache] reverse`
@@ -2256,13 +2260,17 @@ class EventCache:
         self.counts["purged"] += removed
         return removed
 
-    def execution_failed(self, reference: int) -> None:
+    def execution_failed(self, reference: int, source: str | None = None) -> None:
         """Count a cached event that failed endpoint validation; drop its entries.
 
+        A row carrying its lookup source also increments `failed_cached_<source>`.
+        An older row without source information contributes only to the total.
         The entries of its reference row go at once: the row is purged after
         the selection loop, and no entry may outlive it.
         """
         self.counts["failed_cached"] += 1
+        if isinstance(source, str):
+            self.counts[f"failed_cached_{source}"] += 1
         self.purge([reference])
 
     def record_audit(
@@ -2320,7 +2328,6 @@ class EventCache:
             info["entries_without_turns"] = sum(self.without_turns.values())
         for key in WHEN_NONZERO:
             if key not in SEARCH_KEYS and self.counts[key]:
-                # Events refused for a NaN or inf position, displacement or barrier
                 info[key] = int(self.counts[key])
         info["entries"] = len(self)
         info["largest_outside_displacement"] = round(self.largest_outside, 6)

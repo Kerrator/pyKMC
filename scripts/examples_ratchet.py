@@ -115,6 +115,9 @@ runs nothing, says so, and exits 0.
 retained run, warns when a non-core counter is (it is left out), and prints a
 notice when the new entry keeps fewer runs than the one it replaces.
 
+When a cached event fails endpoint validation, the summary gives the total and
+any failures the engine attributed to a particular entry source.
+
 With ``[EventCache] search`` too, the counts of the entries stored from event
 searches are read as well (``hits_search``, ``search_stored``,
 ``search_not_stored_*``), with the search hits, the search entries stored and
@@ -590,6 +593,9 @@ def read_outputs(folder: Path) -> dict:
                 cache["over_line"] = []
             for key in CACHE_KEYS:
                 cache[key] += info_cache.get(key, 0)
+            for key, count in info_cache.items():
+                if key.startswith("failed_cached_") and count:
+                    cache[key] = cache.get(key, 0) + count
             if step["step"] > 1:
                 cache["hits_after_step_1"] += info_cache.get("hits", 0)
             if "turned_hits" in info_cache:  # written with orientation = any only
@@ -974,6 +980,11 @@ def cache_summary(result: dict) -> str:
     """Describe a run's event cache counts."""
     cache = result["cache"]
     worst = cache["worst_audit_error"]
+    failures_by_source = ", ".join(
+        f"{key.removeprefix('failed_cached_')} {cache[key]}"
+        for key in sorted(cache)
+        if key.startswith("failed_cached_") and cache[key]
+    )
     text = (
         f", cache hits {cache['hits']} ({cache['hits_after_step_1']} after step 1"
         + (f", {cache['turned_hits']} turned" if "turned_hits" in cache else "")
@@ -983,7 +994,9 @@ def cache_summary(result: dict) -> str:
         f"largest {cache['largest_outside_displacement']} A), "
         f"not stored (outside/duplicate/full) {cache['not_stored_outside']}/"
         f"{cache['not_stored_duplicate']}/{cache['not_stored_full']}, "
-        f"failed cached {cache['failed_cached']}, purged {cache['purged']}"
+        f"failed cached {cache['failed_cached']}"
+        + (f" ({failures_by_source})" if failures_by_source else "")
+        + f", purged {cache['purged']}"
     )
     if "entries_without_turns" in cache:
         text += f", entries without turns {cache['entries_without_turns']} at most"

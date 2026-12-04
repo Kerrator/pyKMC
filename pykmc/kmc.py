@@ -807,13 +807,13 @@ class KMC:
         return refinement
 
     def add_active_events(
-        self, events: list[EventRefinementOutput]
+        self, events: EventRefinementOutput | list[EventRefinementOutput]
     ) -> ActiveEventTable:
         """Create a new ActiveEventTable, add active events and return it.
 
         Parameters
         ----------
-        events : list[RefinementsInfo]
+        events : EventRefinementOutput or list[EventRefinementOutput]
             List of events to be added.
 
         Returns
@@ -825,7 +825,14 @@ class KMC:
         # Extend the persistent active table (initialised once in `run()`).
         # Any rows surviving from the previous step are already present and
         # are not re-added because Refinement skipped them via existing_pairs.
+        first = len(self.active_table.table)
         self.active_table.add_events(events, self.reference_table)
+        if self.event_cache is not None:
+            added = [events] if isinstance(events, EventRefinementOutput) else events
+            sources = [event.cache_source for event in added]
+            if any(sources):
+                table = self.active_table.table
+                table.loc[table.index[first:], "cache_source"] = sources
         return self.active_table
 
     def _select_event(
@@ -885,14 +892,12 @@ class KMC:
             if result_reconstruction.is_ok():
                 break
             else:
-                num_ref_event = active_table.table.loc[idx_selected_event].at[
-                    "num_reference_event"
-                ]
-                if (
-                    self.event_cache is not None
-                    and active_table.table.loc[idx_selected_event].at["refined"] == "C"
-                ):
-                    self.event_cache.execution_failed(num_ref_event)
+                failed = active_table.table.loc[idx_selected_event]
+                num_ref_event = failed.at["num_reference_event"]
+                if self.event_cache is not None and failed.at["refined"] == "C":
+                    self.event_cache.execution_failed(
+                        num_ref_event, failed.get("cache_source")
+                    )
                 self.loggers.info(
                     "log",
                     "\t :=> Reconstruction fails (reference event {}) :  {}".format(

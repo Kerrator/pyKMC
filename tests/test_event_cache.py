@@ -2,8 +2,10 @@
 
 import itertools
 import warnings
+from types import SimpleNamespace
 
 import numpy as np
+import pandas as pd
 import pytest
 from scipy.spatial.transform import Rotation
 
@@ -17,6 +19,10 @@ from pykmc.event_cache import (
     EventCache,
     Sphere,
 )
+from pykmc.event_table import ActiveEventTable
+from pykmc.kmc import KMC
+from pykmc.refinement import Refinement
+from pykmc.result import Err, ErrorInfo, ErrorType, Ok
 
 A = 2.855  # bcc Fe lattice parameter, A
 CELLS = 8  # 8 x 8 x 8 cubic cells: 1024 sites, 22.84 A, two vacancies 11.42 A apart
@@ -92,6 +98,61 @@ def test_failed_cached_event_is_purged_and_counted() -> None:
     assert lookup(movers[1], hop) is None
     info = cache.take_step_info()
     assert (info["failed_cached"], info["purged"], info["entries"]) == (1, 1, 0)
+    assert not any(key.startswith("failed_cached_") for key in info)
+
+
+@pytest.mark.parametrize("source", ["refined", "search", "reverse", "reverse_hit"])
+def test_failed_cached_row_counts_the_entry_that_served_it(
+    config_Cu, monkeypatch, source
+) -> None:
+    """Failure counts the selected hit's source and purges every entry of its reference.
+
+    Gap: the examples ratchet has no failed cached event. Two copies at one
+    atom and reference are served by different entries; the first lookup
+    fails validation after the second lookup has already succeeded.
+    """
+    positions, _, movers, _ = _bcc_with_two_vacancies()
+    cache, (site, _), (field, _), saddle = _reverse_cache(search=True)
+    config_Cu.eventcache = EventCacheConfig(
+        enabled=True, radius=6.0, search=True, reverse=True, reverse_from_hits=True
+    )
+    sim = KMC(config_Cu)
+    sim.event_cache = cache
+    sim.loggers = SimpleNamespace(info=lambda *args: None)
+    sim.active_table = ActiveEventTable(config_Cu)
+    sim.reference_table = SimpleNamespace(
+        table=pd.DataFrame({"idx_ref": [7], "event_id": ["vacancy"], "k_pref": [1.0]})
+    )
+    refinement = Refinement(config_Cu, None, None, None, None, None, event_cache=cache)
+    sibling = "search" if source == "refined" else "refined"
+    events = []
+    for origin, direction, barrier in [(source, 1, 0.65), (sibling, -1, 0.70)]:
+        final = direction * field
+        cache.store(7, site, site.indices, final, direction * saddle, barrier, origin)
+        hit = cache.lookup(7, site, site.indices, final)
+        assert hit is not None and hit.source == origin
+        event = refinement._hit_output(movers[0], hit, positions, 0.0)
+        event.num_reference_event = 7
+        event.dE_forward = hit.barrier
+        events.append(event)
+    active = sim.add_active_events(events)
+    monkeypatch.setattr(sim, "_select_event", lambda table: (0, 1.0, 1.0))
+
+    def validate(idx, table):
+        barrier = table.table.at[idx, "energy_barrier"]
+        if barrier == 0.65:
+            return Err(
+                ErrorInfo(ErrorType.RECONSTRUCTION_INVALID_MIN2, "wrong minimum")
+            )
+        return Ok(barrier)
+
+    monkeypatch.setattr(sim, "_reconstruction_active_event", validate)
+    result, _, _, idx, refs, topologies = sim.reconstruction(active)
+    assert (result.ok_value(), idx, refs, topologies) == (0.70, 0, [7], ["vacancy"])
+    info = cache.take_step_info()
+    assert (info["failed_cached"], info["purged"], info["entries"]) == (1, 2, 0)
+    by_source = {k: v for k, v in info.items() if k.startswith("failed_cached_")}
+    assert by_source == {f"failed_cached_{source}": 1}
 
 
 def test_any_orientation_serves_turned_copies_where_the_surroundings_turn_too() -> None:

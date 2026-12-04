@@ -176,6 +176,8 @@ class EventRefinementOutput:
     outer_saddle_displacements : Optional[np.ndarray]
         Minimum-image displacement, initial minimum to saddle, of each atom in
         `outer_atoms`.
+    cache_source : Optional[str]
+        Source of the cache entry that supplied this row's saddle and barrier.
     """
 
     central_atom_index: int
@@ -188,6 +190,7 @@ class EventRefinementOutput:
     neighbors: Optional[np.ndarray] = None
     outer_atoms: Optional[np.ndarray] = None
     outer_saddle_displacements: Optional[np.ndarray] = None
+    cache_source: Optional[str] = None
 
 
 @dataclass
