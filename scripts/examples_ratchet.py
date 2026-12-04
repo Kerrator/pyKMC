@@ -924,7 +924,11 @@ def pairwise_majority(results: list[dict]) -> list[dict] | None:
     """Return the runs that agree pairwise on the first barrier, in recording order.
 
     Every kept barrier is within ``BARRIER_TOLERANCE`` of every other kept
-    one (not linked through a chain of neighbours). The set is the largest
+    one (not linked through a chain of neighbours), by the same float test as
+    every other barrier check, ``abs(a - b) <= BARRIER_TOLERANCE``: a window
+    holds the barriers ``b >= low`` with ``b - low`` within the tolerance, not
+    ``b <= low + BARRIER_TOLERANCE``, which admits 0.505 above 0.5 although
+    ``abs(0.505 - 0.5)`` exceeds 0.005 in floats. The set is the largest
     such one; it must hold more than half the runs, hence at least two of two
     or more (a ``--runs 1`` update keeps its one run). Two different largest
     sets of the same size are a tie, not a majority: None, as when there is no
@@ -933,7 +937,9 @@ def pairwise_majority(results: list[dict]) -> list[dict] | None:
     barriers = [r["first_barrier"] for r in results]
     windows = {
         frozenset(
-            i for i, b in enumerate(barriers) if low <= b <= low + BARRIER_TOLERANCE
+            i
+            for i, b in enumerate(barriers)
+            if low <= b and b - low <= BARRIER_TOLERANCE
         )
         for low in barriers
     }

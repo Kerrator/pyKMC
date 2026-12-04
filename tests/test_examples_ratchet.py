@@ -1206,3 +1206,102 @@ def test_a_crash_in_the_extra_run_is_returned_and_nothing_is_pooled(
         entry = ratchet.baseline_entry("ex", 3, Path("/n"), _args(runs=2))
 
     assert entry == {"problems": ["mpirun exited with code 1"]}
+
+
+@pytest.mark.parametrize(
+    ("barriers", "kept", "stored"),
+    [
+        ([0.5700, 0.5725, 0.5750], None, None),
+        ([0.5000, 0.5000, 0.5050], [True, True, False], 0.5),
+        ([0.5000, 0.5001, 0.5051], [True, True, False], 0.5),
+        ([0.500, 0.506, 0.503], None, None),
+    ],
+    ids=["edge_step_tie", "edge_step_out", "edge_step_unique_pair", "chain_tie"],
+)
+@pytest.mark.parametrize("seeded", [False, True])
+def test_a_majority_uses_the_same_float_test_as_every_barrier_check(
+    monkeypatch: pytest.MonkeyPatch,
+    seeded: bool,
+    barriers: list[float],
+    kept: list[bool] | None,
+    stored: float | None,
+) -> None:
+    """Barriers exactly 0.0050 apart at 4 decimals disagree, as in compare.
+
+    abs(0.505 - 0.5) is 0.0050000000000000044 > 0.005, while 0.5 + 0.005 >=
+    0.505: a window bounded by low + tolerance kept 0.5050 with 0.5000, and
+    made a false tie of 0.5000/0.5001/0.5051. Every kept run's barrier passes
+    compare against the entry it is pooled into.
+
+    Gap: the pooled window and compare used different float tests.
+    """
+    seeds = dict(zip((1, 2, 3), barriers, strict=True))
+    if seeded:
+        _scripted_runs(monkeypatch, _seeded_script(seeds))
+        entry = ratchet.seeded_entry("v", [1, 2, 3], 3, Path("/n"), _args(runs=3))
+    else:
+        _scripted_runs(monkeypatch, {None: barriers})
+        entry = ratchet.baseline_entry("ex", 3, Path("/n"), _args(runs=3))
+
+    if kept is None:
+        assert list(entry) == ["problems"]
+        assert str(barriers) in entry["problems"][0]
+        return
+    assert [o["kept"] for o in entry["observations"]] == kept
+    if seeded:
+        assert [item["kept"] for item in entry["seeds"].values()] == kept
+    assert entry["first_barrier"] == stored
+    for barrier, is_kept in zip(barriers, kept, strict=True):
+        problems = ratchet.compare(_run(barrier=barrier, **CORE), entry)
+        assert (problems == []) is is_kept
+
+
+def test_an_edge_step_pair_triggers_the_extra_seed_and_is_not_pooled_together(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Seeds 0.5 and 0.505 disagree for the extra-run trigger and for the pool.
+
+    The extra seed 3 (0.7) agrees with neither: nothing is written, where the
+    old window pooled 0.5 with 0.505 and the kept 0.505 seed then failed its
+    own entry.
+
+    Gap: needs_third_run and the pool used different float tests.
+    """
+    pair = [_run(barrier=0.5), _run(barrier=0.505)]
+    close = [_run(barrier=0.5), _run(barrier=0.5049)]
+    _scripted_runs(monkeypatch, _seeded_script({1: 0.5, 2: 0.505, 3: 0.7}))
+
+    entry = ratchet.seeded_entry("v", [1], 3, Path("/n"), _args(runs=2))
+
+    assert ratchet.needs_third_run(pair, 2) is True
+    assert ratchet.pairwise_majority(pair) is None
+    assert ratchet.needs_third_run(close, 2) is False
+    assert ratchet.pairwise_majority(close) == close
+    assert list(entry) == ["problems"]
+    assert "[0.5, 0.505, 0.7]" in entry["problems"][0]
+
+
+@pytest.mark.parametrize(
+    ("barriers", "kept"),
+    [
+        ([0.5, 0.5, 0.6, 0.7], None),
+        ([0.5, 0.5, 0.5, 0.6, 0.7], [True, True, True, False, False]),
+    ],
+    ids=["two_of_four", "three_of_five"],
+)
+def test_a_majority_holds_more_than_half_the_runs(
+    barriers: list[float], kept: list[bool] | None
+) -> None:
+    """Two agreeing runs of four are not a majority; three of five are.
+
+    Gap: lint runs no code.
+    """
+    entry = ratchet.pool(
+        3, [_run(seed=i, barrier=b, **CORE) for i, b in enumerate(barriers)]
+    )
+
+    if kept is None:
+        assert list(entry) == ["problems"]
+    else:
+        assert [o["kept"] for o in entry["observations"]] == kept
+        assert entry["runs"] == 3
