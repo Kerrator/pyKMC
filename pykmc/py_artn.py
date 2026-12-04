@@ -1101,8 +1101,9 @@ class RefineResult(NamedTuple):
         Whether an attempt reached a saddle within ``delr_sad_thr``.
     reason : Optional[str]
         None on success. Otherwise the last attempt's: ``"far_saddle"`` if it
-        reached a saddle at ``delr_sad_thr`` or farther, else the core's
-        reason.
+        reached a saddle at ``delr_sad_thr`` or farther, ``"non_finite_force"``
+        if ``finite_start`` is set and the start energy is not finite, else the
+        core's reason.
     saddle_positions : Optional[np.ndarray]
         The accepted saddle, (N, 3), wrapped on the periodic axes only.
     e_saddle : Optional[float]
@@ -1153,6 +1154,7 @@ def py_artn_refine(
     e_start: Optional[float] = None,
     minimum: Optional[np.ndarray] = None,
     attempt_options: Optional[Sequence[Mapping[str, Any]]] = None,
+    finite_start: bool = False,
     **options: Any,
 ) -> RefineResult:
     """Refine a saddle from a start near it, one attempt per seed.
@@ -1186,6 +1188,11 @@ def py_artn_refine(
         over ``options``, such as ``first_lanczos_vector`` and
         ``nperp_start`` to replay pARTn's carried state. Fewer entries than
         seeds leave the later attempts as they are.
+    finite_start : bool
+        Fail an accepted saddle as ``"non_finite_force"``, with no barrier,
+        if the start energy (given, or the callback's at ``minimum``) is not
+        finite. The Rust EAM backend sets it, since its callback reports a
+        geometry with no finite answer as NaN; the LAMMPS path leaves it off.
     **options
         Keyword options of :func:`py_artn_search`, the same for every attempt.
 
@@ -1249,6 +1256,21 @@ def py_artn_refine(
         e_start = float(energy_and_forces(np.array(minimum, dtype=float))[0])
         calls += 1
     assert e_start is not None and raw.e_saddle is not None
+    if finite_start and not math.isfinite(e_start):
+        # The search checks every energy it takes; the start energy is outside
+        # it. Only the energy is checked: it is the same on every rank.
+        return RefineResult(
+            success=False,
+            reason="non_finite_force",
+            saddle_positions=None,
+            e_saddle=None,
+            e_start=None,
+            barrier=None,
+            curvature=None,
+            delr_sad=raw.delr_sad,
+            attempts=tuple(attempts),
+            force_calls=calls,
+        )
     return RefineResult(
         success=True,
         reason=None,

@@ -2,7 +2,7 @@
 //! Knot interpolation and force evaluation run on those workers. The calling
 //! thread waits for every reply before reducing in the original neighbor order.
 
-use super::{norm_sq, positive, subtract, Pair, Table, Vec3, INVALID};
+use super::{norm_sq, positive, subtract, Pair, Table, Vec3, INVALID, NON_FINITE};
 use std::{
     mem,
     sync::{mpsc, Arc},
@@ -69,7 +69,7 @@ fn sample_pairs(
             continue;
         }
         if !positive(rsq) {
-            return Err(INVALID);
+            return Err(NON_FINITE);
         }
         let r = rsq.sqrt();
         let inverse = 1.0 / r;

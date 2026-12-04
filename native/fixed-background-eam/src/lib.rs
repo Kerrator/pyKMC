@@ -9,7 +9,11 @@ use parallel::ForcePool;
 
 type Vec3 = [f64; 3];
 const NEEDS_REBUILD: i32 = 1;
+// Misuse: a null or misaligned pointer, a bad length, a panic, a lost worker.
 const INVALID: i32 = 2;
+// The geometry gives no finite answer: a non-finite position, two atoms at one
+// point, or a non-finite energy or force. The caller ends that one search.
+const NON_FINITE: i32 = 3;
 
 struct Table {
     intervals: Vec<[f64; 7]>,
@@ -110,6 +114,8 @@ struct Pair {
 }
 
 impl Pair {
+    // None only for bad IDs (misuse). Two atoms at one point (rsq = 0) are a
+    // geometry, not misuse: the pair is kept and evaluation reports NON_FINITE.
     fn from_ids(ids: [i32; 2], xyz: &[Vec3], lengths: Vec3) -> Option<(Self, f64)> {
         let [i, j] = ids.map(|id| id as usize);
         if i == j || i >= xyz.len() || j >= xyz.len() {
@@ -117,7 +123,7 @@ impl Pair {
         }
         let initial_separation = minimum_image(subtract(xyz[i], xyz[j]), lengths);
         let rsq = norm_sq(initial_separation);
-        positive(rsq).then_some((
+        Some((
             Self {
                 i,
                 j,
@@ -151,6 +157,8 @@ pub struct Eam {
     affected: Vec<usize>,
     pairs: Arc<Vec<Pair>>,
     constant_energy: f64,
+    // Two background atoms at one point: no finite energy until a rebuild.
+    coincident_background: bool,
     fixed_pair_energy: f64,
     fixed_embedding: Vec<f64>,
     fixed_density: Vec<f64>,
@@ -195,14 +203,18 @@ impl Eam {
         let mut pairs = Vec::new();
         let mut fixed_density = vec![0.0; n];
         let mut fixed_pair_energy = 0.0;
+        let mut coincident_background = false;
         let cutoff_sq = cutoff * cutoff;
         for &ids in neighbors {
             let (pair, rsq) = Pair::from_ids(ids, initial, lengths)?;
             let (i, j) = (pair.i, pair.j);
             if movable[i] != 0 || movable[j] != 0 {
+                // A coincident pair here is caught when it is evaluated.
                 affected_mask[i] = 1;
                 affected_mask[j] = 1;
                 pairs.push(pair);
+            } else if !positive(rsq) {
+                coincident_background = true;
             } else if rsq < cutoff_sq {
                 let r = rsq.sqrt();
                 let (index, p) = density.interval(r);
@@ -232,6 +244,7 @@ impl Eam {
             affected,
             pairs: Arc::new(pairs),
             constant_energy,
+            coincident_background,
             fixed_pair_energy,
             fixed_embedding,
             fixed_density,
@@ -301,13 +314,16 @@ impl Eam {
                 continue;
             }
             if !position.iter().all(|v| v.is_finite()) {
-                return Err(INVALID);
+                return Err(NON_FINITE);
             }
             let d = minimum_image(subtract(position, reference), self.lengths);
             if self.movable[i] == 0 && d != [0.0; 3] || norm_sq(d) > self.max_step_sq {
                 return Err(NEEDS_REBUILD);
             }
             displacement[i] = d;
+        }
+        if self.coincident_background {
+            return Err(NON_FINITE);
         }
         let mut energy = self.constant_energy;
         for &i in &self.affected {
@@ -347,7 +363,7 @@ impl Eam {
                 continue;
             }
             if !positive(rsq) {
-                return Err(INVALID);
+                return Err(NON_FINITE);
             }
             let r = rsq.sqrt();
             let inverse = 1.0 / r;
@@ -401,7 +417,7 @@ impl Eam {
                 .iter()
                 .any(|&i| !forces[i].iter().all(|v| v.is_finite()))
         {
-            return Err(INVALID);
+            return Err(NON_FINITE);
         }
         Ok(energy)
     }
@@ -471,7 +487,10 @@ unsafe fn input<'a, T>(p: *const T, len: usize) -> Option<&'a [T]> {
 /// Create the evaluator from a complete unique, unordered neighbor-pair list
 /// through cutoff + skin. IDs are zero-based. Tables contain raw setfl knots
 /// for the pure element (rphi is r times the pair potential). Returns null on
-/// invalid inputs. No caller-owned arrays are retained.
+/// invalid inputs (a bad pointer, length, ID, table, cutoff or box, or a
+/// non-finite position). Two atoms at one point are not invalid input: the
+/// handle is created and eam_eval returns 3 (NON_FINITE) while they coincide.
+/// No caller-owned arrays are retained.
 ///
 /// # Safety
 /// The contiguous arrays must have the sizes documented by the arguments.
@@ -513,13 +532,19 @@ pub unsafe extern "C" fn eam_create(
     }
 }
 
-/// Return 0 for success, 1 if the caller must rebuild at this geometry, and
-/// 2 for invalid inputs. Discard outputs when status is nonzero. A change of
+/// Return 0 for success, 1 if the caller must rebuild at this geometry, 2 for
+/// misuse it can detect (a null handle; a null or misaligned xyz, energy or
+/// forces pointer; a panic; a lost force worker), and 3 if the geometry gives
+/// no finite answer (a non-finite position, two atoms at one point, a
+/// non-finite energy or force). The handle itself is only checked for null: a
+/// dangling or misaligned handle is undefined behaviour, not status 2. Discard
+/// outputs when status is nonzero. A change of
 /// cell, species, potential, or mobile mask requires a new handle.
 ///
 /// # Safety
-/// The live handle must be used exclusively during this call. xyz and forces
-/// must have 3*n doubles and energy must have one, all in disjoint allocations.
+/// The handle must be null or a live handle from eam_create, used exclusively
+/// during this call. xyz and forces must have 3*n doubles and energy must have
+/// one, all in disjoint allocations.
 #[no_mangle]
 pub unsafe extern "C" fn eam_eval(
     handle: *mut Eam,
@@ -567,6 +592,8 @@ pub unsafe extern "C" fn eam_destroy(handle: *mut Eam) {
 /// Atom types, mask, box and potential belong to the original handle. Zero
 /// means refreshed, one means a fixed coordinate changed (rebuild the full
 /// handle), and two means invalid input. Errors leave the old geometry usable.
+/// A pair of atoms at one point is not invalid input: it is listed, and
+/// eam_eval returns 3 (NON_FINITE) while the atoms coincide.
 ///
 /// # Safety
 /// The handle must be live and used exclusively. xyz holds 3*n doubles.
@@ -715,7 +742,7 @@ mod tests {
         xyz[0][1] += SKIN * 0.51;
         assert_eq!(Err(NEEDS_REBUILD), local.evaluate(&xyz, &mut forces));
         xyz[0][1] = f64::NAN;
-        assert_eq!(Err(INVALID), local.evaluate(&xyz, &mut forces));
+        assert_eq!(Err(NON_FINITE), local.evaluate(&xyz, &mut forces));
         assert_eq!(reference, local.evaluate(&XYZ, &mut forces).unwrap());
     }
 
@@ -749,6 +776,124 @@ mod tests {
             }
         }
         assert!(parallel.set_threads(0).is_err());
+    }
+
+    #[test]
+    fn coincident_atoms_give_non_finite_on_create_rebuild_and_refresh() {
+        let grid: Vec<f64> = (0..100).map(|i| i as f64 * 0.05).collect();
+        let table = |f: fn(f64) -> f64| grid.iter().copied().map(f).collect::<Vec<_>>();
+        let (embedding, density, rphi) = (
+            table(|rho| rho * rho),
+            table(|r| (-r).exp()),
+            table(|r| 0.3 * r * r),
+        );
+        let create = |xyz: &[Vec3; 4], mask: [u8; 4]| {
+            let mut pairs = Vec::new();
+            for i in 0..4 {
+                for j in 0..i {
+                    if norm_sq(minimum_image(subtract(xyz[i], xyz[j]), LENGTHS))
+                        <= (CUTOFF + SKIN).powi(2)
+                    {
+                        pairs.extend([i as i32, j as i32]);
+                    }
+                }
+            }
+            unsafe {
+                eam_create(
+                    4,
+                    xyz.as_ptr().cast(),
+                    LENGTHS.as_ptr(),
+                    mask.as_ptr(),
+                    pairs.len() / 2,
+                    pairs.as_ptr(),
+                    embedding.len(),
+                    0.05,
+                    embedding.as_ptr(),
+                    density.len(),
+                    0.05,
+                    density.as_ptr(),
+                    rphi.as_ptr(),
+                    CUTOFF,
+                    SKIN,
+                )
+            }
+        };
+        let eval = |handle: *mut Eam, xyz: &[Vec3; 4]| {
+            let (mut energy, mut forces) = (0.0, [[0.0; 3]; 4]);
+            let (x, f) = (xyz.as_ptr().cast(), forces.as_mut_ptr().cast());
+            unsafe { eam_eval(handle, x, &mut energy, f) }
+        };
+        let mut mobile_on_mobile = XYZ;
+        mobile_on_mobile[1] = XYZ[0];
+        let mut frozen_on_frozen = XYZ;
+        frozen_on_frozen[2] = XYZ[1];
+        // First call, and a full rebuild, at a coincident geometry: a handle,
+        // then NON_FINITE, never null or INVALID.
+        for (xyz, mask) in [
+            (mobile_on_mobile, [1, 1, 0, 0]),
+            (mobile_on_mobile, [1, 0, 0, 0]),
+            (frozen_on_frozen, [1, 0, 0, 0]),
+        ] {
+            let handle = create(&xyz, mask);
+            assert!(!handle.is_null());
+            assert_eq!(eval(handle, &xyz), NON_FINITE);
+            unsafe { eam_destroy(handle) };
+        }
+        // A mobile refresh onto a coincident geometry: refreshed, then
+        // NON_FINITE; refreshed back, finite again.
+        let mask = [1, 1, 0, 0];
+        let mut eam = engine(mask, &XYZ);
+        let mut forces = [[0.0; 3]; 4];
+        let reference = eam.evaluate(&XYZ, &mut forces).unwrap();
+        let mut onto = XYZ;
+        onto[1] = [XYZ[0][0] + 0.4, XYZ[0][1], XYZ[0][2]];
+        onto[0][0] += 0.4;
+        eam.refresh_mobile(&onto, &mobile_list(&onto, &mask)).unwrap();
+        onto[1] = onto[0];
+        eam.refresh_mobile(&onto, &mobile_list(&onto, &mask)).unwrap();
+        assert_eq!(eam.evaluate(&onto, &mut forces), Err(NON_FINITE));
+        eam.refresh_mobile(&XYZ, &mobile_list(&XYZ, &mask)).unwrap();
+        assert_eq!(eam.evaluate(&XYZ, &mut forces).unwrap(), reference);
+    }
+
+    #[test]
+    fn eval_status_separates_misuse_from_a_geometry_without_finite_forces() {
+        // Atom 0 moves onto atom 1, within half the skin: no list rebuild first.
+        let xyz: [Vec3; 4] = [
+            [5.0, 5.0, 5.0],
+            [5.25, 5.0, 5.0],
+            [2.0, 5.0, 5.0],
+            [8.0, 5.0, 5.0],
+        ];
+        let mut onto = xyz;
+        onto[0][0] = 5.25;
+        let mut nan = xyz;
+        nan[0][1] = f64::NAN;
+        for threads in [1, 2] {
+            let mut eam = engine([1, 1, 0, 0], &xyz);
+            eam.set_threads(threads).unwrap();
+            let handle = Box::into_raw(Box::new(eam));
+            let mut energy = 0.0;
+            let mut forces = [[0.0; 3]; 4];
+            let eval = |x: &[Vec3; 4], e: *mut f64, f: &mut [Vec3; 4]| unsafe {
+                eam_eval(handle, x.as_ptr().cast(), e, f.as_mut_ptr().cast())
+            };
+            assert_eq!(eval(&xyz, &mut energy, &mut forces), 0);
+            assert_eq!(eval(&onto, &mut energy, &mut forces), NON_FINITE);
+            assert_eq!(eval(&nan, &mut energy, &mut forces), NON_FINITE);
+            assert_eq!(eval(&xyz, ptr::null_mut(), &mut forces), INVALID);
+            let null = unsafe {
+                eam_eval(
+                    ptr::null_mut(),
+                    xyz.as_ptr().cast(),
+                    &mut energy,
+                    forces.as_mut_ptr().cast(),
+                )
+            };
+            assert_eq!(null, INVALID);
+            assert_eq!(eval(&xyz, &mut energy, &mut forces), 0);
+            unsafe { eam_destroy(handle) };
+        }
     }
 
     fn mobile_list<const N: usize>(xyz: &[Vec3; N], mask: &[u8; N]) -> Vec<[i32; 2]> {

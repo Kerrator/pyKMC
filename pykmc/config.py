@@ -9,6 +9,7 @@ from typing import Optional
 from pydantic import BaseModel, Field, model_validator, ValidationError, field_validator
 import configparser
 import shlex
+import sys
 from typing import Any, Literal
 
 
@@ -295,9 +296,15 @@ class EventSearchConfig(BaseModel):
         description="Where Python ARTn searches and refinements get their forces: "
         "'lammps' (the default) or 'rust', a single-core EAM evaluator in pyKMC that "
         "must be built at install time with PYKMC_BUILD_RUST_EAM=1 (user guide, "
-        "'Python ARTn forces from Rust'). 'rust' covers discovery and refinement, "
-        "including the refinement's minimum energy; the refinement's pre-relaxation, "
-        "the initial minimization and event execution stay on LAMMPS. It needs "
+        "'Python ARTn forces from Rust'). 'rust' supplies forces only to the Python "
+        "ARTn stages: searches with `style = py_artn` and refinements with "
+        "`refine_style = py_artn`, including the refinement's minimum energy. With "
+        "`refine_style = partn`, the default, refinement stays on pARTn and LAMMPS; "
+        "the default is `refine_style = py_artn` instead, so refinement gets Rust "
+        "forces too, when the active volume is enabled on a Kokkos GPU search "
+        "instance that can minimize under KOKKOS. "
+        "The refinement's pre-relaxation, the initial minimization and event "
+        "execution stay on LAMMPS. It needs "
         "`style` or `refine_style` = py_artn, one species, `pair_style eam/alloy` "
         "with one `pair_coeff * * <file> <element>`, a fully periodic orthorhombic "
         "cell with the potential cutoff plus 0.5 A under half its shortest edge, one "
@@ -854,7 +861,7 @@ def rust_eam_potential(lammps_config: Any) -> tuple[str, str]:
             f"pair style is {style!r}"
         )
     commands = list(lammps_config.pair_coeff)
-    fields = shlex.split(commands[0]) if len(commands) == 1 else []
+    fields = _lammps_words(commands[0]) if len(commands) == 1 else []
     if len(fields) > 4 and fields[:2] == ["*", "*"]:
         raise ValueError(
             f"{RUST_BACKEND} needs one species; pair_coeff maps "
@@ -865,7 +872,26 @@ def rust_eam_potential(lammps_config: Any) -> tuple[str, str]:
             f"{RUST_BACKEND} needs pair_style eam/alloy with one table: a single "
             f"pair_coeff '* * <file> <element>', not {commands}"
         )
+    if fields[2].endswith(("/", "\\") if sys.platform == "win32" else "/"):
+        raise ValueError(
+            f"{RUST_BACKEND}: the pair_coeff file {fields[2]!r} ends in a path "
+            "separator, so names a directory, which LAMMPS cannot read as a "
+            "potential file"
+        )
     return fields[2], fields[3]
+
+
+def _lammps_words(command: str) -> list[str]:
+    r"""Split a command into words as LAMMPS does: quotes group, backslashes stay.
+
+    ``shlex.split`` would read a backslash as an escape and turn the Windows
+    path ``missing\Ni.eam`` into ``missingNi.eam``; LAMMPS keeps it.
+    """
+    lexer = shlex.shlex(command, posix=True)
+    lexer.whitespace_split = True
+    lexer.escape = ""
+    lexer.commenters = ""
+    return list(lexer)
 
 
 def validate_dimer_neighbor_reuse(pair_style: str) -> None:

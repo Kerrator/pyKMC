@@ -1,10 +1,11 @@
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
 
-from pykmc.config import Config, EventSearchConfig
+from pykmc.config import Config, EventSearchConfig, rust_eam_potential
 
 
 def test_active_volume_requires_rmov_and_rbuff():
@@ -68,3 +69,51 @@ def test_rust_force_backend_is_refused_when_the_input_is_read(
         return
     with pytest.raises(ValueError, match=re.escape(refused)):
         Config.from_ini_file(str(path))
+
+
+def test_rust_force_backend_help_says_refinement_stays_on_partn() -> None:
+    """The Rust backend's help, and its generated docs entry, say refinement stays on pARTn.
+
+    Gap: lint and the ratchet read no help text, and nothing compares the
+    description with docs/parameters_details.md.
+    """
+    fields = EventSearchConfig.model_fields
+    description = fields["py_artn_force_backend"].description
+    assert fields["refine_style"].default == "partn"
+    for claim in (
+        "'rust' supplies forces only to the Python ARTn stages",
+        "With `refine_style = partn`, the default, refinement stays on pARTn and LAMMPS",
+        "the default is `refine_style = py_artn` instead, so refinement gets Rust "
+        "forces too, when the active volume is enabled on a Kokkos GPU search "
+        "instance",
+    ):
+        assert claim in description
+    docs = Path(__file__).parents[1] / "docs" / "parameters_details.md"
+    assert description in docs.read_text()
+
+
+@pytest.mark.parametrize(
+    ("pair_coeff", "outcome"),
+    [
+        ("* * missing\\Ni.eam Ni", ("missing\\Ni.eam", "Ni")),
+        ('* * "my pots/Ni.eam" Ni', ("my pots/Ni.eam", "Ni")),
+        ("* * pots/ Ni", "ends in a path separator"),
+    ],
+    ids=["backslash_kept", "quoted_space", "trailing_slash"],
+)
+def test_rust_potential_is_read_from_pair_coeff_as_lammps_reads_it(
+    pair_coeff: str, outcome: tuple[str, str] | str
+) -> None:
+    """The Rust backend's potential file is the word LAMMPS reads from pair_coeff.
+
+    A backslash stays (a Windows path is not a shell escape); quotes group;
+    a name ending in a path separator, a directory, is refused as LAMMPS does.
+
+    Gap: the ratchet's inputs give plain POSIX paths, and lint reads no input.
+    """
+    lammps = SimpleNamespace(pair_style="eam/alloy", pair_coeff=[pair_coeff])
+    if isinstance(outcome, tuple):
+        assert rust_eam_potential(lammps) == outcome
+        return
+    with pytest.raises(ValueError, match=outcome):
+        rust_eam_potential(lammps)

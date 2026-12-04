@@ -21,7 +21,10 @@ listed again; when a background atom moves, the evaluator is rebuilt.
 from __future__ import annotations
 
 import ctypes as ct
+import math
+import os
 import sys
+from collections.abc import Iterator
 from operator import index
 from pathlib import Path
 from time import perf_counter
@@ -37,6 +40,7 @@ __all__ = [
     "check_force_backend",
     "library_path",
     "missing_library_message",
+    "potential_file_path",
     "read_setfl",
 ]
 
@@ -50,6 +54,11 @@ LIBRARY_NAMES = {
     "win32": "fixed_background_eam.dll",
 }
 _NEEDS_REBUILD = 1
+# eam_eval's status for misuse: a null or misaligned pointer, a panic, a lost worker.
+_INVALID = 2
+# eam_eval's status for a geometry with no finite answer: a non-finite position,
+# two atoms at one point, a non-finite energy or force.
+_NON_FINITE = 3
 _BACKEND = "[EventSearch] py_artn_force_backend = rust"
 
 
@@ -173,10 +182,77 @@ def _declared_units(comments: list[str]) -> list[str]:
     return declared
 
 
+# LAMMPS's platform::filepathsep: the characters that separate path parts.
+_PATH_SEPARATORS = "\\/" if sys.platform == "win32" else "/"
+
+
+def _readable(path: str) -> bool:
+    """Return whether ``path`` opens for reading, as LAMMPS's ``fopen(path, "r")``."""
+    try:
+        os.close(os.open(path, os.O_RDONLY))
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _path_join(a: str, b: str) -> str:
+    """Join two path parts as LAMMPS's ``platform::path_join``."""
+    if not a:
+        return b
+    if not b:
+        return a
+    return a.rstrip(_PATH_SEPARATORS) + _PATH_SEPARATORS[0] + b.lstrip(_PATH_SEPARATORS)
+
+
+def potential_file_path(path: str | Path) -> Path:
+    """Return the potential file LAMMPS opens for ``path``.
+
+    As LAMMPS's ``utils::get_potential_file_path``: ``path`` if it opens for
+    reading, else its basename (the text after its last path separator) joined
+    to each ``$LAMMPS_POTENTIALS`` directory in turn, the first that opens. The
+    list is split at every ``os.pathsep`` and keeps empty entries, which join
+    to the bare basename, so in the current directory. If none opens,
+    ``path`` is returned unchanged and opening it fails.
+    """
+    given = os.fspath(path)
+    if _readable(given):
+        return Path(given)
+    directories = os.environ.get("LAMMPS_POTENTIALS")
+    if directories is not None:
+        basename = given[max(given.rfind(c) for c in _PATH_SEPARATORS) + 1 :]
+        for directory in directories.split(os.pathsep):
+            candidate = _path_join(directory, basename)
+            if _readable(candidate):
+                return Path(candidate)
+    return Path(given)
+
+
+def _setfl_lines(source: Any) -> Iterator[list[str]]:
+    """Yield the words of each non-blank line, cut at its first ``#``, as LAMMPS reads."""
+    for line in source:
+        words = line.split("#", 1)[0].split()
+        if words:
+            yield words
+
+
+def _next_values(lines: Iterator[list[str]], count: int) -> list[str]:
+    """Return whole lines' words until there are ``count``, as LAMMPS's next_values."""
+    words: list[str] = []
+    for line in lines:
+        words += line
+        if len(words) >= count:
+            break
+    return words
+
+
 def read_setfl(path: str | Path, header_only: bool = False) -> Setfl:
     """Read a setfl file: its elements and cutoff, and the table if it has one element.
 
-    The header is checked whatever is read: positive point counts (at least
+    The file is found as LAMMPS finds it (:func:`potential_file_path`). The
+    first three lines are comments; after them, as in LAMMPS's reader, text
+    from a ``#`` to the end of its line is ignored, blank lines are skipped
+    and a header record may run over several lines. The header is checked
+    whatever is read: positive point counts (at least
     four, which the interpolation needs), positive finite spacings and cutoff,
     and no ``UNITS:`` tag other than ``metal`` in the comment lines, so
     conflicting tags are refused too (in a metal run LAMMPS converts a
@@ -190,9 +266,12 @@ def read_setfl(path: str | Path, header_only: bool = False) -> Setfl:
         Naming what is wrong with the file.
 
     """
-    with Path(path).open() as source:
-        lines = [source.readline() for _ in range(5)]
-        words, grid = lines[3].split(), lines[4].split()
+    path = potential_file_path(path)
+    with path.open() as source:
+        comments = [source.readline() for _ in range(3)]
+        lines = _setfl_lines(source)
+        words = _next_values(lines, 1)
+        grid = _next_values(lines, 5)
         try:
             count = int(words[0])
             nrho, drho = int(grid[0]), float(grid[1])
@@ -201,7 +280,7 @@ def read_setfl(path: str | Path, header_only: bool = False) -> Setfl:
             count = -1
         if count < 1 or len(words) != count + 1 or len(grid) != 5:
             raise ValueError(f"{path} is not a setfl (eam/alloy) file")
-        declared = _declared_units(lines[:3])
+        declared = _declared_units(comments)
         if any(units != UNITS for units in declared):
             raise ValueError(
                 f"{_BACKEND} reads potentials in {UNITS} units, as pyKMC runs "
@@ -221,11 +300,14 @@ def read_setfl(path: str | Path, header_only: bool = False) -> Setfl:
         elements = words[1:]
         if header_only or len(elements) != 1:
             return Setfl(elements, cutoff, None, None)
-        element = source.readline().split()
-        mass = float(element[1]) if len(element) > 1 else float("nan")
+        element = _next_values(lines, 2)
+        try:
+            mass = float(element[1])
+        except (IndexError, ValueError):
+            mass = float("nan")
         if not (np.isfinite(mass) and mass > 0):
             raise ValueError(f"{path}: the element line has no positive mass")
-        values = np.array(source.read().split(), dtype=np.float64)
+        values = np.array([w for line in lines for w in line], dtype=np.float64)
     if values.size != nrho + 2 * nr or not np.isfinite(values).all():
         raise ValueError(
             f"{path}: expected {nrho} + 2 x {nr} = {nrho + 2 * nr} finite table "
@@ -253,8 +335,13 @@ class FixedBackgroundEAM:
 
     Called with the (N, 3) positions in Å, it returns ``(energy, forces)`` in eV
     and eV/Å, the query Python ARTn takes. Forces are zero outside
-    ``movable_mask``. Close it (or use :func:`contextlib.closing`) to free
-    the native handle.
+    ``movable_mask``. Non-finite positions, energy or forces, or two atoms at
+    one point (on the first call, after a rebuild or after a list refresh),
+    give a NaN energy and NaN forces,
+    which Python ARTn ends as one failed search (``non_finite_force``), as with
+    LAMMPS's forces; any other refusal of the library raises. Close it (or use
+    :func:`contextlib.closing`) to free the native handle, which it owns
+    alone: it cannot be copied.
 
     Parameters
     ----------
@@ -361,7 +448,33 @@ class FixedBackgroundEAM:
             local_pair_list_s=0.0,
             full_native_build_s=0.0,
             local_native_refresh_s=0.0,
+            invalid_results=0,
         )
+
+    def __copy__(self) -> FixedBackgroundEAM:
+        """Refuse: a copy would free the same native handle twice.
+
+        Raises
+        ------
+        TypeError
+            Always.
+
+        """
+        raise TypeError(
+            "FixedBackgroundEAM owns its native handle and cannot be copied; "
+            "build another evaluator"
+        )
+
+    def __deepcopy__(self, memo: dict) -> FixedBackgroundEAM:
+        """Refuse, as :meth:`__copy__`.
+
+        Raises
+        ------
+        TypeError
+            Always.
+
+        """
+        return self.__copy__()
 
     @classmethod
     def from_config(
@@ -522,15 +635,24 @@ class FixedBackgroundEAM:
         xyz = np.ascontiguousarray(positions, dtype=np.float64)
         if xyz.shape != (len(self.mask), 3):
             raise ValueError("Geometry differs from the EAM instance atom count")
+        # A neighbour list cannot be built on non-finite positions; eam_eval
+        # refuses them itself (_NON_FINITE), as it refuses a non-finite energy
+        # or force. Its other refusals (_INVALID) are misuse and raise.
         if self.handle is None:
+            if not np.isfinite(xyz).all():
+                return self._invalid(xyz, t)
             self._build(xyz)
         energy = ct.c_double()
         forces = np.empty_like(xyz)
         rc = self.lib.eam_eval(self.handle, xyz, ct.byref(energy), forces)
         if rc == _NEEDS_REBUILD:
+            if not np.isfinite(xyz).all():
+                return self._invalid(xyz, t)
             self._rebuild(xyz)
             rc = self.lib.eam_eval(self.handle, xyz, ct.byref(energy), forces)
-        if rc:
+        if rc == _NON_FINITE:
+            return self._invalid(xyz, t)
+        if rc:  # _INVALID, or a status this adapter does not know: never a search's
             raise RuntimeError(f"Rust eam_eval returned {rc}")
         count = self.lib.eam_worker_pairs(self.handle, self._counts, self.threads)
         pairs = self._counts[:count]
@@ -542,6 +664,13 @@ class FixedBackgroundEAM:
         self.stats["force_calls"] += 1
         self.stats["callback_s"] += perf_counter() - t
         return energy.value, forces
+
+    def _invalid(self, xyz: np.ndarray, t: float) -> tuple[float, np.ndarray]:
+        """Return the NaN energy and forces of a geometry with no finite answer."""
+        self.stats["invalid_results"] += 1
+        self.stats["force_calls"] += 1
+        self.stats["callback_s"] += perf_counter() - t
+        return math.nan, np.full_like(xyz, math.nan)
 
 
 def ranks_per_search(world_size: int, n_sessions: int) -> int:

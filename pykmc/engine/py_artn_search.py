@@ -306,6 +306,7 @@ class PyArtnSearchExtension(DimerSearchExtension):
                     delr_sad_thr=delr_sad_thr,
                     minimum=positions,
                     masses=np.full(len(positions), query.mass_amu),
+                    finite_start=True,
                     **refine_options,
                 )
         elif multi_rank:

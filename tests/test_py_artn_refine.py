@@ -307,6 +307,45 @@ def test_retries_draw_fresh_and_a_failed_attempt_retries_for_real() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("source", "value"),
+    [("minimum", np.nan), ("minimum", np.inf), ("e_start", np.nan)],
+    ids=["nan_at_minimum", "inf_at_minimum", "nan_given"],
+)
+def test_a_non_finite_start_energy_fails_a_finite_start_refinement(
+    source: str, value: float
+) -> None:
+    """With ``finite_start`` (the Rust backend), a non-finite start energy fails it.
+
+    The saddle is accepted first; the start energy, given or taken at the
+    minimum, is checked before a barrier is formed.
+
+    Gap: the search checks the energies it takes, but the start energy is
+    outside it; lint runs no code and the ratchet's runs have finite energies.
+    """
+    surface = counting(curved_valley)
+
+    def refusing(x: np.ndarray) -> tuple[float, np.ndarray]:
+        energy, forces = surface(x)
+        return (
+            (value, np.full_like(forces, value))
+            if np.array_equal(x, MINIMUM)
+            else (energy, forces)
+        )
+
+    start = {"minimum": MINIMUM} if source == "minimum" else {"e_start": value}
+    result = py_artn_refine(
+        at_saddle(), OPEN_CELL, NO_PBC, MASK, 0, [7], refusing,
+        finite_start=True, **start, **OPTIONS,
+    )  # fmt: skip
+
+    assert (result.success, result.reason) == (False, "non_finite_force")
+    assert result.barrier is None and result.e_start is None
+    assert result.saddle_positions is None
+    extra = 1 if source == "minimum" else 0
+    assert result.force_calls == surface.count == result.attempts[0].force_calls + extra
+
+
 def test_refine_arguments_are_checked() -> None:
     """Exactly one start energy source, a seed, and no more options than seeds."""
     args = (MINIMUM, OPEN_CELL, NO_PBC, MASK, 0)

@@ -4,7 +4,10 @@ The agreement test needs the library, built with ``PYKMC_BUILD_RUST_EAM=1``,
 and LAMMPS with ``pair_style eam/alloy``. The start-up checks need neither.
 """
 
+import copy
+import os
 import re
+import shutil
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,6 +19,7 @@ from ase.build import bulk
 
 from pykmc.config import Config
 from pykmc.engine import rust_eam
+from pykmc.py_artn import py_artn_search
 
 DATA = Path(__file__).resolve().parents[1] / "data"
 POTENTIAL = DATA / "Ni_v6_2.0_LKBeland2016.eam"  # cutoff 6.5 A
@@ -29,6 +33,16 @@ def _ni(repeat: int = 5, seed: int = 3) -> Atoms:
     rng = np.random.default_rng(seed)
     atoms.positions += rng.uniform(-0.05, 0.05, size=atoms.positions.shape)
     return atoms
+
+
+def _library() -> Path:
+    """The built library; skips only where the file is absent, fails if it is broken."""
+    missing = rust_eam.missing_library_message()
+    if missing and not rust_eam.library_path().is_file():
+        pytest.skip(missing)
+    if missing:  # a file is there but unusable: a broken build, not a skip
+        pytest.fail(missing)
+    return rust_eam.library_path()
 
 
 @dataclass
@@ -55,11 +69,7 @@ def test_rust_matches_lammps_through_list_refreshes_and_rebuilds() -> None:
     Gap: lint runs no code, and the ratchet variant compares step-1 counters
     of a whole run, only where the library is built.
     """
-    missing = rust_eam.missing_library_message()
-    if missing and not rust_eam.library_path().is_file():
-        pytest.skip(missing)
-    if missing:  # a file is there but unusable: a broken build, not a skip
-        pytest.fail(missing)
+    _library()
     lammps = pytest.importorskip("lammps", reason="needs LAMMPS's Python module")
     from mpi4py import MPI
 
@@ -285,3 +295,304 @@ def test_start_up_refuses_what_the_rust_backend_cannot_run(
     with pytest.raises(ValueError) as refusal:
         rust_eam.check_force_backend(config, world_size)
     assert re.search(refused, str(refusal.value), re.S), str(refusal.value)
+
+
+def _evaluator(atoms: Atoms) -> rust_eam.FixedBackgroundEAM:
+    """A Rust evaluator on ``atoms``, its first 40 atoms movable."""
+    movable = np.zeros(len(atoms), dtype=bool)
+    movable[:40] = True
+    return rust_eam.FixedBackgroundEAM(
+        _library(),
+        POTENTIAL,
+        atoms.cell,
+        atoms.pbc,
+        atoms.get_chemical_symbols(),
+        movable,
+    )
+
+
+@pytest.mark.parametrize(
+    ("before", "shift"),
+    [(False, 0.0), (True, 0.0), (True, 0.4)],
+    ids=["first_call", "native_refusal", "past_half_the_skin"],
+)
+def test_rust_refuses_non_finite_positions_as_nan_forces(
+    before: bool, shift: float
+) -> None:
+    """A NaN position gives a NaN energy and forces; the evaluator then goes on.
+
+    ``first_call``: before any neighbour list; ``native_refusal``: eam_eval's
+    NON_FINITE status; ``past_half_the_skin``: another atom moved far enough to
+    need new lists. Python ARTn ends a search on a NaN as non_finite_force, as
+    it does with LAMMPS's forces.
+
+    Gap: lint runs no code, and the ratchet's runs have finite forces.
+    """
+    atoms = _ni()
+    with closing(_evaluator(atoms)) as reference:
+        expected, _ = reference(atoms.positions)
+    broken = atoms.positions.copy()
+    broken[3, 0] = np.nan
+    broken[1] += shift
+    with closing(_evaluator(atoms)) as evaluator:
+        if before:
+            evaluator(atoms.positions)
+        energy, forces = evaluator(broken)
+        again, _ = evaluator(atoms.positions)
+    assert np.isnan(energy)
+    assert np.isnan(forces).all()
+    assert again == expected
+
+
+@pytest.mark.parametrize(
+    ("neighbor_mode", "before"),
+    [("local", False), ("full", True), ("local", True)],
+    ids=["first_call", "full_rebuild", "local_refresh"],
+)
+def test_rust_gives_nan_for_two_atoms_at_one_point(
+    neighbor_mode: str, before: bool
+) -> None:
+    """Two atoms at one point give NaN, on the first call, a rebuild or a refresh.
+
+    ``before``: a finite call first, so the move onto the other atom (past half
+    the skin) rebuilds the evaluator ("full") or refreshes its list ("local").
+    Python ARTn then ends that search as non_finite_force; it never raises.
+
+    Gap: lint runs no code, and the ratchet's runs never put two atoms at one
+    point.
+    """
+    atoms = _ni()
+    movable = np.zeros(len(atoms), dtype=bool)
+    movable[:40] = True
+    broken = atoms.positions.copy()
+    broken[2] = broken[1]
+
+    def evaluator() -> rust_eam.FixedBackgroundEAM:
+        return rust_eam.FixedBackgroundEAM(
+            _library(),
+            POTENTIAL,
+            atoms.cell,
+            atoms.pbc,
+            atoms.get_chemical_symbols(),
+            movable,
+            neighbor_mode=neighbor_mode,
+        )
+
+    with closing(evaluator()) as reference:
+        expected, _ = reference(atoms.positions)
+    with closing(evaluator()) as query:
+        if before:
+            query(atoms.positions)
+        energy, forces = query(broken)
+        again, _ = query(atoms.positions)
+    assert np.isnan(energy) and np.isnan(forces).all()
+    assert again == pytest.approx(expected, abs=1e-9)
+
+
+def test_a_non_finite_rust_evaluation_fails_one_search() -> None:
+    """A Python ARTn search on Rust forces that start non-finite fails, not the run.
+
+    Gap: lint runs no code, and the ratchet's runs have finite forces.
+    """
+    atoms = _ni()
+    start = atoms.positions.copy()
+    start[3, 0] = np.nan
+    with closing(_evaluator(atoms)) as query:
+        result = py_artn_search(
+            start,
+            np.array(atoms.cell),
+            atoms.pbc,
+            query.mask.astype(bool),
+            3,
+            1,
+            query,
+        )
+    assert (result.success, result.reason) == (False, "non_finite_force")
+
+
+class _StatusLibrary:
+    """A stand-in library whose eam_eval returns ``status`` after the first call."""
+
+    def __init__(self, status: int) -> None:
+        self.status, self.calls = status, 0
+
+    def eam_create(self, *_: object) -> int:
+        return 1
+
+    def eam_eval(self, *_: object) -> int:
+        self.calls += 1
+        return 0 if self.calls == 1 else self.status
+
+    def eam_destroy(self, _: object) -> None:
+        pass
+
+    def eam_worker_pairs(self, *_: object) -> int:
+        return 1
+
+
+@pytest.mark.parametrize(
+    ("status", "fails_the_search"),
+    [(3, True), (2, False), (4, False)],
+    ids=["non_finite", "misuse", "unknown"],
+)
+def test_only_a_non_finite_status_fails_one_search(
+    monkeypatch: pytest.MonkeyPatch, status: int, fails_the_search: bool
+) -> None:
+    """eam_eval's NON_FINITE status gives NaN; misuse (a bad pointer, a panic,
+    a lost worker) or an unknown status raises, as it is no search's failure.
+
+    Gap: lint runs no code, the ratchet's runs have finite forces, and the
+    library cannot be made to panic or lose a worker on demand.
+    """
+    library = _StatusLibrary(status)
+    monkeypatch.setattr(rust_eam, "_bind", lambda path: library)
+    atoms = _ni()
+    with closing(
+        rust_eam.FixedBackgroundEAM(
+            "unused",
+            POTENTIAL,
+            atoms.cell,
+            atoms.pbc,
+            atoms.get_chemical_symbols(),
+            np.ones(len(atoms), dtype=bool),
+        )
+    ) as evaluator:
+        evaluator(atoms.positions)
+        if not fails_the_search:
+            with pytest.raises(RuntimeError, match=f"eam_eval returned {status}"):
+                evaluator(atoms.positions)
+            return
+        energy, forces = evaluator(atoms.positions)
+    assert np.isnan(energy) and np.isnan(forces).all()
+
+
+def test_rust_evaluator_refuses_a_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A copy, shallow or deep, is refused: both would free one native handle.
+
+    Gap: lint runs no code, and no run copies an evaluator.
+    """
+    monkeypatch.setattr(rust_eam, "_bind", lambda path: None)
+    atoms = _ni()
+    evaluator = rust_eam.FixedBackgroundEAM(
+        "unused",
+        POTENTIAL,
+        atoms.cell,
+        atoms.pbc,
+        atoms.get_chemical_symbols(),
+        np.ones(len(atoms), dtype=bool),
+    )
+    for duplicate in (copy.copy, copy.deepcopy):
+        with pytest.raises(TypeError, match="cannot be copied"):
+            duplicate(evaluator)
+
+
+def _in_lammps_potentials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A missing path whose basename is in the second $LAMMPS_POTENTIALS directory."""
+    found = tmp_path / "potentials"
+    found.mkdir()
+    shutil.copy(POTENTIAL, found / POTENTIAL.name)
+    path_list = os.pathsep.join([str(tmp_path / "empty"), str(found)])
+    monkeypatch.setenv("LAMMPS_POTENTIALS", path_list)
+    return tmp_path / "elsewhere" / POTENTIAL.name
+
+
+@pytest.mark.parametrize(
+    ("given", "directories", "files", "expected"),
+    [
+        ("pots/Ni.eam", None, ["pots/Ni.eam", "Ni.eam"], "pots/Ni.eam"),
+        ("gone/Ni.eam", None, ["Ni.eam"], "gone/Ni.eam"),
+        ("gone/Ni.eam", "", ["Ni.eam", "pots/Ni.eam"], "Ni.eam"),
+        ("gone/Ni.eam", ":pots", ["Ni.eam", "pots/Ni.eam"], "Ni.eam"),
+        ("gone/Ni.eam", "none:pots//", ["pots/Ni.eam"], "pots/Ni.eam"),
+        ("gone/Ni.eam", "pots:", ["Ni.eam"], "Ni.eam"),
+    ],
+    ids=[
+        "given_opens",
+        "variable_unset",
+        "variable_empty",
+        "empty_entry_first",
+        "trailing_separators",
+        "empty_entry_last",
+    ],
+)
+def test_potential_file_path_searches_as_lammps(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    given: str,
+    directories: str | None,
+    files: list[str],
+    expected: str,
+) -> None:
+    """A potential path resolves to the file LAMMPS's get_potential_file_path opens.
+
+    The ``$LAMMPS_POTENTIALS`` list keeps empty entries, which name the
+    current directory; a directory's trailing separators are dropped.
+
+    Gap: lint runs no code, and the ratchet gives the potential's full path.
+    """
+    monkeypatch.chdir(tmp_path)
+    for name in files:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).touch()
+    if directories is None:
+        monkeypatch.delenv("LAMMPS_POTENTIALS", raising=False)
+    else:
+        monkeypatch.setenv("LAMMPS_POTENTIALS", directories.replace(":", os.pathsep))
+
+    assert rust_eam.potential_file_path(given) == Path(expected)
+
+
+@pytest.mark.parametrize(
+    "potential",
+    [
+        lambda tmp, _: _with_header(tmp, 3, "1 Ni # one element"),
+        lambda tmp, _: _with_header(tmp, 4, "10001 0.002 10001 0.00065 6.5 # grid"),
+        lambda tmp, _: _with_header(tmp, 5, "28 58.710# Ni, no space before it"),
+        _in_lammps_potentials,
+    ],
+    ids=["count_comment", "grid_comment", "element_comment", "lammps_potentials"],
+)
+def test_read_setfl_reads_what_lammps_reads(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    potential,  # noqa: ANN001
+) -> None:
+    """A setfl file LAMMPS reads gives the same table: comments, $LAMMPS_POTENTIALS.
+
+    As LAMMPS's reader, text after a ``#`` past the three comment lines is
+    ignored, and a path that is not a file is looked up by its basename in
+    the ``$LAMMPS_POTENTIALS`` directories.
+
+    Gap: lint runs no code, and the ratchet reads tests/data's potential by its
+    full path, with no comment after the header's comment lines.
+    """
+    expected = rust_eam.read_setfl(POTENTIAL)
+
+    setfl = rust_eam.read_setfl(potential(tmp_path, monkeypatch))
+
+    assert (setfl.elements, setfl.cutoff, setfl.mass) == (
+        expected.elements,
+        expected.cutoff,
+        expected.mass,
+    )
+    for got, want in zip(setfl.table, expected.table, strict=True):
+        np.testing.assert_array_equal(got, want)
+
+
+def test_the_crate_declares_the_rust_version_the_guide_names() -> None:
+    """Cargo.toml's rust-version is the Rust the user guide and setup.py ask for.
+
+    Gap: lint and the ratchet read neither file, and cargo checks rust-version
+    only against the toolchain it runs on.
+    """
+    root = Path(__file__).resolve().parents[2]
+    manifest = (root / "native" / "fixed-background-eam" / "Cargo.toml").read_text()
+    declared = re.findall(r'^rust-version = "([\d.]+)"$', manifest, re.M)
+    guide = re.findall(
+        r"Install Rust ([\d.]+) or later", (root / "docs" / "user_guide.md").read_text()
+    )
+    setup = re.findall(
+        r"Install Rust \(([\d.]+) or later\)", (root / "setup.py").read_text()
+    )
+    assert len(declared) == 1
+    assert guide == setup == declared
