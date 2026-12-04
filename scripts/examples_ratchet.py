@@ -79,16 +79,19 @@ The draws of one step come one after the other from the run's generator, so
 equal time draws mean the selection draw before each was equal too. A part of
 the comparison that cannot be made is reported as missing coverage.
 
-Missing coverage is reported on its own line and makes the exit status 3
-when nothing failed; it is never reported as a pass. It is an entry lacking a
-``CORE_COUNTERS`` value (or every counter), a seeded entry with no kept seed,
-or an event comparison that could not be made (a step value either run lacks
-or prints unreadable). A counter the entry holds but a live run lacks or
-reads as non-finite fails; only ``--dry-check``, whose stored records do not
-hold every counter (``refinements_run`` without the cache), reports such a
-value as missing coverage. A non-core counter the run measured but its entry
-has no value for (``refinements_run``, ``cache_*``) is a note, not gated, and
-leaves the exit status alone.
+In a live check, a counter the entry holds that the run lacks, cannot read
+or reads as non-finite is a failure (exit status 1). Missing coverage is
+reported on its own line and makes the exit status 3 when nothing failed; it
+is never reported as a pass. It is an entry lacking a ``CORE_COUNTERS`` value
+(or every counter), a seeded entry with no kept seed, an event comparison
+that could not be made (a step value either run lacks or prints unreadable,
+or an audit-off run that failed), and, in ``--dry-check`` only, a stored
+record that cannot give a value the entry holds (``refinements_run`` without
+the cache). ``--dry-check`` of an unseeded entry that holds the core counters
+has no stored run to compare: it prints "no stored run record" and counts as
+0. A non-core counter the run measured but its entry has no value for
+(``refinements_run``, ``cache_*``) is a note, not gated, and leaves the exit
+status alone.
 
 ``SKIPPED`` lists entries that are skipped everywhere (default, named,
 ``--all``, ``--update``, ``--dry-check``), with the reason printed. A skip is
@@ -1332,7 +1335,8 @@ def main() -> int:
         "--dry-check",
         action="store_true",
         help="run nothing: compare each stored seed record with its own entry "
-        "under the current gate, and list entries lacking counters",
+        "under the current gate; entries lacking core counters are missing "
+        "coverage, unseeded entries have no stored run to compare",
     )
     args = parser.parse_args()
     args.missing, args.seeded_runs = [], {}

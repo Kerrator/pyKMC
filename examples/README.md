@@ -47,8 +47,9 @@ python -m pytest tests/test_examples_inputs.py
 It checks that every input loads, that the parser ignores none of its keys, that the files it points to exist, that
 this README lists the example, and that `expected_outputs/` was made with the shipped parameters.
 
-The second runs the shipped inputs for 3 KMC steps on 8 MPI ranks and compares each run with
-`scripts/examples_baseline.json`:
+The second runs each entry's input (the shipped input, with a variant's keys set) for 3 KMC steps on as many MPI ranks
+as that input asks for (`n_sessions` + 1: 8 for the shipped inputs, 6 for the variants that set `n_sessions = 5`) and compares each
+run with `scripts/examples_baseline.json`:
 
 ```bash
 python scripts/examples_ratchet.py              # the default entries (the Cu vacancy is skipped, see below)
@@ -62,10 +63,14 @@ refinements succeed clearly less often than in the baseline, or if a counter (st
 force calls per search, refinement and cache counts) is outside its tolerance: the larger of the spread measured over
 the baseline's pooled runs and a fixed floor per counter. This tolerance gate is the verdict on every OS; the platform a
 baseline was recorded on is reported, never used to skip or fail a run. Searches are random, so a failed unseeded
-example is run a second time before the failure counts. An entry without counters, or a comparison that cannot be
-made, is reported as missing coverage (exit status 3), not as a pass; a non-core counter an older entry lacks is only a note. The audit variant's event comparison takes the hop from the selected event in `pykmc.events`: in a basin step that is the event selected before the basin, while `pykmc.out` records the basin exit (no variant turns the basin on). `Cu_fcc_2047at_monovacancy` is skipped
+example is run a second time before the failure counts. A counter the entry holds that a run lacks or cannot read is a
+failure. Missing coverage (exit status 3, never a pass) is an entry lacking a core counter, a seeded entry with no kept
+seed, an audit on/off comparison that cannot be made, and, in `--dry-check` only, a stored record that cannot give a
+value; `--dry-check` of an unseeded entry with counters has no stored run to compare and exits 0. A non-core counter an
+older entry lacks is only a note. The audit variant's event comparison takes the hop from the selected event in `pykmc.events`: in a basin step that is the event selected before the basin, while `pykmc.out` records the basin exit (no variant turns the basin on). `Cu_fcc_2047at_monovacancy` is skipped
 everywhere until Kerrator/ai-workflow-engineering#101 is fixed. After an intended change, `--update` rewrites the
-baseline from two retained runs (two distinct seeds for a seeded variant).
+baseline from at least two retained runs: for a seeded variant, at least two distinct seeds, the declared seeds first
+(a variant declaring three seeds keeps all three). A seeded check runs the first kept seed in that order.
 
 # Nickel systems : 
 
