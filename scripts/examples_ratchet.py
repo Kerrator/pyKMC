@@ -116,6 +116,20 @@ or another first barrier) runs once more: a seeded entry with its next kept
 seed. ``--large`` runs ``large``, the production-size entries, under the full
 verdict. The default is every entry not in ``large``.
 
+``--cores CPUS`` (a list such as ``0-20`` or ``0,2,4-7``) checks the
+selected entries side by side instead of one at a time. Each entry takes as
+many of those CPUs as its input has MPI ranks (``n_sessions`` + 1, or the
+ranks of the variant its ``require.same_events`` names, if more) and is
+checked by a run of this script on that entry alone, so its verdict and its
+output are those of a run one at a time. Entries start longest recorded
+wall time first, whenever enough CPUs are free. On Linux each entry is pinned
+to its CPUs (``taskset``, with ``mpirun --bind-to none``); macOS cannot pin,
+so there the list only bounds how many ranks run at once. The exit status is
+1 if an entry's was anything but 0 or 3, else 3 if one was 3, else 0. A
+packed run holds ``LOCK`` and refuses to start (exit status 2) while another
+holds it, or while the load average over the last minute is above the
+number of CPUs not asked for. ``--update`` runs one at a time.
+
 ``SKIPPED`` lists entries that are skipped everywhere (default, named,
 ``--all``, ``--update``, ``--dry-check``), with the reason printed. A skip is
 not a verdict and leaves the exit status alone: naming only skipped entries
@@ -153,6 +167,7 @@ Usage, from anywhere in the repository::
     python scripts/examples_ratchet.py --update --runs 1 NAME
     python scripts/examples_ratchet.py --strict       # also repeat a seed (diagnostic)
     python scripts/examples_ratchet.py --dry-check    # stored records, no run
+    python scripts/examples_ratchet.py --cores 0-20   # side by side on CPUs 0-20
 
 The runs need LAMMPS, pARTn and as many MPI ranks as the input asks for
 (``n_sessions`` + 1).
@@ -162,14 +177,17 @@ from __future__ import annotations
 
 import argparse
 import configparser
+import fcntl
 import json
 import math
+import os
 import platform
 import shutil
 import statistics
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import yaml
@@ -179,6 +197,8 @@ EXAMPLES = ROOT / "examples"
 BASELINE = Path(__file__).resolve().with_name("examples_baseline.json")
 VARIANTS = Path(__file__).resolve().with_name("ratchet_variants.json")
 SELF = "python scripts/examples_ratchet.py"
+# Held by a packed run (--cores): one per machine
+LOCK = Path("/tmp/pykmc-ratchet.lock")
 
 DEFAULT_STEPS = 3
 DEFAULT_RUNS = 2  # runs (distinct seeds, if seeded) retained in a baseline entry
@@ -352,10 +372,13 @@ def run_example(
     mpirun: str,
     timeout: int,
     seed: int | None = None,
+    cpus: str | None = None,
 ) -> dict:
     """Run one example or variant for ``steps`` steps in ``folder``; return what it did.
 
-    ``seed``, if given, sets ``[Control] seed``.
+    ``seed``, if given, sets ``[Control] seed``. ``cpus``, if given (Linux,
+    one entry of a packed run), pins the run to those CPUs with ``taskset``;
+    ``--bind-to none`` keeps Open MPI from binding the ranks outside them.
     """
     variant = load_variants().get(name, {})
     example = EXAMPLES / variant.get("base", name)
@@ -377,6 +400,8 @@ def run_example(
     ranks = int(parser["Control"].get("n_sessions", "1")) + 1
 
     command = [mpirun, "-n", str(ranks), sys.executable, "-c"]
+    if cpus:
+        command = ["taskset", "-c", cpus, mpirun, "--bind-to", "none", *command[1:]]
     command += [BOOTSTRAP.format(root=str(ROOT)), "-in", "input.in"]
     problems = []
     with (
@@ -1329,7 +1354,9 @@ def check_seeded(
     seed = next(iter(kept))
     steps = baseline["steps"]
     folder = scratch / f"{name}_seed{seed}"
-    result = run_example(name, steps, folder, args.mpirun, args.timeout, int(seed))
+    result = run_example(
+        name, steps, folder, args.mpirun, args.timeout, int(seed), args.pin
+    )
     args.seeded_runs[(name, int(seed), steps)] = result
     problems = result["problems"] or compare(result, baseline)
     expected = baseline.get("counters", {})
@@ -1350,6 +1377,7 @@ def check_seeded(
             args.mpirun,
             args.timeout,
             int(seed),
+            args.pin,
         )
         differences = record_differences(record(result), record(repeat))
         print(
@@ -1434,7 +1462,9 @@ def same_events(
     if sibling is None:
         print(f"    running {other}, seed {seed}, to compare the events with")
         folder = scratch / f"{other}_seed{seed}_for_{name}"
-        sibling = run_example(other, steps, folder, args.mpirun, args.timeout, seed)
+        sibling = run_example(
+            other, steps, folder, args.mpirun, args.timeout, seed, args.pin
+        )
         args.seeded_runs[(other, seed, steps)] = sibling
     where = f"{other}, seed {seed}"
     if sibling["problems"]:
@@ -1463,7 +1493,9 @@ def check(
         return check_seeded(name, baseline, scratch, args)
     for again in ("", "_again"):
         folder = scratch / (name + again)
-        result = run_example(name, baseline["steps"], folder, args.mpirun, args.timeout)
+        result = run_example(
+            name, baseline["steps"], folder, args.mpirun, args.timeout, None, args.pin
+        )
         crashed = bool(result["problems"]) and not result.get("no_events")
         problems = result["problems"] or compare(result, baseline)
         expected = baseline.get("counters", {})
@@ -1498,7 +1530,13 @@ def smoke_check(
     for again, seed in enumerate(tries):
         label = name + ("" if seed is None else f"_seed{seed}") + ("_again" * again)
         result = run_example(
-            name, baseline["steps"], scratch / label, args.mpirun, args.timeout, seed
+            name,
+            baseline["steps"],
+            scratch / label,
+            args.mpirun,
+            args.timeout,
+            seed,
+            args.pin,
         )
         barrier = [] if result["problems"] else barrier_problems(result, baseline)
         problems = result["problems"] or barrier
@@ -1537,6 +1575,132 @@ def exit_status(failed: bool, missing: list[str]) -> int:
         for line in missing:
             print(f"    {line}")
     return 1 if failed else 3 if missing else 0
+
+
+def cpu_list(text: str) -> list[int]:
+    """Parse a CPU list such as ``0-20`` or ``0,2,4-7``."""
+    cpus = []
+    for part in text.split(","):
+        first, _, last = part.partition("-")
+        cpus += range(int(first), int(last or first) + 1)
+    return sorted(set(cpus))
+
+
+def input_ranks(name: str) -> int:
+    """Return the MPI ranks a run of ``name`` takes: ``n_sessions`` + 1 of its input."""
+    variant = load_variants().get(name, {})
+    parser = configparser.ConfigParser()
+    parser.optionxform = str
+    parser.read(input_file(EXAMPLES / variant.get("base", name)))
+    set_keys(parser, variant.get("set", {}))
+    return int(parser["Control"].get("n_sessions", "1")) + 1
+
+
+def take_lock():
+    """Hold ``LOCK`` for this process and return its file, or None if another holds it.
+
+    The lock goes when the process ends, however it ends.
+    """
+    handle = LOCK.open("a+")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.seek(0)
+        print(
+            f"not started: another packed ratchet holds {LOCK} ({handle.read().strip()})"
+        )
+        return None
+    handle.truncate(0)
+    handle.write(f"pid {os.getpid()}: {' '.join(sys.argv)}\n")
+    handle.flush()
+    return handle
+
+
+def load_problem(cores: int) -> str | None:
+    """Say why the machine is too busy to give runs ``cores`` CPUs, or None.
+
+    Busy is a load average over the last minute above the CPUs not asked for.
+    """
+    load, total = os.getloadavg()[0], os.cpu_count() or 1
+    if load <= total - cores:
+        return None
+    return (
+        f"load average {load:.1f} over the last minute, above the "
+        f"{total - cores} of {total} CPUs that --cores leaves free"
+    )
+
+
+def packed(names: list[str], entries: dict[str, dict], args: argparse.Namespace) -> int:
+    """Check ``names`` side by side on ``args.cores``; return the exit status.
+
+    Each entry is checked by a run of this script on that entry alone, with
+    its share of the CPUs, and its output is printed when it ends.
+    """
+    need = {}
+    for name in names:
+        same = load_variants().get(name, {}).get("require", {}).get("same_events")
+        others = [same["entry"]] if same else []
+        need[name] = max(input_ranks(n) for n in [name, *others])
+    if args.cores[-1] >= (os.cpu_count() or 1):
+        print(f"--cores names CPU {args.cores[-1]}; this machine has {os.cpu_count()}")
+        return 2
+    too_big = sorted(n for n in names if need[n] > len(args.cores))
+    if too_big:
+        print(f"--cores gives {len(args.cores)} CPUs, too few for {too_big}")
+        return 2
+    pin = platform.system() == "Linux"
+    if pin and not shutil.which("taskset"):
+        print("not started: Linux pins with taskset, which is not installed")
+        return 2
+    lock = take_lock()  # held until this function returns
+    if lock is None:
+        return 2
+    busy = load_problem(len(args.cores))
+    if busy:
+        print(f"not started: {busy}")
+        return 2
+    if not pin:
+        print(
+            f"{platform.system()} cannot pin MPI ranks: the entries share the "
+            "CPUs, and --cores only bounds how many ranks run at once"
+        )
+    free, running, codes = list(args.cores), [], {}
+    pending = sorted(names, key=lambda n: -(entries[n].get("wall_seconds") or 0))
+    began = time.monotonic()
+    while pending or running:
+        for name in list(pending):
+            if need[name] > len(free):
+                continue
+            cpus, free = free[: need[name]], free[need[name] :]
+            command = [sys.executable, str(Path(__file__).resolve()), name]
+            command += ["--mpirun", args.mpirun, "--timeout", str(args.timeout)]
+            command += ["--smoke"] * args.smoke + ["--strict"] * args.strict
+            command += ["--keep", str(args.keep / name)] if args.keep else []
+            command += ["--pin", ",".join(map(str, cpus))] if pin else []
+            out = tempfile.TemporaryFile("w+")
+            process = subprocess.Popen(command, stdout=out, stderr=subprocess.STDOUT)
+            running.append((process, name, cpus, time.monotonic(), out))
+            pending.remove(name)
+        time.sleep(1)
+        for item in [item for item in running if item[0].poll() is not None]:
+            process, name, cpus, start, out = item
+            running.remove(item)
+            free = sorted(free + cpus)
+            codes[name] = process.returncode
+            out.seek(0)
+            where = f"CPUs {','.join(map(str, cpus))}" if pin else f"{len(cpus)} CPUs"
+            seconds = time.monotonic() - start
+            print(f"\n--- {name}: {need[name]} ranks, {where}, {seconds:.0f} s")
+            print(out.read(), end="", flush=True)
+            out.close()
+    verdicts = {0: "ok", 1: "FAILED", 3: "MISSING COVERAGE"}
+    print(f"\nPacked on {len(args.cores)} CPUs: {time.monotonic() - began:.0f} s")
+    for name in names:
+        verdict = verdicts.get(codes[name], f"FAILED (exit status {codes[name]})")
+        print(f"    {name}: {verdict}")
+    if any(code not in (0, 3) for code in codes.values()):
+        return 1
+    return 3 if 3 in codes.values() else 0
 
 
 def record_result(item: dict, seed: str, steps: int) -> dict:
@@ -1681,7 +1845,18 @@ def main() -> int:
         "under the current gate; entries lacking core counters are missing "
         "coverage, unseeded entries have no stored run to compare",
     )
+    parser.add_argument(
+        "--cores",
+        type=cpu_list,
+        help="check the entries side by side on these CPUs, e.g. 0-20 or 0,2,4-7: "
+        "Linux pins each entry to its share, macOS only bounds the ranks; behind a "
+        "lock and a load check",
+    )
+    # One entry's CPUs, passed by --cores to the run that checks that entry
+    parser.add_argument("--pin", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.cores and args.update:
+        parser.error("--cores checks entries; --update runs one at a time")
     args.missing, args.seeded_runs = [], {}
 
     data = json.loads(BASELINE.read_text())
@@ -1708,6 +1883,8 @@ def main() -> int:
         return 2
     if args.dry_check:
         return dry_check(names, entries)
+    if args.cores:
+        return packed(names, entries, args)
 
     scratch = args.keep or Path(tempfile.mkdtemp(prefix="pykmc-examples-"))
     failed = differs = False
