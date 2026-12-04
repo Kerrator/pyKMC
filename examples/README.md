@@ -51,13 +51,21 @@ The second runs the shipped inputs for 3 KMC steps on 8 MPI ranks and compares e
 `scripts/examples_baseline.json`:
 
 ```bash
-python scripts/examples_ratchet.py          # the four single-vacancy examples, about one minute
-python scripts/examples_ratchet.py --all    # adds the two self-interstitial examples, about four minutes
+python scripts/examples_ratchet.py              # the default entries (the Cu vacancy is skipped, see below)
+python scripts/examples_ratchet.py --all        # every baseline entry, variants included
+python scripts/examples_ratchet.py --strict     # also repeat each seeded run once: a diagnostic, no verdict
+python scripts/examples_ratchet.py --dry-check  # run nothing: stored seed records against their own entries
 ```
 
-A run fails if it does not finish, if its first selected barrier is not the baseline one, or if its event searches or
-refinements succeed clearly less often than in the baseline. Searches are random, so a failed example is run a second
-time before the failure counts. After an intended change, `--update` rewrites the baseline from three runs.
+A run fails if it does not finish, if its first selected barrier is not the baseline one, if its event searches or
+refinements succeed clearly less often than in the baseline, or if a counter (step-1 energy, k_tot/k_evt, Nmoved, drmax,
+force calls per search, refinement and cache counts) is outside its tolerance: the larger of the spread measured over
+the baseline's pooled runs and a fixed floor per counter. This tolerance gate is the verdict on every OS; the platform a
+baseline was recorded on is reported, never used to skip or fail a run. Searches are random, so a failed unseeded
+example is run a second time before the failure counts. An entry without counters, or a comparison that cannot be
+made, is reported as missing coverage (exit status 3), not as a pass. `Cu_fcc_2047at_monovacancy` is skipped
+everywhere until Kerrator/ai-workflow-engineering#101 is fixed. After an intended change, `--update` rewrites the
+baseline from two retained runs (two distinct seeds for a seeded variant).
 
 # Nickel systems : 
 
