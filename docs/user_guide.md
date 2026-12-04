@@ -435,8 +435,9 @@ refine_style = py_artn
 EAM evaluator written in Rust and shipped with pyKMC (`native/fixed-background-eam`), instead of a LAMMPS
 instance. It runs on one core unless `PYKMC_RUST_EAM_THREADS` asks for more (below). The default, `lammps`, leaves everything as it was. With `rust`:
 
-- The Python ARTn search (`style = py_artn`) and the Python ARTn refinement (`refine_style = py_artn`), including
-  the minimum's energy that the refined barrier is measured from, use the Rust evaluator. The refinement's
+- The Python ARTn search (`style = py_artn`) and the Python ARTn refinement (`refine_style = py_artn`) use the
+  Rust evaluator, and on the full system so does the minimum's energy that the refined barrier is measured from
+  (on the active volume that energy, `E_init`, comes from LAMMPS: see below). The refinement's
   pre-relaxation, the first minimization, event execution and everything else stay on LAMMPS.
 - On the full system (`py_artn_forces = full`, or the active volume off), the atoms a search may not move (beyond
   `rmov` with the active volume on, and `[frozen_atoms]`) are a fixed background: they get zero force and never
@@ -455,7 +456,7 @@ instance. It runs on one core unless `PYKMC_RUST_EAM_THREADS` asks for more (bel
   non-finite energy or force.
 - The evaluator runs on one core by default. The optional environment variable `PYKMC_RUST_EAM_THREADS` gives
   it more force workers: a positive integer from 1 to 1024; unset means 1, and an empty, non-integer or larger
-  value is refused at start-up. The summation order does not depend on the worker count. It is not an
+  value is refused when the first Rust evaluator is built (the first Rust search or refinement). The summation order does not depend on the worker count. It is not an
   input key and is not written to `pykmc.log`.
 
 The library is not built by default: `pip install` needs no Rust unless you ask for it. To build it:

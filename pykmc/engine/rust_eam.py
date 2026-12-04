@@ -768,9 +768,11 @@ def check_force_backend(config: Any, world_size: int) -> None:
     well-formed potential file in metal units (:func:`read_setfl`); one
     species in the potential file and in the initial configuration, the
     potential's element; a fully periodic orthorhombic cell; the cutoff plus
-    :data:`SKIN` under half the shortest box length; that the library
-    loads and exports what the adapter calls (:func:`missing_library_message`);
-    and ``PYKMC_RUST_EAM_THREADS``, if set (:func:`threads_from_environment`).
+    :data:`SKIN` under half the shortest box length; and that the library
+    loads and exports what the adapter calls (:func:`missing_library_message`).
+    ``PYKMC_RUST_EAM_THREADS`` is not checked here: it is read where each
+    evaluator is built (:meth:`FixedBackgroundEAM.from_config`), so a value
+    set on one rank only cannot make one rank fail before the others.
 
     Parameters
     ----------
@@ -837,4 +839,3 @@ def check_force_backend(config: Any, world_size: int) -> None:
     missing = missing_library_message()
     if missing is not None:
         raise ValueError(missing)
-    threads_from_environment()
