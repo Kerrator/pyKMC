@@ -23,6 +23,7 @@ from .result import (
     RefinementsInfo,
     EventRefinementOutput,
 )
+import ase.geometry
 import numpy as np
 from ase.io import write
 from ase import Atoms
@@ -30,6 +31,7 @@ from .algorithms import rejection_free
 import sys
 import pandas as pd
 import pickle
+from scipy.spatial import cKDTree
 from .initializer import Initializer
 from .info_simulation import (
     event_search_log_line,
@@ -42,10 +44,10 @@ from .info_simulation import (
     info_basin_events,
 )
 from .eventsearch import EventSearch
-from .refinement import Refinement, refine_seed_stream
+from .refinement import Refinement, map_reference_event, refine_seed_stream
 from .log import Colors
 import time
-from .utils import per_atom_displacement
+from .utils import compute_delr, per_atom_displacement
 import copy
 from .basins.detection import DetectorThreshold
 from .basins import BasinsGenericEvents
@@ -440,12 +442,21 @@ class KMC:
                 # Basin super-event spans many atoms; recycling is deferred (the
                 # prune below runs with the recycler detached).
                 prune_detach_recycler = True
+                if self.event_cache is not None and self.event_cache.reverse:
+                    self.event_cache.reverse_not_stored("basin")
             else:
+                initial_energy = self.total_energy
                 self.system.update_positions(
                     result_reconstruction.ok_value().min2_positions
                 )
                 self.total_energy = result_reconstruction.ok_value().min2_etot
                 prune_detach_recycler = False
+                if self.event_cache is not None and self.event_cache.reverse:
+                    self._store_reverse_event(
+                        active_table.table.loc[idx_selected_event],
+                        step_start_positions,
+                        initial_energy,
+                    )
             total_time += delta_t * 10**-12  # time is in seconds
 
             # Atomic displacements since the previous step
@@ -975,6 +986,120 @@ class KMC:
                 new_positions=outer_initial_positions, atom_idx=outer_atoms
             )
         return result
+
+    def _store_reverse_event(
+        self,
+        executed: pd.Series,
+        initial_positions: np.ndarray,
+        initial_energy: float,
+    ) -> None:
+        """Give the event cache the reverse of the event just executed.
+
+        The system is at the new minimum. The reverse event starts there,
+        passes the executed event's saddle and ends at `initial_positions`; its
+        barrier is the executed row's less the energy difference of the two
+        minima. It is stored as the next step will look it up: under the
+        executed row's backward reference row (`idx_backward`), at the atom
+        that moves the most from the new minimum to the saddle, with the
+        symmetric copy whose final positions are `initial_positions`.
+
+        The executed row must have been refined in this step. With
+        `[EventCache] reverse_from_hits` a row that was a cache hit gives a
+        reverse as well, stored with the source ``reverse_hit``: its barrier
+        starts from the cached one, so it carries the error of that hit.
+
+        Nothing is stored, and the case is counted, when the executed row is
+        neither of those (``unrefined``); when the backward row is not
+        identified: the row or its backward row is gone (``no_row``), the
+        backward row does not register at that atom or none of its copies leads
+        back within `[PSR] matching_score_thr` (``no_match``), or more than one
+        does (``ambiguous``); and when the reverse barrier is further from the
+        backward row's than `refined_energy_thr` (``energy``), as a refined
+        event is not stored then either. A row that is its own `idx_backward`
+        is tried like any other, so one that is not its own reverse gives
+        ``energy`` or ``no_match``.
+
+        Parameters
+        ----------
+        executed : pd.Series
+            The executed row of the active table.
+        initial_positions : np.ndarray
+            The minimum the event was executed from, full system, (N, 3).
+        initial_energy : float
+            Its energy, eV.
+
+        """
+        cache = self.event_cache
+        if executed.at["refined"] == "T":
+            source = "reverse"
+        elif executed.at["refined"] == "C" and cache.reverse_from_hits:
+            source = "reverse_hit"
+        else:
+            cache.reverse_not_stored("unrefined")
+            return
+        table = self.reference_table.table
+        row = table[table["idx_ref"] == executed.at["num_reference_event"]]
+        if len(row) > 0:
+            row = table[table["idx_ref"] == row["idx_backward"].iloc[0]]
+        if len(row) == 0:
+            cache.reverse_not_stored("no_row")
+            return
+        backward = row.iloc[0]
+        barrier = executed.at["energy_barrier"] - (self.total_energy - initial_energy)
+        if (
+            abs(barrier - backward.at["energy_barrier"])
+            > self.config.eventsearch.refined_energy_thr
+        ):
+            cache.reverse_not_stored("energy")
+            return
+
+        # The saddle, full system: the row holds it on the rcut atoms and on
+        # the atoms outside rcut that it displaces.
+        positions, cell = self.system.positions, self.system.cell
+        saddle = initial_positions.copy()
+        saddle[executed.at["neighbors"]] = executed.at["saddle_positions"]
+        outer_atoms = executed.get("outer_atoms")
+        if isinstance(outer_atoms, np.ndarray) and len(outer_atoms) > 0:
+            saddle[outer_atoms] = (
+                initial_positions[outer_atoms]
+                + executed.at["outer_saddle_displacements"]
+            )
+        saddle_displacements, lengths = ase.geometry.find_mic(
+            saddle - positions, cell, pbc=True
+        )
+        atom = int(np.argmax(lengths))
+        # Its rcut atoms at the new minimum, as NeighborsList finds them
+        box = [cell[0][0], cell[1][1], cell[2][2]]
+        neighbors = np.asarray(
+            cKDTree(positions, boxsize=box).query_ball_point(
+                positions[atom], self.config.atomicenvironment.rcut
+            ),
+            dtype=int,
+        )
+        mapped = map_reference_event(
+            self.config, positions, self.system.types, cell, neighbors, atom, backward
+        )
+        leads_back = []
+        if mapped is not None:
+            mapped_initial, finals = mapped
+            leads_back = [
+                final
+                for final in finals
+                if compute_delr(initial_positions[neighbors], final, cell)
+                <= self.config.psr.matching_score_thr
+            ]
+        if len(leads_back) != 1:
+            cache.reverse_not_stored("ambiguous" if leads_back else "no_match")
+            return
+        cache.store(
+            int(backward.at["idx_ref"]),
+            cache.sphere(positions, self.system.types, atom),
+            neighbors,
+            leads_back[0] - mapped_initial,
+            saddle_displacements,
+            barrier,
+            source=source,
+        )
 
     def _apply_event(
         self, idx_selected_event: int, active_table: ActiveEventTable

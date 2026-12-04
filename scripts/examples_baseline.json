@@ -707,6 +707,230 @@
         }
       }
     },
+    "Fe_bcc_1999at_monovacancy+py_artn+event_cache+reverse+audit": {
+      "steps": 3,
+      "runs": 3,
+      "first_barrier": 0.6494,
+      "searches": 210,
+      "search_successes": 153,
+      "refinements": 210,
+      "refinement_successes": 210,
+      "counters": {
+        "energy_1": {
+          "value": -8019.2334895,
+          "tolerance": 1e-06,
+          "runs": 3
+        },
+        "k_ratio_1": {
+          "value": 8.000007,
+          "tolerance": 0.0001,
+          "runs": 3
+        },
+        "nmoved_1": {
+          "value": 10,
+          "tolerance": 0,
+          "runs": 3
+        },
+        "drmax_1": {
+          "value": 1.17,
+          "tolerance": 0.01,
+          "runs": 3
+        },
+        "force_calls_per_search": {
+          "value": 509.83,
+          "tolerance": 80.506174,
+          "runs": 3
+        },
+        "refinement_attempts": {
+          "value": 62,
+          "tolerance": 41.569219,
+          "runs": 3
+        },
+        "refinements_run": {
+          "value": 9,
+          "tolerance": 0.0,
+          "runs": 3
+        },
+        "cache_hits": {
+          "value": 9,
+          "tolerance": 0.0,
+          "runs": 3
+        },
+        "cache_misses": {
+          "value": 9,
+          "tolerance": 0.0,
+          "runs": 3
+        },
+        "cache_worst_audit_error": {
+          "value": 1.6e-06,
+          "tolerance": 0.0001,
+          "runs": 3
+        }
+      },
+      "wall_seconds": 23.8,
+      "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 6 ranks",
+      "seeds": {
+        "2": {
+          "exact": true,
+          "first_barrier": 0.6494,
+          "record": {
+            "rows": [
+              "1 1.937179e-04 1.937179e-04 -8019.2334895 0.6494328 0 1.230283e-10 9.842290e-10 1.17 2.09 10",
+              "2 6.481607e-12 1.937179e-04 -8019.7863369 0.0965843 1 2.384811e-01 4.769512e-01 1.17 2.09 10",
+              "3 1.328147e-03 1.521865e-03 -8019.2334894 0.6494328 0 1.230286e-10 9.842290e-10 1.17 2.09 10"
+            ],
+            "searches": 70,
+            "search_successes": 51,
+            "refinements": 86,
+            "refinement_successes": 86,
+            "force_calls": 35688,
+            "cache": {
+              "hits": 9,
+              "misses": 9,
+              "stored": 9,
+              "stored_outer_dropped": 9,
+              "not_stored_outside": 0,
+              "not_stored_duplicate": 0,
+              "not_stored_full": 0,
+              "failed_cached": 0,
+              "purged": 0,
+              "audited": 9,
+              "audit_failed": 0,
+              "hits_after_step_1": 9,
+              "worst_audit_error": 1.074718966265209e-06,
+              "entries": 10,
+              "largest_outside_displacement": 0.006897,
+              "hits_reverse": 1,
+              "reverse_stored": 1,
+              "reverse_stored_outer_dropped": 1,
+              "reverse_not_stored_outside": 0,
+              "reverse_not_stored_duplicate": 1,
+              "reverse_not_stored_full": 0,
+              "reverse_not_stored_no_row": 0,
+              "reverse_not_stored_no_match": 0,
+              "reverse_not_stored_ambiguous": 0,
+              "reverse_not_stored_energy": 0,
+              "reverse_not_stored_unrefined": 1,
+              "reverse_not_stored_basin": 0,
+              "reverse_hits_by_step": [
+                0,
+                1,
+                0
+              ],
+              "worst_reverse_audit_error": 1.074718966265209e-06
+            },
+            "refinements_run": 9
+          },
+          "kept": true
+        },
+        "3": {
+          "exact": true,
+          "first_barrier": 0.6494,
+          "record": {
+            "rows": [
+              "1 9.177105e-04 9.177105e-04 -8019.2334895 0.6494324 2 1.230305e-10 9.842428e-10 1.17 2.09 10",
+              "2 7.563684e-12 9.177105e-04 -8019.7863369 0.0965834 3 2.384899e-01 4.769643e-01 1.17 2.09 10",
+              "3 3.215609e-04 1.239271e-03 -8019.2334894 0.6494325 2 1.230300e-10 9.842428e-10 1.17 2.09 10"
+            ],
+            "searches": 70,
+            "search_successes": 50,
+            "refinements": 62,
+            "refinement_successes": 62,
+            "force_calls": 32441,
+            "cache": {
+              "hits": 9,
+              "misses": 9,
+              "stored": 9,
+              "stored_outer_dropped": 9,
+              "not_stored_outside": 0,
+              "not_stored_duplicate": 0,
+              "not_stored_full": 0,
+              "failed_cached": 0,
+              "purged": 0,
+              "audited": 9,
+              "audit_failed": 0,
+              "hits_after_step_1": 9,
+              "worst_audit_error": 1.5997502487152815e-06,
+              "entries": 10,
+              "largest_outside_displacement": 0.006864,
+              "hits_reverse": 1,
+              "reverse_stored": 1,
+              "reverse_stored_outer_dropped": 1,
+              "reverse_not_stored_outside": 0,
+              "reverse_not_stored_duplicate": 1,
+              "reverse_not_stored_full": 0,
+              "reverse_not_stored_no_row": 0,
+              "reverse_not_stored_no_match": 0,
+              "reverse_not_stored_ambiguous": 0,
+              "reverse_not_stored_energy": 0,
+              "reverse_not_stored_unrefined": 1,
+              "reverse_not_stored_basin": 0,
+              "reverse_hits_by_step": [
+                0,
+                1,
+                0
+              ],
+              "worst_reverse_audit_error": 1.5997502487152815e-06
+            },
+            "refinements_run": 9
+          },
+          "kept": true
+        },
+        "1": {
+          "exact": true,
+          "first_barrier": 0.6494,
+          "record": {
+            "rows": [
+              "1 7.620105e-04 7.620105e-04 -8019.2334895 0.6494328 1 1.230283e-10 9.842273e-10 1.17 2.09 10",
+              "2 1.164223e-12 7.620105e-04 -8019.7863368 0.0965855 2 2.384701e-01 4.769568e-01 1.17 2.09 10",
+              "3 2.072996e-03 2.835006e-03 -8019.2334894 0.6494328 1 1.230285e-10 9.842273e-10 1.17 2.09 10"
+            ],
+            "searches": 70,
+            "search_successes": 52,
+            "refinements": 62,
+            "refinement_successes": 62,
+            "force_calls": 35701,
+            "cache": {
+              "hits": 9,
+              "misses": 9,
+              "stored": 9,
+              "stored_outer_dropped": 9,
+              "not_stored_outside": 0,
+              "not_stored_duplicate": 0,
+              "not_stored_full": 0,
+              "failed_cached": 0,
+              "purged": 0,
+              "audited": 9,
+              "audit_failed": 0,
+              "hits_after_step_1": 9,
+              "worst_audit_error": 1.7658539945841767e-06,
+              "entries": 10,
+              "largest_outside_displacement": 0.006843,
+              "hits_reverse": 1,
+              "reverse_stored": 1,
+              "reverse_stored_outer_dropped": 1,
+              "reverse_not_stored_outside": 0,
+              "reverse_not_stored_duplicate": 0,
+              "reverse_not_stored_full": 0,
+              "reverse_not_stored_no_row": 0,
+              "reverse_not_stored_no_match": 0,
+              "reverse_not_stored_ambiguous": 0,
+              "reverse_not_stored_energy": 0,
+              "reverse_not_stored_unrefined": 2,
+              "reverse_not_stored_basin": 0,
+              "reverse_hits_by_step": [
+                0,
+                1,
+                0
+              ],
+              "worst_reverse_audit_error": 1.7658539945841767e-06
+            },
+            "refinements_run": 9
+          },
+          "kept": true
+        }
+      }
+    },
     "Fe_bcc_6746at_bivacancies+py_artn": {
       "steps": 3,
       "runs": 1,

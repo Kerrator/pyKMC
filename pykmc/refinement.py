@@ -52,6 +52,85 @@ def draw_refine_seeds(seed_stream: np.random.Generator, config: Config) -> list[
     ]
 
 
+def map_reference_event(
+    config: Config,
+    positions: np.ndarray,
+    types: Any,
+    cell: Any,
+    neighbors: np.ndarray,
+    at_idx: int,
+    dfevent: pd.Series,
+) -> Optional[tuple[np.ndarray, list[np.ndarray]]]:
+    """Map a reference event onto a site, as :meth:`Refinement.refine_single` does.
+
+    Parameters
+    ----------
+    config : Config
+        The run's configuration.
+    positions, types, cell
+        The system at the minimum the event starts from.
+    neighbors : np.ndarray
+        The rcut atoms of `at_idx`.
+    at_idx : int
+        The site: the atom that takes the reference's move atom.
+    dfevent : pd.Series
+        The reference event.
+
+    Returns
+    -------
+    Optional[tuple[np.ndarray, list[np.ndarray]]]
+        The reference's initial positions on the site, and the final positions
+        of each symmetric copy, both in the order of `neighbors`. None if the
+        reference does not register onto the site.
+
+    """
+    neighbors = np.asarray(neighbors, dtype=int)
+    initial = dfevent.at["initial_positions"]
+    if len(initial) != len(neighbors):
+        return None
+    coords = geometry.unwrap_relative_to(positions[neighbors], positions[at_idx], cell)
+    if config.atomicenvironment.atom_coloring_mode == "full":
+        site_types = list(np.array(types)[neighbors])
+        reference_types = list(dfevent.at["types"])
+    else:
+        site_types = reference_types = ["X"] * len(coords)
+    result_psr = PointSetRegistration.create(
+        config.psr.style, config=config.ira
+    ).match_and_check(
+        len(coords),
+        site_types,
+        coords,
+        len(initial),
+        reference_types,
+        initial,
+        config.psr.matching_score_thr,
+        candidate1=int(np.flatnonzero(neighbors == at_idx)[0]),
+        candidate2=int(dfevent.at["move_atom_idx"]),
+    )
+    if not result_psr.is_ok():
+        return None
+    psr = result_psr.ok_value()
+
+    def onto_site(reference_positions: np.ndarray) -> np.ndarray:
+        return geometry.transform_positions(
+            reference_positions,
+            psr.rotation_matrix,
+            psr.translation_matrix,
+            psr.permutation_matrix,
+        )
+
+    displacement = dfevent.at["final_positions"] - initial
+    finals = [
+        onto_site(
+            initial + geometry.transform_positions(displacement, sym_matrix, 0, perm)
+        )
+        for sym_matrix, perm in zip(
+            dfevent.at["sym_matrix"], dfevent.at["sym_perm"], strict=False
+        )
+    ]
+    return onto_site(initial.copy()), finals
+
+
 def submit_py_artn_refine(
     manager: Manager,
     config: Config,
