@@ -79,6 +79,14 @@ MINIMUM_IMAGE_CASES = {
             [np.nextafter(-5.0, 0.0), 0, 1],
             [np.nextafter(-5.0, 0.0), 0, 1],
         ),
+        # The same near tie one cell further out, where ASE also rounds to the
+        # longer image.
+        (
+            [[10, 0, 0], [3, 12, 0], [0, 0, 13]],
+            True,
+            [np.nextafter(-15.0, 0.0), 0, 1],
+            [np.nextafter(-15.0, 0.0) + 10, 0, 1],
+        ),
     ],
     ids=[
         "rectangular",
@@ -88,6 +96,7 @@ MINIMUM_IMAGE_CASES = {
         "unreduced",
         "tilted-vacuum",
         "near-tie",
+        "near-tie-far",
     ],
 )
 def test_unwrap_preserves_catalogue_ties_and_unique_shortest_images(
