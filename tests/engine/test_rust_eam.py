@@ -652,3 +652,102 @@ def test_the_crate_declares_the_rust_version_the_guide_names() -> None:
     )
     assert len(declared) == 1
     assert guide == setup == declared
+
+
+@pytest.mark.parametrize(
+    ("value", "workers"),
+    [
+        (None, 1),
+        ("1", 1),
+        ("2", 2),
+        ("4", 4),
+        ("8", 8),
+        (" 4\n", 4),
+        ("0", None),
+        ("-1", None),
+        ("abc", None),
+        ("1.5", None),
+        ("", None),
+        ("   ", None),
+    ],
+    ids=[
+        "unset",
+        "one",
+        "two",
+        "four",
+        "eight",
+        "padded",
+        "zero",
+        "negative",
+        "word",
+        "decimal",
+        "empty",
+        "blank",
+    ],
+)
+def test_threads_variable_is_a_positive_integer_and_unset_means_one(
+    monkeypatch: pytest.MonkeyPatch, value: str | None, workers: int | None
+) -> None:
+    """PYKMC_RUST_EAM_THREADS: unset is 1; empty or not a positive int is refused.
+
+    Gap: lint runs no code, and the ratchet runs with the variable unset.
+    """
+    if value is None:
+        monkeypatch.delenv(rust_eam.THREADS_VARIABLE, raising=False)
+    else:
+        monkeypatch.setenv(rust_eam.THREADS_VARIABLE, value)
+    if workers is not None:
+        assert rust_eam.threads_from_environment() == workers
+        return
+    with pytest.raises(ValueError) as refusal:
+        rust_eam.threads_from_environment()
+    message = str(refusal.value)
+    assert "PYKMC_RUST_EAM_THREADS must be a positive integer" in message
+    assert repr(value) in message
+
+
+@pytest.mark.parametrize("workers", [1, 2, 4, 8])
+def test_from_config_runs_the_variables_workers_with_the_serial_numbers(
+    monkeypatch: pytest.MonkeyPatch, workers: int
+) -> None:
+    """from_config runs PYKMC_RUST_EAM_THREADS workers, with the one-worker numbers.
+
+    Skips only where the library file is absent; a file that does not load fails.
+
+    Gap: lint runs no code, and the ratchet runs with the variable unset, so
+    it never reaches a worker count other than one.
+    """
+    missing = rust_eam.missing_library_message()
+    if missing and not rust_eam.library_path().is_file():
+        pytest.skip(missing)
+    if missing:  # a file is there but unusable: a broken build, not a skip
+        pytest.fail(missing)
+    atoms = _ni()
+    offsets = atoms.positions - atoms.positions[100]
+    offsets -= atoms.cell.lengths() * np.rint(offsets / atoms.cell.lengths())
+    movable = np.linalg.norm(offsets, axis=1) < 6.0
+    x = atoms.positions + np.where(movable[:, None], [0.1, 0.02, 0.0], 0.0)
+
+    def evaluate() -> tuple[rust_eam.FixedBackgroundEAM, float, np.ndarray]:
+        evaluator = rust_eam.FixedBackgroundEAM.from_config(
+            _LammpsConfig(),
+            atoms.cell,
+            atoms.pbc,
+            atoms.get_chemical_symbols(),
+            movable,
+        )
+        with closing(evaluator):
+            energy, forces = evaluator(x)
+        return evaluator, energy, forces
+
+    monkeypatch.delenv(rust_eam.THREADS_VARIABLE, raising=False)
+    serial, energy, forces = evaluate()
+    monkeypatch.setenv(rust_eam.THREADS_VARIABLE, str(workers))
+    pooled, pooled_energy, pooled_forces = evaluate()
+
+    assert serial.threads == 1
+    assert pooled.threads == workers
+    # Every requested worker evaluated pairs on the call.
+    assert pooled.stats["active_worker_counts"] == {workers: 1}
+    assert pooled_energy == energy
+    np.testing.assert_array_equal(pooled_forces, forces)

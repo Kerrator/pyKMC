@@ -450,6 +450,9 @@ LAMMPS instance. The default, `lammps`, leaves everything as it was. With `rust`
 - A force call at a geometry with no finite answer ends that one search, as a non-finite LAMMPS force does: a NaN
   or infinite coordinate, a coordinate more than 10⁶ box lengths from the origin, two atoms at one point, or a
   non-finite energy or force.
+- The evaluator runs on one core. The environment variable `PYKMC_RUST_EAM_THREADS` gives it more force
+  workers (a positive integer; unset means 1, and an empty value is refused). The summation order does not
+  depend on the worker count. It is not an input key and is not written to `pykmc.log`.
 
 The library is not built by default: `pip install` needs no Rust unless you ask for it. To build it:
 

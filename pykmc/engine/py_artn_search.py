@@ -136,6 +136,7 @@ class PyArtnSearchExtension(DimerSearchExtension):
                 central_atom,
                 seed,
                 search_options,
+                pbc=pbc,
             )
         comm = self.engine.comm
         if comm is not None and comm.Get_size() > 1:
@@ -268,6 +269,7 @@ class PyArtnSearchExtension(DimerSearchExtension):
                 seeds,
                 delr_sad_thr,
                 refine_options,
+                pbc=pbc,
                 rust=rust,
             )
         comm = self.engine.comm
@@ -407,6 +409,7 @@ class PyArtnSearchExtension(DimerSearchExtension):
                 central_atom,
                 seed,
                 options,
+                pbc=pbc,
                 rust=True,
             )
         mask = _movable_mask(movable, len(positions))
@@ -448,6 +451,8 @@ class PyArtnSearchExtension(DimerSearchExtension):
         central_atom: int,
         seed: int,
         options: dict[str, Any],
+        *,
+        pbc: list[bool] | np.ndarray,
         rust: bool = False,
     ) -> Optional[DimerResult]:
         """Run one Python ARTn search on pARTn's active volume, on the leader rank.
@@ -500,7 +505,15 @@ class PyArtnSearchExtension(DimerSearchExtension):
                 positions, cell, atom_map, central_atom, rmov, mask, frozen
             )
             with self._av_forces(
-                force_engine, cell, types, atom_map, core_mask, zero_force, reuse, rust
+                force_engine,
+                cell,
+                pbc,
+                types,
+                atom_map,
+                core_mask,
+                zero_force,
+                reuse,
+                rust,
             ) as (query, masses):
                 result = run_py_artn(
                     positions[atom_map],
@@ -541,6 +554,8 @@ class PyArtnSearchExtension(DimerSearchExtension):
         seeds: list[int],
         delr_sad_thr: float,
         options: dict[str, Any],
+        *,
+        pbc: list[bool] | np.ndarray,
         rust: bool = False,
     ) -> Optional[RefineResult]:
         """Refine one saddle on pARTn's active volume, on the leader rank.
@@ -606,7 +621,15 @@ class PyArtnSearchExtension(DimerSearchExtension):
                 positions, cell, atom_map, central_atom, rmov, mask, frozen
             )
             with self._av_forces(
-                force_engine, cell, types, atom_map, core_mask, zero_force, reuse, rust
+                force_engine,
+                cell,
+                pbc,
+                types,
+                atom_map,
+                core_mask,
+                zero_force,
+                reuse,
+                rust,
             ) as (query, masses):
                 result = run_refine(
                     start,
@@ -659,6 +682,7 @@ class PyArtnSearchExtension(DimerSearchExtension):
         self,
         force_engine: LammpsEngine,
         cell: np.ndarray,
+        pbc: list[bool] | np.ndarray,
         types: list[str] | np.ndarray,
         atom_map: np.ndarray,
         core_mask: np.ndarray,
@@ -671,7 +695,9 @@ class PyArtnSearchExtension(DimerSearchExtension):
         Without ``rust``, the query runs LAMMPS on the active volume the
         instance holds (:func:`_av_lammps_query`) and the masses are the
         instance's. With ``rust``, a Rust EAM evaluator of the same atoms in
-        the same fully periodic box, its mobile set ``core_mask``: every atom
+        the same box, with the caller's ``pbc`` (it refuses any but full
+        periodicity, which the active volume's box has), its mobile set
+        ``core_mask``: every atom
         the core can move, the buffer included. Only the atoms the core never
         moves (``[frozen_atoms]``) are its fixed background, so its frozen
         terms hold whenever the core calls it; were a background atom moved,
@@ -685,9 +711,7 @@ class PyArtnSearchExtension(DimerSearchExtension):
                 self._instance_masses(),
             )
             return
-        evaluator = self._rust_query(
-            cell, np.ones(3, dtype=bool), np.asarray(types)[atom_map], core_mask
-        )
+        evaluator = self._rust_query(cell, pbc, np.asarray(types)[atom_map], core_mask)
         with closing(evaluator):
 
             def query(x: np.ndarray) -> tuple[float, np.ndarray]:

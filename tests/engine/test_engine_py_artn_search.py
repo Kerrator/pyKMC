@@ -218,8 +218,25 @@ class TestPyArtnSearchAVSerial:
         )
         held = av_idx[np.argsort(np.linalg.norm(offsets, axis=1))[1]]
         movable = np.setdiff1d(av_idx[~buffer], [held])
+        # The second geometry moves the inner and buffer atoms, as the core
+        # does, and not the held atom. One buffer atom moves past half the
+        # Rust evaluator's skin, so its neighbour list is updated between the
+        # two calls with the buffer moving.
         rng = np.random.default_rng(0)
-        moved = vacancy.positions[av_idx] + rng.normal(0, 0.05, (len(av_idx), 3))
+        moving = (av_idx != held)[:, None]
+        moved = vacancy.positions[av_idx] + moving * rng.normal(
+            0, 0.05, (len(av_idx), 3)
+        )
+        moved[np.flatnonzero(buffer)[0]] += [0.3, 0.0, 0.0]
+        built = []
+        if backend == "rust":
+            rust_query = PyArtnSearchExtension._rust_query
+
+            def recording(self, *args):  # noqa: ANN001, ANN002, ANN202
+                built.append(rust_query(self, *args))
+                return built[-1]
+
+            monkeypatch.setattr(PyArtnSearchExtension, "_rust_query", recording)
         seen = {}
 
         def fake(positions, cell, pbc, mask, central, seed, query, **options):  # noqa: ANN001, ANN003, ANN202
@@ -262,6 +279,17 @@ class TestPyArtnSearchAVSerial:
         finally:
             reference.close()
         assert np.abs(seen["start"][1][~buffer & (av_idx != held)]).max() > 0
+        start = vacancy.positions[av_idx]
+        assert np.array_equal(moved[av_idx == held], start[av_idx == held])
+        assert np.abs(moved[buffer] - start[buffer]).max() > 0.25
+        if backend == "rust":
+            # One evaluator, built once at the start: the moving buffer is in
+            # its mobile set, so the move refreshed its list and kept the
+            # cached background (the held atom) instead of rebuilding it.
+            (evaluator,) = built
+            assert evaluator.stats["full_builds"] == 1
+            assert evaluator.stats["frozen_change_rebuilds"] == 0
+            assert evaluator.stats["local_refreshes"] == 1
 
     def test_a_av_search_maps_back_to_the_full_system(  # noqa: D102
         self,
