@@ -8,7 +8,15 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 from pykmc.config import EventCacheConfig
-from pykmc.event_cache import COPY_ATOL, EventCache, Sphere
+from pykmc.event_cache import (
+    COPY_ATOL,
+    REVERSE_HIT_KEYS,
+    REVERSE_KEYS,
+    SEARCH_KEYS,
+    WHEN_NONZERO,
+    EventCache,
+    Sphere,
+)
 
 A = 2.855  # bcc Fe lattice parameter, A
 CELLS = 8  # 8 x 8 x 8 cubic cells: 1024 sites, 22.84 A, two vacancies 11.42 A apart
@@ -1183,3 +1191,152 @@ def test_a_held_search_serves_its_site_and_copy_before_a_reverse_entry(
     off.store(7, first, first.indices, fields[0], saddle, 0.65, "search", 0)
     hit = off.lookup(7, first, first.indices, fields[0], copy=0)
     assert (hit.barrier, hit.source) == (0.70, source)
+
+
+DEFAULT_STEP_KEYS = {
+    "hits",
+    "misses",
+    "stored",
+    "stored_outer_dropped",
+    "not_stored_outside",
+    "not_stored_duplicate",
+    "not_stored_full",
+    "failed_cached",
+    "purged",
+    "audited",
+    "audit_failed",
+    "entries",
+    "largest_outside_displacement",
+}
+
+
+@pytest.mark.parametrize("search", [False, True], ids=["search_off", "search_on"])
+@pytest.mark.parametrize("from_hits", [False, True], ids=["hits_off", "hits_on"])
+def test_without_reverse_the_step_counts_have_no_reverse_key(
+    from_hits: bool, search: bool
+) -> None:
+    """With `reverse` off (the default), the step's counts hold no reverse key, whatever `reverse_from_hits` says.
+
+    A refined event and a search are stored and looked up, one refused for a
+    NaN barrier each, and one audited hit recorded. The keys are the ones a
+    run had before `reverse` existed: with `search` off, exactly
+    `DEFAULT_STEP_KEYS` plus `not_stored_not_finite` and the audit lists;
+    with it on, the search counts too. `reverse_from_hits` alone is dropped
+    (it needs `reverse`).
+    """
+    positions, cell, movers, hop = _bcc_with_two_vacancies()
+    types = np.array(["Fe"] * len(positions))
+    cache = EventCache(
+        EventCacheConfig(
+            enabled=True, radius=6.0, search=search, reverse_from_hits=from_hits
+        ),
+        saddle_disp_thr=0.001,
+        cell=cell,
+        pbc=np.array([True, True, True]),
+    )
+    assert (cache.reverse, cache.reverse_from_hits) == (False, False)
+    site = cache.sphere(positions, types, movers[0])
+    field = np.zeros_like(site.positions)
+    field[site.local([movers[0]])[0]] = hop
+    saddle = np.zeros_like(positions)
+    saddle[movers[0]] = 0.5 * hop
+    cache.store(7, site, site.indices, field, saddle, 0.65)
+    cache.store(8, site, site.indices, field, saddle, 0.65, "search", 0)
+    cache.store(9, site, site.indices, field, saddle, np.nan)
+    cache.store(9, site, site.indices, field, saddle, np.nan, "search", 0)
+    assert cache.lookup(7, site, site.indices, field).source == "refined"
+    assert cache.lookup(8, site, site.indices, field, copy=0).source == "search"
+    cache.record_audit(movers[0], 7, 0.65, 0.651)
+    info = cache.take_step_info()
+    assert not any("reverse" in key for key in info)
+    extra = {"not_stored_not_finite", "worst_audit_error", "audit_errors"}
+    if search:
+        extra |= set(SEARCH_KEYS)
+    assert set(info) == DEFAULT_STEP_KEYS | extra
+
+
+@pytest.mark.parametrize("from_hits", [False, True], ids=["hits_off", "hits_on"])
+def test_reverse_entries_are_counted_under_their_own_names(from_hits: bool) -> None:
+    """A reverse entry's store, refusals and hits are counted under `reverse_*` (`reverse_hit_*`), apart from the refined ones.
+
+    Rows, for each source (`reverse_hit` only with `reverse_from_hits`):
+
+    - stored; offered again: a duplicate; with an atom outside the sphere
+      displaced 0.5 A: outside; 0.01 A (below `position_tol`): stored (in
+      `<source>_stored` too) with it dropped; with a NaN barrier: `<source>_not_stored_not_finite`,
+      written only when not zero; the store full: full;
+    - looked up: a hit, counted in `hits` and `hits_<source>`;
+    - an audited hit of the source: in the audit lists and the source's own;
+    - every reason of `reverse_not_stored`, counted once.
+
+    The refined counts and `largest_outside_displacement` stay at zero, and
+    the refined `not_stored_not_finite` is not written. With
+    `reverse_from_hits` off the `reverse_hit` keys are not written; on, they
+    all are, zeros included. A step with no refusal for a NaN leaves the
+    not-finite keys out.
+    """
+    positions, _, movers, _ = _bcc_with_two_vacancies()
+    cache, spheres, fields, saddle = _reverse_cache(from_hits=from_hits)
+    assert (cache.reverse, cache.reverse_from_hits) == (True, from_hits)
+    site, field = spheres[0], fields[0]
+    far = int(np.argmin(np.linalg.norm(positions - positions[movers[1]], axis=1)))
+    assert site.local([far])[0] < 0  # outside the sphere
+    sources = ("reverse", "reverse_hit") if from_hits else ("reverse",)
+    for reference, source in enumerate(sources, start=7):
+
+        def store(
+            barrier: float,
+            outer: float = 0.0,
+            where: int = reference,
+            source: str = source,
+        ) -> None:
+            moved = saddle.copy()
+            moved[far] = [outer, 0.0, 0.0]
+            cache.store(where, site, site.indices, field, moved, barrier, source)
+
+        store(0.70)
+        store(0.70)
+        store(0.70, outer=0.5, where=10 * reference)
+        store(0.70, outer=0.01, where=10 * reference + 1)
+        store(np.nan, where=10 * reference + 2)
+        cache.max_entries = len(cache)
+        store(0.70, where=10 * reference + 3)
+        cache.max_entries = 10000
+        hit = cache.lookup(reference, site, site.indices, field)
+        assert (hit.barrier, hit.source) == (0.70, source)
+        cache.record_audit(movers[0], reference, 0.70, 0.703, source=source)
+        entry = cache.entries[reference][0]
+        assert (entry.source, entry.site, entry.copy) == (source, None, None)
+    reasons = ("no_row", "no_match", "ambiguous", "energy", "unrefined", "basin")
+    for reason in reasons:
+        cache.reverse_not_stored(reason)
+    info = cache.take_step_info()
+    for source in sources:
+        assert info[f"{source}_stored"] == 2  # one of them with an atom dropped
+        assert info[f"{source}_stored_outer_dropped"] == 1
+        assert info[f"{source}_not_stored_duplicate"] == 1
+        assert info[f"{source}_not_stored_outside"] == 1
+        assert info[f"{source}_not_stored_full"] == 1
+        assert info[f"{source}_not_stored_not_finite"] == 1
+        assert info[f"hits_{source}"] == 1
+        assert info[f"worst_{source}_audit_error"] == pytest.approx(0.003)
+        assert info[f"{source}_audit_errors"] == [pytest.approx(0.003)]
+    for reason in reasons:
+        assert info[f"reverse_not_stored_{reason}"] == 1
+    assert (info["hits"], info["audited"], len(info["audit_errors"])) == (
+        len(sources),
+        len(sources),
+        len(sources),
+    )
+    assert (info["stored"], info["not_stored_duplicate"]) == (0, 0)
+    assert info["largest_outside_displacement"] == 0.0
+    assert "not_stored_not_finite" not in info
+    assert set(REVERSE_KEYS) <= set(info)
+    assert (set(REVERSE_HIT_KEYS) <= set(info)) == from_hits
+    assert any(key in info for key in REVERSE_HIT_KEYS) == from_hits
+    assert info["entries"] == 2 * len(sources)
+
+    info = cache.take_step_info()
+    assert not any(key in info for key in WHEN_NONZERO)
+    assert set(REVERSE_KEYS) <= set(info)
+    assert all(info[key] == 0 for key in REVERSE_KEYS)
