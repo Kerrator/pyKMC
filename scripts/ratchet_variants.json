@@ -2,7 +2,8 @@
   "about": [
     "Variants of the examples for scripts/examples_ratchet.py: an example ('base') with some input keys set ('set', by section; section names match case-insensitively, a missing section is added).",
     "A baseline entry in scripts/examples_baseline.json can name a variant in place of an example.",
-    "'seeds' makes a seeded variant: each seed sets [Control] seed and is recorded and checked on its own (see the ratchet's docstring).",
+    "'seeds' makes a seeded variant: each seed sets [Control] seed and is recorded and checked on its own (see the ratchet's docstring). A seeded check is compared with the entry's tolerances on every platform; the recording platform and exact repeats are reported, never a verdict. --update records at least --runs distinct seeds, adding seeds after the declared ones if there are fewer.",
+    "'require' holds hard checks, independent of the tolerance floors: 'min'/'max' bound a count, 'below' names an entry whose median the count must stay under, and 'same_events' names another seeded variant ('entry') whose run with the same seed on the checking host must select the same events ('contract' says which). A comparison that cannot be made is reported as missing coverage, not passed.",
     "--update never rewrites this file."
   ],
   "variants": {
@@ -107,7 +108,7 @@
       }
     },
     "Fe_bcc_6746at_bivacancies+py_artn+event_cache+audit": {
-      "about": "The event cache run above with audit on: every hit is refined anyway and the barrier difference recorded. It must select the same events as with audit off. Hits over 2.5 meV are reported, not failed: passing that line on this cell is the radius and tolerance scan's job.",
+      "about": "The event cache run above with audit on: every hit is refined anyway and the barrier difference recorded. It must select the same events as with audit off (require.same_events, run on the checking host; this replaced the exact step-row match with the audit-off recording). Hits over 2.5 meV are reported, not failed: passing that line on this cell is the radius and tolerance scan's job.",
       "base": "Fe_bcc_6746at_bivacancies",
       "set": {
         "Control": {
@@ -126,7 +127,10 @@
         1
       ],
       "require": {
-        "same_rows": "Fe_bcc_6746at_bivacancies+py_artn+event_cache"
+        "same_events": {
+          "entry": "Fe_bcc_6746at_bivacancies+py_artn+event_cache",
+          "contract": "audit on/off event identity: with the same seed on the checking host, every step selects the same hop (central atom and reference event in pykmc.events, Ref and Nmoved in pykmc.out) with the same selection draws (time draw dT*k_tot equal within the ratchet's DRAW_TOLERANCE). The variant's tolerances and require bounds still apply."
+        }
       }
     },
     "Fe_bcc_1999at_monovacancy+py_artn+event_cache+audit": {

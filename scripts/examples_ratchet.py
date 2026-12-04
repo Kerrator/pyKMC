@@ -58,10 +58,19 @@ hard check, like a crash.
 With ``[EventCache] enabled``, the run's cache counts (``event_cache_info``
 in ``pykmc.info``) are read: hits, misses, refinements run, and the worst
 audited barrier error. They join the counters and a seed's record. A variant's
-``require`` adds hard checks on them: ``min`` and ``max`` bound a count,
+``require`` adds hard checks on them: ``min`` and ``max`` bound a count, and
 ``below`` names another baseline entry whose counter (its median) the run must
-stay under, and ``same_rows`` names another seeded entry whose ``pykmc.out``
-step rows for the same seed the run must repeat.
+stay under. These hard checks do not depend on the tolerance floors.
+
+``require.same_events`` names another seeded variant (``entry``) that must
+select the same events with the same seed on the checking host: the variant
+is run, or reused from the same invocation, with the seed of this check, and
+every step must have the same hop (central atom and reference event of the
+selected event in ``pykmc.events``, ``Ref`` and ``Nmoved`` in ``pykmc.out``)
+and the same time draw (``dT * k_tot``, equal within ``DRAW_TOLERANCE``).
+The draws of one step come one after the other from the run's generator, so
+equal time draws mean the selection draw before each was equal too. A part of
+the comparison that cannot be made is reported as missing coverage.
 
 Missing coverage (a counter the entry has no value for, or an event
 comparison that could not be made) is reported on its own line and makes the
@@ -155,6 +164,9 @@ CORE_COUNTERS = (
     "force_calls_per_search",
     "refinement_attempts",
 )
+# Relative tolerance on a step's time draw dT * k_tot, read from two printed
+# values of 7 significant digits each.
+DRAW_TOLERANCE = 1e-5
 
 # Runs pyKMC from this checkout, whatever pykmc is installed in the environment.
 BOOTSTRAP = """
@@ -263,6 +275,7 @@ def run_example(
             problems.append(f"frozen atoms moved by up to {moved:.3g} A")
     result["seed"] = seed
     result["platform"] = platform_of(folder, mpirun, ranks)
+    result["selections"] = read_selections(folder)
     problems += requirement_problems(variant.get("require", {}), result, seed)
     result["steps"] = steps
     result["problems"] = problems
@@ -298,16 +311,10 @@ def requirement_problems(require: dict, result: dict, seed: int | None) -> list[
             problems.append(f"{key}: {value}, must be below {limit} ({other})")
     other = require.get("same_rows")
     if other:
-        recorded = entries.get(other, {}).get("seeds", {}).get(str(seed))
-        if recorded is None:
-            problems.append(f"same rows: {other} has no record of seed {seed}")
-        elif not recorded["exact"] or entries[other]["platform"] != result["platform"]:
-            print(
-                f"    same rows as {other} not checked: its seed {seed} is not an "
-                "exact repeat, or this is another platform than its recording"
-            )
-        elif recorded["record"]["rows"] != result["rows"]:
-            problems.append(f"the step rows differ from {other}, seed {seed}")
+        problems.append(
+            f"require.same_rows ({other}) is no longer a check: "
+            "name the variant in require.same_events"
+        )
     return problems
 
 
@@ -490,6 +497,84 @@ def read_outputs(folder: Path) -> dict:
         "wall_seconds": round(wall, 1),
         "cache": cache,
     }
+
+
+def read_selections(folder: Path) -> list[dict]:
+    """Return the event each step selected, from ``pykmc.events``.
+
+    One ``{"step", "atom", "ref"}`` per step: the central atom and the
+    reference event of the row ``Selected=`` names in the step's table of
+    applicable events. Empty if the file is missing.
+    """
+    path = folder / "pykmc.events"
+    selections: list[dict] = []
+    step = selected = None
+    for line in path.read_text().splitlines() if path.is_file() else []:
+        fields = line.split()
+        if line.startswith("#Step:"):
+            step, selected = int(fields[1]), None
+        elif "Applicable Events (Selected=" in line:
+            selected = line.split("Selected=")[1].split(")")[0]
+        elif selected is not None and fields and fields[0] == selected:
+            atom, ref = int(fields[2]), int(fields[3])
+            selections.append({"step": step, "atom": atom, "ref": ref})
+            selected = None
+    return selections
+
+
+def event_trace(rows: list[str], selections: list[dict] | None) -> list[dict]:
+    """Return each step's hop and time draw from its ``pykmc.out`` row.
+
+    ``rows`` are the run's step rows (Step, dT, T, E, Ea, Ref, k_evt, k_tot,
+    drmax, drtot, Nmoved). ``draw`` is ``dT * k_tot`` (s * ps-1, times 1e12),
+    the ``-ln(1 - u)`` of the step's time draw ``u``. ``atom`` and ``event``
+    come from ``selections`` and are None where it has no entry for the step.
+    """
+    selected = {item["step"]: item for item in selections or []}
+    trace = []
+    for row in rows:
+        fields = row.split()
+        step = int(fields[0])
+        found = selected.get(step, {})
+        trace.append(
+            {
+                "step": step,
+                "ref": int(fields[5]),
+                "nmoved": int(fields[10]),
+                "draw": float(fields[1]) * 1e12 * float(fields[7]),
+                "atom": found.get("atom"),
+                "event": found.get("ref"),
+            }
+        )
+    return trace
+
+
+def compare_events(trace: list[dict], other: list[dict]) -> tuple[list[str], list[str]]:
+    """Compare two runs' hops and time draws step by step.
+
+    Return the differences and, separately, what could not be compared
+    (a run without step rows, or without the selected events of
+    ``pykmc.events``).
+    """
+    if not trace or not other:
+        return [], ["no step rows to compare the events of"]
+    problems, gaps = [], set()
+    if len(trace) != len(other):
+        problems.append(f"{len(trace)} steps, {len(other)} in the other run")
+    for mine, theirs in zip(trace, other, strict=False):
+        step = mine["step"]
+        for key in ("ref", "nmoved", "atom", "event"):
+            if mine[key] is None or theirs[key] is None:
+                gaps.add(f"{key}: not read from both runs (pykmc.events)")
+            elif mine[key] != theirs[key]:
+                problems.append(f"step {step}: {key} {mine[key]}, {theirs[key]}")
+        scale = max(abs(mine["draw"]), abs(theirs["draw"]))
+        if abs(mine["draw"] - theirs["draw"]) > DRAW_TOLERANCE * scale:
+            problems.append(
+                f"step {step}: time draw dT*k_tot {mine['draw']:.7g}, "
+                f"{theirs['draw']:.7g}"
+            )
+    return problems, sorted(gaps)
 
 
 def lowest_allowed(successes: int, total: int, new_total: int) -> int:
@@ -764,6 +849,10 @@ def check_seeded(
         if result["problems"]
         else coverage_gaps(result["counters"], baseline.get("counters", {}))
     )
+    same = load_variants().get(name, {}).get("require", {}).get("same_events")
+    if same and not result["problems"]:
+        more, missing = same_events(name, same, result, scratch, args)
+        problems, gaps = problems + more, gaps + missing
     report(name, problems, gaps, result)
     args.missing += [f"{name}: {gap}" for gap in gaps]
     print(f"    {provenance(result, baseline, kept[seed], seed)}")
@@ -835,6 +924,35 @@ def record_differences(first: dict, second: dict) -> list[str]:
         else:
             lines.append(f"{key}: {a} | {b}")
     return lines
+
+
+def same_events(
+    name: str, spec: dict, result: dict, scratch: Path, args: argparse.Namespace
+) -> tuple[list[str], list[str]]:
+    """Compare a seeded run's events with ``spec["entry"]`` run with its seed here.
+
+    The other variant's run is reused if this invocation already ran it with
+    the same seed and steps. Return (differences, missing coverage); a run of
+    the other variant that fails is missing coverage, not a pass.
+    """
+    other, seed, steps = spec["entry"], result["seed"], result["steps"]
+    sibling = args.seeded_runs.get((other, seed, steps))
+    if sibling is None:
+        print(f"    running {other}, seed {seed}, to compare the events with")
+        folder = scratch / f"{other}_seed{seed}_for_{name}"
+        sibling = run_example(other, steps, folder, args.mpirun, args.timeout, seed)
+        args.seeded_runs[(other, seed, steps)] = sibling
+    where = f"{other}, seed {seed}"
+    if sibling["problems"]:
+        return [], [f"same events as {where}: its run failed: {sibling['problems']}"]
+    problems, gaps = compare_events(
+        event_trace(result["rows"], result.get("selections")),
+        event_trace(sibling["rows"], sibling.get("selections")),
+    )
+    return (
+        [f"same events as {where}: {line}" for line in problems],
+        [f"same events as {where}: {line}" for line in gaps],
+    )
 
 
 def check(
