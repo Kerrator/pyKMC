@@ -58,6 +58,66 @@
         }
       }
     },
+    "Ni_fcc_2047at_monovacancy+py_artn+av": {
+      "about": "Ni_fcc_2047at_monovacancy+py_artn on pARTn's active volume (active_volume = True, py_artn_forces = av), with the rmov and rbuff of Ni_fcc_2047at_monovacancy+dimer: the search and the refinement see zero force on the buffer beyond rmov but move it, and the frozen atom 617 is held wherever it falls in the active volume. The LAMMPS reference for the Rust variant below.",
+      "base": "Ni_fcc_2047at_monovacancy",
+      "set": {
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn",
+          "nsearch": 20,
+          "active_volume": "True",
+          "rmov": 9.0,
+          "rbuff": 7.0,
+          "py_artn_forces": "av"
+        },
+        "Frozen_Atoms": {
+          "indices": "617"
+        }
+      },
+      "seeds": [
+        1,
+        2,
+        3
+      ]
+    },
+    "Ni_fcc_2047at_monovacancy+py_artn+av+rust": {
+      "about": "The variant above with Python ARTn's search and refinement forces from the Rust EAM library ([EventSearch] py_artn_force_backend = rust). LAMMPS still builds the active volume, pre-relaxes each refinement and gives its minimum energy E_init; the Rust evaluator follows the moving buffer atoms. The forces are the same, so it is held to the step-1 counters and the force calls per search of Ni_fcc_2047at_monovacancy+py_artn+av. Skipped where the library is not built (PYKMC_BUILD_RUST_EAM=1).",
+      "base": "Ni_fcc_2047at_monovacancy",
+      "needs": "rust_eam",
+      "set": {
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn",
+          "nsearch": 20,
+          "active_volume": "True",
+          "rmov": 9.0,
+          "rbuff": 7.0,
+          "py_artn_forces": "av",
+          "py_artn_force_backend": "rust"
+        },
+        "Frozen_Atoms": {
+          "indices": "617"
+        }
+      },
+      "seeds": [
+        1,
+        2,
+        3
+      ],
+      "require": {
+        "counters_of": {
+          "entry": "Ni_fcc_2047at_monovacancy+py_artn+av",
+          "counters": [
+            "energy_1",
+            "k_ratio_1",
+            "nmoved_1",
+            "drmax_1",
+            "force_calls_per_search"
+          ]
+        }
+      }
+    },
     "Ni_fcc_4000at_monovacancy+sia+py_artn": {
       "about": "The shipped active-volume example (active_volume = True) with pyKMC's Python ARTn for the search and the refinement, and a run seed. On a CPU search instance its force region is the full system with the atoms beyond rmov held fixed (py_artn_forces unset).",
       "base": "Ni_fcc_4000at_monovacancy+sia",
