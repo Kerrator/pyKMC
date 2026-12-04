@@ -14,6 +14,12 @@ const INVALID: i32 = 2;
 // The geometry gives no finite answer: a non-finite position, two atoms at one
 // point, or a non-finite energy or force. The caller ends that one search.
 const NON_FINITE: i32 = 3;
+// No coordinate may lie farther than this many box lengths (per axis) from
+// the origin: beyond it the minimum image of a step loses whole box lengths to
+// rounding, and a moved atom can look unmoved. Such a geometry is NON_FINITE.
+// Within it every step since a build is under 2e6 box lengths, where
+// minimum_image is exact to rounding.
+const COORDINATE_BOUND: f64 = 1e6;
 
 struct Table {
     intervals: Vec<[f64; 7]>,
@@ -87,6 +93,11 @@ impl Table {
 
 fn positive(v: f64) -> bool {
     v.is_finite() && v > 0.0
+}
+
+// False for a NaN coordinate too.
+fn within_bound(position: Vec3, lengths: Vec3) -> bool {
+    (0..3).all(|k| position[k].abs() <= COORDINATE_BOUND * lengths[k])
 }
 
 fn subtract(a: Vec3, b: Vec3) -> Vec3 {
@@ -189,6 +200,7 @@ impl Eam {
             || n > i32::MAX as usize
             || movable.len() != n
             || !positive(cutoff)
+            || !positive(cutoff * cutoff)
             || !positive(skin)
             || !lengths
                 .iter()
@@ -307,6 +319,9 @@ impl Eam {
     fn evaluate(&mut self, xyz: &[Vec3], forces: &mut [Vec3]) -> Result<f64, i32> {
         let displacement = Arc::get_mut(&mut self.displacement).ok_or(INVALID)?;
         for (i, (&position, &reference)) in xyz.iter().zip(&self.initial).enumerate() {
+            if !within_bound(position, self.lengths) {
+                return Err(NON_FINITE);
+            }
             if position == reference {
                 if self.movable[i] != 0 {
                     displacement[i] = [0.0; 3];
@@ -351,7 +366,12 @@ impl Eam {
                     forces[pair.j][k] -= pair.vector[k];
                 }
             }
-            return self.finish(energy, forces);
+            let energy = self.finish(energy, forces)?;
+            // Only an accepted call changes what eam_worker_pairs reports.
+            if let Some(pool) = &mut self.pool {
+                pool.commit_counts();
+            }
+            return Ok(energy);
         }
         self.interactions.clear();
         for pair in self.pairs.iter() {
@@ -401,8 +421,10 @@ impl Eam {
                 forces[j][k] -= force;
             }
         }
+        let energy = self.finish(energy, forces)?;
+        // Only an accepted call changes what eam_worker_pairs reports.
         self.last_serial_pairs = self.interactions.len();
-        self.finish(energy, forces)
+        Ok(energy)
     }
 
     fn finish(&self, energy: f64, forces: &mut [Vec3]) -> Result<f64, i32> {
@@ -487,9 +509,10 @@ unsafe fn input<'a, T>(p: *const T, len: usize) -> Option<&'a [T]> {
 /// Create the evaluator from a complete unique, unordered neighbor-pair list
 /// through cutoff + skin. IDs are zero-based. Tables contain raw setfl knots
 /// for the pure element (rphi is r times the pair potential). Returns null on
-/// invalid inputs (a bad pointer, length, ID, table, cutoff or box, or a
-/// non-finite position). Two atoms at one point are not invalid input: the
-/// handle is created and eam_eval returns 3 (NON_FINITE) while they coincide.
+/// invalid inputs (a bad pointer, length, ID, table or box, a cutoff whose
+/// square is not positive and finite, or a non-finite position). Two atoms at
+/// one point, or a coordinate beyond COORDINATE_BOUND box lengths, are not
+/// invalid input: the handle is created and eam_eval returns 3 (NON_FINITE).
 /// No caller-owned arrays are retained.
 ///
 /// # Safety
@@ -535,7 +558,8 @@ pub unsafe extern "C" fn eam_create(
 /// Return 0 for success, 1 if the caller must rebuild at this geometry, 2 for
 /// misuse it can detect (a null handle; a null or misaligned xyz, energy or
 /// forces pointer; a panic; a lost force worker), and 3 if the geometry gives
-/// no finite answer (a non-finite position, two atoms at one point, a
+/// no finite answer (a non-finite position, a coordinate farther than
+/// COORDINATE_BOUND box lengths from the origin, two atoms at one point, a
 /// non-finite energy or force). The handle itself is only checked for null: a
 /// dangling or misaligned handle is undefined behaviour, not status 2. Discard
 /// outputs when status is nonzero. A change of
@@ -776,6 +800,81 @@ mod tests {
             }
         }
         assert!(parallel.set_threads(0).is_err());
+    }
+
+    #[test]
+    fn coordinates_beyond_the_bound_are_non_finite() {
+        let mut eam = engine([1, 0, 0, 0], &XYZ);
+        let mut forces = [[0.0; 3]; 4];
+        let reference = eam.evaluate(&XYZ, &mut forces).unwrap();
+        let far = 1.0000000000000016e308;
+        let beyond = COORDINATE_BOUND * LENGTHS[0] * (1.0 + 1e-12);
+        // A movable atom far away, onto its own wrapped image, or just past
+        // the bound; a frozen atom moved far away (it must not look unmoved).
+        for (atom, x) in [(0, far), (0, -far), (0, far % LENGTHS[0]), (0, beyond), (2, far)] {
+            let mut moved = XYZ;
+            moved[atom][0] = x;
+            if atom == 0 && x == far % LENGTHS[0] {
+                moved[1][0] = far; // two atoms at one point, one far beyond
+            }
+            assert_eq!(eam.evaluate(&moved, &mut forces), Err(NON_FINITE), "{atom} {x}");
+        }
+        assert_eq!(eam.evaluate(&XYZ, &mut forces).unwrap(), reference);
+    }
+
+    #[test]
+    fn a_cutoff_whose_square_underflows_is_refused() {
+        let grid: Vec<f64> = (0..100).map(|i| i as f64 * 0.05).collect();
+        let table = || Table::new(&grid, 0.05).unwrap();
+        let build = |cutoff: f64| {
+            Eam::new(&XYZ, LENGTHS, &[1, 0, 0, 0], &[], table(), table(), table(), cutoff, SKIN)
+        };
+        assert!(build(1e-200).is_none());
+        assert!(build(CUTOFF).is_some());
+    }
+
+    #[test]
+    fn finite_tables_with_a_non_finite_sum_are_non_finite_and_keep_worker_counts() {
+        // r*phi = A r, so every pair within the cutoff adds A to the energy:
+        // two pairs are finite, three overflow. The frozen pair 1-2 is one;
+        // atom 0 starts within the list but beyond the cutoff of atoms 1 and
+        // 2, then steps inside both.
+        const A: f64 = 6e307;
+        let grid: Vec<f64> = (0..51).map(|i| i as f64 * 0.05).collect();
+        let samples = |f: &dyn Fn(f64) -> f64| {
+            Table::new(&grid.iter().map(|&x| f(x)).collect::<Vec<_>>(), 0.05).unwrap()
+        };
+        let start: [Vec3; 4] = [[1.8, 7.0, 5.0], [0.9, 5.0, 5.0], [2.7, 5.0, 5.0], [6.2, 5.0, 5.0]];
+        let mut inside = start;
+        inside[0][1] = 6.7;
+        let mask = [1, 0, 0, 0];
+        for threads in [1, 2] {
+            let mut eam = Eam::new(
+                &start,
+                LENGTHS,
+                &mask,
+                &mobile_list(&start, &[1; 4]),
+                samples(&|rho| rho * rho),
+                samples(&|r| (-r).exp()),
+                samples(&|r| A * r),
+                CUTOFF,
+                SKIN,
+            )
+            .unwrap();
+            eam.set_threads(threads).unwrap();
+            let mut forces = [[0.0; 3]; 4];
+            let accepted = eam.evaluate(&start, &mut forces).unwrap();
+            assert!(accepted.is_finite());
+            let counts = |eam: &Eam| {
+                let mut out = [usize::MAX; 2];
+                let n = unsafe { eam_worker_pairs(eam, out.as_mut_ptr(), out.len()) };
+                out[..n].to_vec()
+            };
+            let before = counts(&eam);
+            assert_eq!(eam.evaluate(&inside, &mut forces), Err(NON_FINITE));
+            assert_eq!(counts(&eam), before, "a rejected call changed the counts");
+            assert_eq!(eam.evaluate(&start, &mut forces).unwrap(), accepted);
+        }
     }
 
     #[test]

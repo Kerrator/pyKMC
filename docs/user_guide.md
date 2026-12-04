@@ -443,6 +443,9 @@ LAMMPS instance. The default, `lammps`, leaves everything as it was. With `rust`
   `py_artn_forces = full`.
 - The evaluator keeps its own neighbour list, with a 0.5 Å skin, and lists the pairs again when an atom has moved
   more than half of it. pyKMC's neighbour-list reuse settings for the LAMMPS search instance do not apply.
+- A force call at a geometry with no finite answer ends that one search, as a non-finite LAMMPS force does: a NaN
+  or infinite coordinate, a coordinate more than 10⁶ box lengths from the origin, two atoms at one point, or a
+  non-finite energy or force.
 
 The library is not built by default: `pip install` needs no Rust unless you ask for it. To build it:
 

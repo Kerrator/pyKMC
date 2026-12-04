@@ -35,6 +35,7 @@ from scipy.spatial import cKDTree
 
 __all__ = [
     "BUILD_VARIABLE",
+    "COORDINATE_BOUND",
     "FixedBackgroundEAM",
     "SKIN",
     "check_force_backend",
@@ -46,6 +47,12 @@ __all__ = [
 
 #: Verlet skin of the evaluator's neighbour list, Å.
 SKIN = 0.5
+#: Farthest a coordinate may lie from the origin, in box lengths along its axis
+#: (the crate's COORDINATE_BOUND). Beyond it the minimum image of a step loses
+#: whole box lengths to rounding, so a moved atom can look unmoved; within it
+#: every step since a build is under twice the bound and is imaged exactly to
+#: rounding. Such a geometry has no finite answer, like a NaN position.
+COORDINATE_BOUND = 1e6
 #: Environment variable that builds the library at install time.
 BUILD_VARIABLE = "PYKMC_BUILD_RUST_EAM"
 # Must match setup.py's LIBRARY.
@@ -253,7 +260,8 @@ def read_setfl(path: str | Path, header_only: bool = False) -> Setfl:
     from a ``#`` to the end of its line is ignored, blank lines are skipped
     and a header record may run over several lines. The header is checked
     whatever is read: positive point counts (at least
-    four, which the interpolation needs), positive finite spacings and cutoff,
+    four, which the interpolation needs), positive finite spacings and cutoff
+    (whose square must not underflow),
     and no ``UNITS:`` tag other than ``metal`` in the comment lines, so
     conflicting tags are refused too (in a metal run LAMMPS converts a
     ``real`` file and rejects other units; this reader converts nothing). For one element the
@@ -297,6 +305,8 @@ def read_setfl(path: str | Path, header_only: bool = False) -> Setfl:
                 raise ValueError(
                     f"{path}: {name} = {value}; it must be positive and finite"
                 )
+        if not cutoff * cutoff > 0:  # the evaluator compares squared distances
+            raise ValueError(f"{path}: cutoff = {cutoff}; its square underflows to 0")
         elements = words[1:]
         if header_only or len(elements) != 1:
             return Setfl(elements, cutoff, None, None)
@@ -335,9 +345,10 @@ class FixedBackgroundEAM:
 
     Called with the (N, 3) positions in Å, it returns ``(energy, forces)`` in eV
     and eV/Å, the query Python ARTn takes. Forces are zero outside
-    ``movable_mask``. Non-finite positions, energy or forces, or two atoms at
-    one point (on the first call, after a rebuild or after a list refresh),
-    give a NaN energy and NaN forces,
+    ``movable_mask``. Non-finite positions, energy or forces, a coordinate
+    farther than :data:`COORDINATE_BOUND` box lengths from the origin, or two
+    atoms at one point (on the first call, after a rebuild or after a list
+    refresh), give a NaN energy and NaN forces,
     which Python ARTn ends as one failed search (``non_finite_force``), as with
     LAMMPS's forces; any other refusal of the library raises. Close it (or use
     :func:`contextlib.closing`) to free the native handle, which it owns
@@ -393,6 +404,7 @@ class FixedBackgroundEAM:
         ):
             raise ValueError(f"{_BACKEND} needs a fully periodic orthorhombic cell")
         self.box = np.ascontiguousarray(np.diag(cell))
+        self._bound = COORDINATE_BOUND * self.box
         setfl = read_setfl(potential)
         if len(setfl.elements) != 1:
             raise ValueError(f"{_BACKEND} needs one species; {potential} has several")
@@ -635,19 +647,19 @@ class FixedBackgroundEAM:
         xyz = np.ascontiguousarray(positions, dtype=np.float64)
         if xyz.shape != (len(self.mask), 3):
             raise ValueError("Geometry differs from the EAM instance atom count")
-        # A neighbour list cannot be built on non-finite positions; eam_eval
-        # refuses them itself (_NON_FINITE), as it refuses a non-finite energy
-        # or force. Its other refusals (_INVALID) are misuse and raise.
+        # No neighbour list can be built on a NaN, infinite or out-of-bound
+        # coordinate (the comparison is False for NaN), and no step from one
+        # imaged exactly; eam_eval refuses them too (_NON_FINITE), as it
+        # refuses a non-finite energy or force. Its other refusals (_INVALID)
+        # are misuse and raise.
+        if not (np.abs(xyz) <= self._bound).all():
+            return self._invalid(xyz, t)
         if self.handle is None:
-            if not np.isfinite(xyz).all():
-                return self._invalid(xyz, t)
             self._build(xyz)
         energy = ct.c_double()
         forces = np.empty_like(xyz)
         rc = self.lib.eam_eval(self.handle, xyz, ct.byref(energy), forces)
         if rc == _NEEDS_REBUILD:
-            if not np.isfinite(xyz).all():
-                return self._invalid(xyz, t)
             self._rebuild(xyz)
             rc = self.lib.eam_eval(self.handle, xyz, ct.byref(energy), forces)
         if rc == _NON_FINITE:

@@ -661,13 +661,15 @@ def measure_tolerances(results: list[dict]) -> dict:
         values = [r["counters"][name] for r in results if name in r["counters"]]
         # Before the check below, so a pool that also lacks the counter in
         # some runs still refuses a non-finite value instead of dropping it.
-        if not all(math.isfinite(v) for v in values):
-            raise ValueError(f"{name}: non-finite value among the runs: {values}")
+        # The int check first: math.isfinite raises OverflowError on an int
+        # past the float range (10**400).
         if any(isinstance(v, int) and abs(v) > MAX_EXACT_INT for v in values):
             raise ValueError(
                 f"{name}: an integer counter above 2**53, which compare_counters' "
                 f"float arithmetic cannot hold exactly: {values}"
             )
+        if not all(math.isfinite(v) for v in values):
+            raise ValueError(f"{name}: non-finite value among the runs: {values}")
         if not values or len(values) < len(results):
             continue
         centre = round(median(values), 7)

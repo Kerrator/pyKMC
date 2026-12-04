@@ -221,6 +221,13 @@ def _short_table(tmp_path: Path) -> Path:
             "stub",
             "dr = 0.0; it must be positive",
         ),
+        (
+            2,
+            _ni,
+            lambda tmp: _with_header(tmp, 4, "10001 0.002 10001 0.00065 1e-200"),
+            "stub",
+            "cutoff = 1e-200; its square underflows",
+        ),
         (2, _ni, _short_table, "stub", "expected 10001 \\+ 2 x 10001 = 30003"),
         (
             2,
@@ -249,6 +256,7 @@ def _short_table(tmp_path: Path) -> Path:
         "two_element_file",
         "offset_counts",
         "zero_dr",
+        "cutoff_square_underflows",
         "short_table",
         "units_real",
         "units_conflicting",
@@ -321,9 +329,10 @@ def test_rust_refuses_non_finite_positions_as_nan_forces(
 ) -> None:
     """A NaN position gives a NaN energy and forces; the evaluator then goes on.
 
-    ``first_call``: before any neighbour list; ``native_refusal``: eam_eval's
-    NON_FINITE status; ``past_half_the_skin``: another atom moved far enough to
-    need new lists. Python ARTn ends a search on a NaN as non_finite_force, as
+    ``first_call``: before any neighbour list; ``native_refusal``: after a
+    build (the adapter's bound check refuses it before eam_eval, whose own
+    NON_FINITE status the crate's tests check); ``past_half_the_skin``: another
+    atom moved far enough to need new lists. Python ARTn ends a search on a NaN as non_finite_force, as
     it does with LAMMPS's forces.
 
     Gap: lint runs no code, and the ratchet's runs have finite forces.
@@ -387,6 +396,53 @@ def test_rust_gives_nan_for_two_atoms_at_one_point(
         again, _ = query(atoms.positions)
     assert np.isnan(energy) and np.isnan(forces).all()
     assert again == pytest.approx(expected, abs=1e-9)
+
+
+def _coincident_far(x: np.ndarray, lengths: np.ndarray) -> list[np.ndarray]:
+    far = x.copy()
+    far[1, 0] = 1.0000000000000016e308
+    far[2] = far[1]
+    far[2, 0] %= lengths[0]  # its wrapped image: the same point, periodically
+    return [far]
+
+
+def _movable_across(x: np.ndarray, lengths: np.ndarray) -> list[np.ndarray]:
+    plus, minus = x.copy(), x.copy()
+    plus[1, 0] = 1e308
+    minus[1] = [-1e308, *x[2, 1:]]  # onto atom 2's y and z, far across x
+    return [plus, minus]
+
+
+def _frozen_far(x: np.ndarray, lengths: np.ndarray) -> list[np.ndarray]:
+    far = x.copy()
+    far[100, 0] = 1e308  # atom 100 is frozen (only the first 40 move)
+    return [far]
+
+
+@pytest.mark.parametrize(
+    "geometries",
+    [_coincident_far, _movable_across, _frozen_far],
+    ids=["coincident_near_1e308", "movable_1e308_to_minus_1e308", "frozen_to_1e308"],
+)
+def test_rust_gives_nan_beyond_the_coordinate_bound(geometries) -> None:  # noqa: ANN001
+    """A coordinate beyond COORDINATE_BOUND box lengths gives NaN, never a stale energy.
+
+    Each geometry follows a finite call. Beyond the bound a step's minimum image
+    loses whole box lengths, so a moved atom could look unmoved and the old
+    energy come back. The evaluator then returns to the finite geometry.
+
+    Gap: lint runs no code, and the ratchet's runs keep every atom in the cell.
+    """
+    atoms = _ni()
+    with closing(_evaluator(atoms)) as reference:
+        expected, _ = reference(atoms.positions)
+    with closing(_evaluator(atoms)) as evaluator:
+        evaluator(atoms.positions)
+        for x in geometries(atoms.positions, atoms.cell.lengths()):
+            energy, forces = evaluator(x)
+            assert np.isnan(energy) and np.isnan(forces).all()
+        again, _ = evaluator(atoms.positions)
+    assert again == expected
 
 
 def test_a_non_finite_rust_evaluation_fails_one_search() -> None:

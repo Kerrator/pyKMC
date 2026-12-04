@@ -193,12 +193,13 @@ def test_a_measured_tolerance_covers_every_run_it_was_measured_on(
 
 
 def test_measure_tolerances_refuses_an_integer_counter_above_2_53() -> None:
-    """An int counter above 2**53, which no float holds exactly, is refused by name.
+    """An int counter above 2**53, even past the float range, is refused by name.
 
     Gap: lint runs no code, and no run in the baseline has such a counter.
     """
     exact = [{"counters": {"nmoved_1": v}} for v in (0, 2**53)]
     assert ratchet.measure_tolerances(exact)["nmoved_1"]["tolerance"] == 2.0**52
-    past = [{"counters": {"nmoved_1": v}} for v in (0, 2**53 + 1)]
-    with pytest.raises(ValueError, match=r"nmoved_1: an integer counter above 2\*\*53"):
-        ratchet.measure_tolerances(past)
+    for big in (2**53 + 1, 10**400):
+        past = [{"counters": {"nmoved_1": v}} for v in (0, big)]
+        with pytest.raises(ValueError, match=r"nmoved_1: an integer counter above"):
+            ratchet.measure_tolerances(past)

@@ -219,11 +219,15 @@ impl ForcePool {
     }
 
     pub fn forces(&mut self, derivatives: &Arc<Vec<f64>>) -> Result<(), i32> {
-        self.execute(|_, buffer| Job::Forces(Arc::clone(derivatives), buffer))?;
+        self.execute(|_, buffer| Job::Forces(Arc::clone(derivatives), buffer))
+    }
+
+    // Record each worker's pair count for eam_worker_pairs, once the call that
+    // computed them has been accepted.
+    pub fn commit_counts(&mut self) {
         for w in &mut self.workers {
             w.last_count = w.values.len();
         }
-        Ok(())
     }
 
     pub fn len(&self) -> usize {
