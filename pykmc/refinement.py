@@ -17,7 +17,7 @@ from .manager import Manager
 from .py_artn import RefineResult
 from .eventsearch.strategies.py_artn import py_artn_refine_options
 from .eventsearch.strategies.dimer import _then, movable_atom_indices
-from .event_cache import COPY_ATOL, EventCache, Hit, Sphere
+from .event_cache import COPY_ATOL, EventCache, Hit, Sphere, _finite
 from types import SimpleNamespace
 from typing import Any, Optional
 from . import constants
@@ -265,22 +265,7 @@ class Refinement:
         """
         existing_pairs = existing_pairs or set()
         self.results = []
-        self._searched = {}
-        search_events = []
-        if self.event_cache is not None and self.event_cache.search:
-            search_events, self.event_cache.searched = self.event_cache.searched, []
-        for event in search_events:
-            if (
-                self.config.eventsearch.active_volume
-                and event.central_atom_index != event.move_atom_index
-            ):
-                # Its active volume is not the one a refinement of the move
-                # atom has, so its barrier is not that refinement's.
-                self.event_cache.search_not_stored("centre")
-                continue
-            self._searched.setdefault(int(event.move_atom_index), []).append(
-                SimpleNamespace(event=event, used=False)
-            )
+        self._take_searches()
 
         total_refinements, supposed_ktot = self.get_total_refinements_todo(
             df_reference_events
@@ -489,6 +474,42 @@ class Refinement:
             refined,
             source=ctx["hit_source"],
         )
+
+    def _take_searches(self) -> None:
+        """Take the step's event searches from the cache, by move atom (`[EventCache] search`).
+
+        A search is dropped, and counted once, when the active volume is on
+        and it is not centred on its move atom (``centre``), or when its
+        minima, saddle or barrier hold a value that is not finite
+        (``not_finite``). A NaN compares False with every tolerance, so such a
+        search would pass the copy checks of :meth:`_store_searched`, claim a
+        copy, and be offered with the copy's finite displacements; dropped
+        here, it never claims one.
+        """
+        self._searched = {}
+        if self.event_cache is None or not self.event_cache.search:
+            return
+        search_events, self.event_cache.searched = self.event_cache.searched, []
+        for event in search_events:
+            if (
+                self.config.eventsearch.active_volume
+                and event.central_atom_index != event.move_atom_index
+            ):
+                # Its active volume is not the one a refinement of the move
+                # atom has, so its barrier is not that refinement's.
+                self.event_cache.search_not_stored("centre")
+                continue
+            if not _finite(
+                event.min1_positions,
+                event.min2_positions,
+                event.saddle_positions,
+                event.dE_forward,
+            ):
+                self.event_cache.search_not_stored("not_finite")
+                continue
+            self._searched.setdefault(int(event.move_atom_index), []).append(
+                SimpleNamespace(event=event, used=False)
+            )
 
     def _store_searched(
         self,

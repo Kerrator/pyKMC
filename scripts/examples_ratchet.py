@@ -60,8 +60,9 @@ With ``[EventCache] search`` too, the counts of the entries stored from event
 searches are read as well (``hits_search``, ``search_stored``,
 ``search_not_stored_*``), with the search hits, the search entries stored and
 the refinements run at each step (``search_hits_by_step``,
-``search_stored_by_step``, ``refinements_run_by_step``): the hits by source. A
-run without it has none of these keys, so its record is unchanged.
+``search_stored_by_step``, ``refinements_run_by_step``): the hits by source.
+``search_not_stored_not_finite`` joins only when a step wrote it (not zero). A
+run without search has none of these keys, so its record is unchanged.
 
 Usage, from anywhere in the repository::
 
@@ -136,7 +137,11 @@ SEARCH_KEYS = (
     "search_not_stored_minimum",
     "search_not_stored_energy",
     "search_not_stored_unmatched",
+    "search_not_stored_not_finite",
 )
+# Of those, pyKMC writes these only when not zero; they join the record only
+# then, so a record made before they existed is still an exact repeat
+SEARCH_KEYS_WHEN_NONZERO = ("search_not_stored_not_finite",)
 # Counters compared with a tolerance, and how each tolerance is measured:
 # "spread" = largest deviation from the median, at least the printed precision;
 # "sigma" = SIGMAS sample standard deviations of the pooled runs.
@@ -460,6 +465,8 @@ def read_outputs(folder: Path) -> dict:
                 cache["worst_audit_error"] = max(cache["worst_audit_error"] or 0, worst)
             if "hits_search" in info_cache:
                 for key in SEARCH_KEYS:
+                    if key in SEARCH_KEYS_WHEN_NONZERO and not info_cache.get(key):
+                        continue
                     cache[key] = cache.get(key, 0) + info_cache.get(key, 0)
                 for key, value in (
                     ("search_hits_by_step", info_cache["hits_search"]),
@@ -644,6 +651,8 @@ def cache_summary(result: dict) -> str:
             f"{cache['search_not_stored_duplicate']}/"
             f"{cache['search_not_stored_full']}"
         )
+        if "search_not_stored_not_finite" in cache:
+            text += f", not finite {cache['search_not_stored_not_finite']}"
         if "worst_search_audit_error" in cache:
             text += (
                 ", worst audited search hit "

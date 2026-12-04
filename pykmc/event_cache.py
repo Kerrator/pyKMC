@@ -622,7 +622,9 @@ class Candidates:
     fits: tuple
 
 
-# Per-step counts written only with `[EventCache] search`
+# Per-step counts of the search entries, written only with `[EventCache] search`
+# (those in WHEN_NONZERO only when not zero). Every successful search the step
+# hands over ends in exactly one of `search_stored` and `search_not_stored_*`.
 SEARCH_KEYS = (
     "hits_search",
     "search_stored",
@@ -635,7 +637,11 @@ SEARCH_KEYS = (
     "search_not_stored_minimum",
     "search_not_stored_energy",
     "search_not_stored_unmatched",
+    "search_not_stored_not_finite",
 )
+# Counts written only when not zero, whatever the settings, so a run with none
+# keeps the step record it had before they existed
+WHEN_NONZERO = ("not_stored_not_finite", "search_not_stored_not_finite")
 
 
 @dataclass
@@ -720,8 +726,9 @@ class Entry:
         serves its own site only.
     copy : Optional[int]
         For a search's entry: the symmetric copy of the reference event it
-        was stored as (its index in the row's `sym_matrix`). While the entry
-        is held at its site, only a lookup of that copy takes it.
+        was stored as (its index in the row's `sym_matrix`), or None. While
+        the entry is held at its site, only a lookup or offer with the same
+        `copy` takes it (None only None).
 
     """
 
@@ -1637,16 +1644,16 @@ class EventCache:
         The turn is None when the entry pairs as it stands. With `any`, an
         entry's unturned pairing competes with its turns (:meth:`_pair_turned`),
         except for an entry still held at its site (:meth:`release`): it pairs
-        as it stands or not at all, and only for the `copy` it was stored as
-        (when stored with one), so it serves only that copy. Two copies of a
-        reference event can differ by less than `COPY_ATOL` on the site, so
-        the copy's index decides, not the final displacements.
+        as it stands or not at all, and only for the `copy` it was stored as,
+        so it serves only that copy; one stored with no `copy` (None) serves
+        only callers that give none. Two copies of a reference event can
+        differ by less than `COPY_ATOL` on the site, so the copy's index
+        decides, not the final displacements.
         """
         site_key = None
         for entry in self.entries.get(reference, []):
             if entry.site is not None and (
-                entry.site is not sphere
-                or (entry.copy is not None and entry.copy != copy)
+                entry.site is not sphere or entry.copy != copy
             ):
                 continue
             pairing = self._pair(entry, sphere, field)
@@ -1687,8 +1694,8 @@ class EventCache:
             positions, (len(neighbors), 3).
         copy : Optional[int]
             The symmetric copy of the reference event looked up (its index in
-            the row's `sym_matrix`). An entry held at its site
-            (:meth:`release`) serves only the copy it was stored as.
+            the row's `sym_matrix`), or None. An entry held at its site
+            (:meth:`release`) serves only the same `copy` (None only None).
 
         Returns
         -------
@@ -1763,8 +1770,8 @@ class EventCache:
             Where the event came from (:class:`Entry`).
         copy : Optional[int]
             The symmetric copy the event is, as for :meth:`lookup`. A search's
-            entry keeps it while held, and is a duplicate only of a held entry
-            of the same copy.
+            entry records it; while held, an offer is a duplicate of a held
+            entry only with the same `copy` (None only None).
 
         """
         prefix = "" if source == "refined" else f"{source}_"
@@ -1816,7 +1823,9 @@ class EventCache:
         """Count an event search of the step that is not stored, by ``reason``.
 
         ``"centre"``: the active volume is on and the search was not centred
-        on its move atom. ``"null"``: it moves no rcut atom of its site by more
+        on its move atom. ``"not_finite"``: its minima, saddle or barrier hold
+        a NaN or inf (also counted by :meth:`store` for a value it is handed).
+        ``"null"``: it moves no rcut atom of its site by more
         than `position_tol` between its two minima, so it is not an event (a
         refinement of such a row fails). ``"minimum"``: an atom of its initial minimum is
         further than `position_tol` from the step's minimum. ``"energy"``: its
@@ -1902,9 +1911,10 @@ class EventCache:
             # Entries now in the store that get no turns (no seeds: no two
             # atoms out of line with the centre): served as they stand only.
             info["entries_without_turns"] = sum(self.without_turns.values())
-        if self.counts["not_stored_not_finite"]:
-            # Events refused for a NaN or inf position, displacement or barrier
-            info["not_stored_not_finite"] = int(self.counts["not_stored_not_finite"])
+        for key in WHEN_NONZERO:
+            if self.counts[key]:
+                # Events refused for a NaN or inf position, displacement or barrier
+                info[key] = int(self.counts[key])
         info["entries"] = len(self)
         info["largest_outside_displacement"] = round(self.largest_outside, 6)
         self.largest_outside = 0.0
@@ -1917,12 +1927,13 @@ class EventCache:
         if self.search:
             # `hits` and the audit lists above cover every source; these are
             # the search entries' share.
-            info.update({key: int(self.counts[key]) for key in SEARCH_KEYS})
-            if self.counts["search_not_stored_not_finite"]:
-                # Searches refused for a NaN or inf value, as for refined events
-                info["search_not_stored_not_finite"] = int(
-                    self.counts["search_not_stored_not_finite"]
-                )
+            info.update(
+                {
+                    key: int(self.counts[key])
+                    for key in SEARCH_KEYS
+                    if key not in WHEN_NONZERO
+                }
+            )
             errors = [e for _, _, e, source in self.audit_errors if source == "search"]
             if errors:
                 info["worst_search_audit_error"] = max(errors)
