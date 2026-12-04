@@ -429,6 +429,75 @@ nsearch = 50
 refine_style = py_artn
 ```
 
+### Python ARTn forces from Rust
+
+`[EventSearch] py_artn_force_backend = rust` gives the Python ARTn search and refinement their forces from a
+single-core EAM evaluator written in Rust and shipped with pyKMC (`native/fixed-background-eam`), instead of a
+LAMMPS instance. The default, `lammps`, leaves everything as it was. With `rust`:
+
+- The Python ARTn search (`style = py_artn`) and the Python ARTn refinement (`refine_style = py_artn`), including
+  the minimum's energy that the refined barrier is measured from, use the Rust evaluator. The refinement's
+  pre-relaxation, the first minimization, event execution and everything else stay on LAMMPS.
+- The atoms a search may not move (beyond `rmov` with the active volume on, and `[frozen_atoms]`) are a fixed
+  background: they get zero force and never move, as on the LAMMPS path. `rbuff` is not used, as with
+  `py_artn_forces = full`.
+- The evaluator keeps its own neighbour list, with a 0.5 Å skin, and lists the pairs again when an atom has moved
+  more than half of it. pyKMC's neighbour-list reuse settings for the LAMMPS search instance do not apply.
+- A force call at a geometry with no finite answer ends that one search, as a non-finite LAMMPS force does: a NaN
+  or infinite coordinate, a coordinate more than 10⁶ box lengths from the origin, two atoms at one point, or a
+  non-finite energy or force.
+
+The library is not built by default: `pip install` needs no Rust unless you ask for it. To build it:
+
+1. Install Rust 1.90 or later, which provides `cargo` (for example with [rustup](https://rustup.rs)), and check
+   that `cargo --version` works in the shell you install pyKMC from.
+2. In the pyKMC checkout, with pyKMC's virtual environment active, reinstall pyKMC with the build variable set:
+
+   ```bash
+   cd /path/to/pyKMC
+   PYKMC_BUILD_RUST_EAM=1 pip install -e .
+   ```
+
+   Cargo builds the crate offline (it has no dependencies) and the install puts the library,
+   `libfixed_background_eam.so` (`.dylib` on macOS), into the `pykmc` package folder: the checkout's `pykmc/`
+   for `pip install -e .`, the environment's `site-packages/pykmc/` for `pip install .`.
+3. Check that pyKMC loads it, with the check pyKMC makes at start-up (the library must load and export the
+   functions pyKMC calls):
+
+   ```bash
+   python -c "from pykmc.engine.rust_eam import missing_library_message as m; print(m() or 'Rust EAM library loads')"
+   ```
+
+Run the same install command again after updating a checkout whose `native/` folder changed. An install without
+`PYKMC_BUILD_RUST_EAM=1` does not remove a library built earlier in an editable checkout; delete
+`pykmc/libfixed_background_eam.*` to remove it.
+
+pyKMC refuses an input the backend cannot run when it reads the input, before any engine starts, and names the
+reason. The backend needs:
+
+- one species, in the initial configuration and in the potential file;
+- a well-formed setfl file in `metal` units: a `UNITS:` tag naming other units in its comment lines is refused,
+  and so are conflicting tags (in a `metal` run LAMMPS's EAM reader converts a `real` file and rejects other unit
+  styles; the Rust evaluator converts nothing);
+- `pair_style eam/alloy` on the search instance (`search_pair_style` if set, else `pair_style`) with one
+  `pair_coeff = * * <file> <element>`; not `eam/fs`, `hybrid` or several tables;
+- an orthorhombic cell, periodic along x, y and z, with the potential's cutoff plus 0.5 Å under half its shortest
+  edge;
+- one MPI rank per session: launch `n_sessions + 1` ranks, e.g. `mpirun -n 8` for `n_sessions = 7`;
+- `style` or `refine_style` set to `py_artn`, and `py_artn_forces` not set to `av`, even with the active volume off
+  (with the active volume on and a KOKKOS GPU search instance, set `py_artn_forces = full`).
+
+If the library was not built, or does not load, pyKMC stops at start-up with a message naming
+`PYKMC_BUILD_RUST_EAM=1`.
+
+```ini
+[EventSearch]
+style = py_artn
+nsearch = 50
+refine_style = py_artn
+py_artn_force_backend = rust
+```
+
 ## Rate Constant 
 
 Each time an event is added to either the reference or the active event table, a rate constant is computed. The method used to compute this rate is defined in the [RateConstant] section of the INI configuration file.

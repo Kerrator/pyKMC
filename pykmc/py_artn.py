@@ -1112,8 +1112,8 @@ class RefineResult(NamedTuple):
         Whether an attempt reached a saddle within ``delr_sad_thr``.
     reason : Optional[str]
         None on success. Otherwise the last attempt's: ``"far_saddle"`` if it
-        reached a saddle at ``delr_sad_thr`` or farther, else the core's
-        reason.
+        reached a saddle at ``delr_sad_thr`` or farther, ``"non_finite_force"``
+        if the start energy is not finite, else the core's reason.
     saddle_positions : Optional[np.ndarray]
         The accepted saddle, (N, 3), wrapped on the periodic axes only.
     e_saddle : Optional[float]
@@ -1205,7 +1205,10 @@ def py_artn_refine(
     -------
     RefineResult
         The accepted saddle and its barrier, or the failure of the last
-        attempt. It never raises for a failed search.
+        attempt. An accepted saddle whose start energy (given, or the
+        callback's at ``minimum``) is not finite fails as
+        ``"non_finite_force"``, with no barrier. It never raises for a failed
+        search.
 
     Raises
     ------
@@ -1261,6 +1264,21 @@ def py_artn_refine(
         e_start = float(energy_and_forces(np.array(minimum, dtype=float))[0])
         calls += 1
     assert e_start is not None and raw.e_saddle is not None
+    if not math.isfinite(e_start):
+        # The search checks every energy it takes; the start energy is outside
+        # it. Only the energy is checked: it is the same on every rank.
+        return RefineResult(
+            success=False,
+            reason="non_finite_force",
+            saddle_positions=None,
+            e_saddle=None,
+            e_start=None,
+            barrier=None,
+            curvature=None,
+            delr_sad=raw.delr_sad,
+            attempts=tuple(attempts),
+            force_calls=calls,
+        )
     return RefineResult(
         success=True,
         reason=None,

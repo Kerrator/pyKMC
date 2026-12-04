@@ -9,6 +9,7 @@ from typing import Optional
 from pydantic import BaseModel, Field, model_validator, ValidationError, field_validator
 import configparser
 import shlex
+import sys
 from typing import Any, Literal
 
 
@@ -288,6 +289,26 @@ class EventSearchConfig(BaseModel):
         "can minimize under KOKKOS ([Lammps] min_style = cg with -sf kk) and "
         "'full' otherwise. 'av' needs an orthogonal cell with its edges along "
         "x, y and z.",
+    )
+
+    py_artn_force_backend: Literal["lammps", "rust"] = Field(
+        default="lammps",
+        description="Where Python ARTn searches and refinements get their forces: "
+        "'lammps' (the default) or 'rust', a single-core EAM evaluator in pyKMC that "
+        "must be built at install time with PYKMC_BUILD_RUST_EAM=1 (user guide, "
+        "'Python ARTn forces from Rust'). 'rust' supplies forces only to the Python "
+        "ARTn stages: searches with `style = py_artn` and refinements with "
+        "`refine_style = py_artn`, including the refinement's minimum energy. With "
+        "`refine_style = partn`, the default, refinement stays on pARTn and LAMMPS; "
+        "the default is `refine_style = py_artn` instead, so refinement gets Rust "
+        "forces too, when the active volume is enabled on a Kokkos GPU search "
+        "instance that can minimize under KOKKOS. "
+        "The refinement's pre-relaxation, the initial minimization and event "
+        "execution stay on LAMMPS. It needs "
+        "`style` or `refine_style` = py_artn, one species, `pair_style eam/alloy` "
+        "with one `pair_coeff * * <file> <element>`, a fully periodic orthorhombic "
+        "cell with the potential cutoff plus 0.5 A under half its shortest edge, one "
+        "MPI rank per session, and `py_artn_forces` other than 'av'.",
     )
 
     @model_validator(mode="after")
@@ -815,6 +836,62 @@ def search_pair_style(lammps_config: Any) -> str:
     """Return a search instance's pair_style: ``search_pair_style`` if set, else ``pair_style``."""
     style = getattr(lammps_config, "search_pair_style", None)
     return style if isinstance(style, str) and style else lammps_config.pair_style
+
+
+RUST_BACKEND = "[EventSearch] py_artn_force_backend = rust"
+
+
+def rust_eam_potential(lammps_config: Any) -> tuple[str, str]:
+    """Return the setfl file and element the Rust EAM backend reads, from `[Lammps]`.
+
+    The search instance's pair style must be ``eam/alloy`` and ``pair_coeff``
+    a single ``* * <file> <element>`` command.
+
+    Raises
+    ------
+    ValueError
+        Naming the reason: another pair style, more than one species, or
+        another ``pair_coeff`` form.
+
+    """
+    style = search_pair_style(lammps_config).strip()
+    if style != "eam/alloy":
+        raise ValueError(
+            f"{RUST_BACKEND} needs pair_style eam/alloy with one table; the search "
+            f"pair style is {style!r}"
+        )
+    commands = list(lammps_config.pair_coeff)
+    fields = _lammps_words(commands[0]) if len(commands) == 1 else []
+    if len(fields) > 4 and fields[:2] == ["*", "*"]:
+        raise ValueError(
+            f"{RUST_BACKEND} needs one species; pair_coeff maps "
+            f"{len(fields) - 3} atom types ({' '.join(fields[3:])})"
+        )
+    if len(fields) != 4 or fields[:2] != ["*", "*"]:
+        raise ValueError(
+            f"{RUST_BACKEND} needs pair_style eam/alloy with one table: a single "
+            f"pair_coeff '* * <file> <element>', not {commands}"
+        )
+    if fields[2].endswith(("/", "\\") if sys.platform == "win32" else "/"):
+        raise ValueError(
+            f"{RUST_BACKEND}: the pair_coeff file {fields[2]!r} ends in a path "
+            "separator, so names a directory, which LAMMPS cannot read as a "
+            "potential file"
+        )
+    return fields[2], fields[3]
+
+
+def _lammps_words(command: str) -> list[str]:
+    r"""Split a command into words as LAMMPS does: quotes group, backslashes stay.
+
+    ``shlex.split`` would read a backslash as an escape and turn the Windows
+    path ``missing\Ni.eam`` into ``missingNi.eam``; LAMMPS keeps it.
+    """
+    lexer = shlex.shlex(command, posix=True)
+    lexer.whitespace_split = True
+    lexer.escape = ""
+    lexer.commenters = ""
+    return list(lexer)
 
 
 def validate_dimer_neighbor_reuse(pair_style: str) -> None:
@@ -1591,6 +1668,35 @@ class Config(BaseModel):
                 validate_dimer_eam_style(
                     search_pair_style(self.lammps), "eam_force_crop"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def check_py_artn_force_backend(self) -> "Config":
+        """Refuse ``py_artn_force_backend = rust`` where the input alone rules it out.
+
+        The checks that need the structure file, the potential file, the MPI
+        ranks or the built library run at start-up, in
+        :func:`pykmc.engine.rust_eam.check_force_backend`.
+        """
+        es = self.eventsearch
+        if es.py_artn_force_backend != "rust":
+            return self
+        if "py_artn" not in (es.style, es.refine_style):
+            raise ValueError(
+                f"{RUST_BACKEND} sets the forces of Python ARTn, and neither style "
+                "nor refine_style is py_artn"
+            )
+        if es.py_artn_forces == "av" or self.py_artn_force_region == "av":
+            # The explicit key too: with the active volume off it is unused today,
+            # and would take effect, unrefused, if the active volume were turned on.
+            raise ValueError(
+                f"{RUST_BACKEND} does not support py_artn_forces = av (the active "
+                "volume whose buffer atoms move; the default on a KOKKOS GPU search "
+                "instance): set py_artn_forces = full"
+            )
+        if self.lammps is None:
+            raise ValueError(f"{RUST_BACKEND} reads the potential from [Lammps]")
+        rust_eam_potential(self.lammps)
         return self
 
     @model_validator(mode="after")
