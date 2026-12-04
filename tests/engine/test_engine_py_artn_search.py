@@ -218,15 +218,16 @@ class TestPyArtnSearchAVSerial:
         )
         held = av_idx[np.argsort(np.linalg.norm(offsets, axis=1))[1]]
         movable = np.setdiff1d(av_idx[~buffer], [held])
-        # The second geometry moves the inner and buffer atoms, as the core
-        # does, and not the held atom. One buffer atom moves past half the
-        # Rust evaluator's skin, so its neighbour list is updated between the
-        # two calls with the buffer moving.
+        # After the start, two geometries move the inner and buffer atoms, as
+        # the core does, and never the held atom. The first ("small") moves
+        # every atom less than half the Rust evaluator's 0.5 A skin, so its
+        # neighbour list is reused; the second ("moved") moves one buffer atom
+        # past it, so the list is updated with the buffer moving.
         rng = np.random.default_rng(0)
+        start = vacancy.positions[av_idx]
         moving = (av_idx != held)[:, None]
-        moved = vacancy.positions[av_idx] + moving * rng.normal(
-            0, 0.05, (len(av_idx), 3)
-        )
+        small = start + moving * rng.uniform(-0.1, 0.1, (len(av_idx), 3))
+        moved = start + moving * rng.normal(0, 0.05, (len(av_idx), 3))
         moved[np.flatnonzero(buffer)[0]] += [0.3, 0.0, 0.0]
         built = []
         if backend == "rust":
@@ -242,6 +243,9 @@ class TestPyArtnSearchAVSerial:
         def fake(positions, cell, pbc, mask, central, seed, query, **options):  # noqa: ANN001, ANN003, ANN202
             seen.update(positions=positions, pbc=pbc, mask=mask, central=central)
             seen["start"] = query(positions)
+            seen["small"] = query(small)
+            if built:
+                seen["stats_small"] = dict(built[0].stats)
             seen["moved"] = query(moved)
             fields = dict.fromkeys(DimerResult._fields)
             fields.update(success=False, reason="stub", seed=seed)
@@ -269,7 +273,7 @@ class TestPyArtnSearchAVSerial:
             np.ones(3, dtype=bool),
         )
         try:
-            for name, x in (("start", vacancy.positions[av_idx]), ("moved", moved)):
+            for name, x in (("start", start), ("small", small), ("moved", moved)):
                 energy, forces = reference.get_energy_and_forces(x)
                 forces[buffer | (av_idx == held)] = 0.0
                 assert seen[name][0] == pytest.approx(energy, **energy_tol), name
@@ -279,14 +283,20 @@ class TestPyArtnSearchAVSerial:
         finally:
             reference.close()
         assert np.abs(seen["start"][1][~buffer & (av_idx != held)]).max() > 0
-        start = vacancy.positions[av_idx]
-        assert np.array_equal(moved[av_idx == held], start[av_idx == held])
-        assert np.abs(moved[buffer] - start[buffer]).max() > 0.25
+        for x in (small, moved):
+            assert np.array_equal(x[av_idx == held], start[av_idx == held])
+        small_step = np.linalg.norm(small - start, axis=1)
+        assert 0 < small_step[buffer].max() and small_step.max() < 0.25
+        assert np.linalg.norm(moved - start, axis=1)[buffer].max() > 0.25
         if backend == "rust":
             # One evaluator, built once at the start: the moving buffer is in
-            # its mobile set, so the move refreshed its list and kept the
-            # cached background (the held atom) instead of rebuilding it.
+            # its mobile set. The small move reused its neighbour list; the
+            # large one refreshed it. Neither rebuilt the cached background
+            # (the held atom).
             (evaluator,) = built
+            assert seen["stats_small"]["full_builds"] == 1
+            assert seen["stats_small"]["frozen_change_rebuilds"] == 0
+            assert seen["stats_small"]["local_refreshes"] == 0
             assert evaluator.stats["full_builds"] == 1
             assert evaluator.stats["frozen_change_rebuilds"] == 0
             assert evaluator.stats["local_refreshes"] == 1
@@ -405,3 +415,39 @@ class TestPyArtnSearchAVSerial:
         cell[1, 0] = 0.5
         with pytest.raises(ValueError, match="orthogonal cell"):
             _search(engine, vacancy, cell=cell, options=AV_OPTIONS)
+
+    def test_the_rust_evaluator_gets_the_callers_pbc(  # noqa: D102
+        self,
+        engine,  # noqa: ANN001
+        vacancy,  # noqa: ANN001, F811
+        monkeypatch,  # noqa: ANN001
+    ) -> None:
+        """A Rust AV search on a non-periodic axis is refused by the evaluator.
+
+        The active volume's LAMMPS box is periodic whatever the caller's pbc;
+        the Rust evaluator must get the caller's pbc, and refuses it.
+
+        Gap: the start-up check refuses such a cell before any search, so no
+        ratchet run reaches the worker with it, and lint runs no code.
+        """
+        from pykmc.engine import rust_eam
+
+        missing = rust_eam.missing_library_message()
+        if missing and not rust_eam.library_path().is_file():
+            pytest.skip(missing)
+        if missing:  # a file is there but unusable: a broken build
+            pytest.fail(missing)
+
+        def never(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+            raise AssertionError("the core ran on a non-periodic axis")
+
+        monkeypatch.setattr("pykmc.engine.py_artn_search.run_py_artn", never)
+        with pytest.raises(
+            ValueError, match="needs a fully periodic orthorhombic cell"
+        ):
+            _search(
+                engine,
+                vacancy,
+                pbc=np.array([True, True, False]),
+                options={**AV_OPTIONS, "force_backend": "rust"},
+            )

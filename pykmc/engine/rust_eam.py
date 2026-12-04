@@ -43,6 +43,7 @@ __all__ = [
     "BUILD_VARIABLE",
     "COORDINATE_BOUND",
     "FixedBackgroundEAM",
+    "MAX_THREADS",
     "SKIN",
     "THREADS_VARIABLE",
     "check_force_backend",
@@ -65,6 +66,10 @@ COORDINATE_BOUND = 1e6
 BUILD_VARIABLE = "PYKMC_BUILD_RUST_EAM"
 #: Environment variable that sets the evaluator's force workers (default 1).
 THREADS_VARIABLE = "PYKMC_RUST_EAM_THREADS"
+#: Most force workers PYKMC_RUST_EAM_THREADS may ask for. A fixed bound, the
+#: same on every machine, so that a mistyped value cannot make the adapter
+#: allocate a counter per worker by the hundred million.
+MAX_THREADS = 1024
 # Must match setup.py's LIBRARY.
 LIBRARY_NAMES = {
     "darwin": "libfixed_background_eam.dylib",
@@ -129,26 +134,41 @@ def threads_from_environment() -> int:
     """Return the force workers ``PYKMC_RUST_EAM_THREADS`` asks for: 1 if it is unset.
 
     Set, it must be a positive integer in decimal digits, surrounding
-    whitespace allowed. An empty or whitespace-only value is refused, not
-    read as unset: a variable set to nothing is more likely a mistake than a
-    request for one worker.
+    whitespace allowed, at most :data:`MAX_THREADS`. An empty or
+    whitespace-only value is refused, not read as unset: a variable set to
+    nothing is more likely a mistake than a request for one worker. The
+    digits are checked before any conversion, so however long the value,
+    the error is this one.
 
     Raises
     ------
     ValueError
-        Naming the variable and its value, if the value is not a positive
-        integer.
+        Naming the variable and its value (cut short if long), if the value
+        is not a positive integer or is above :data:`MAX_THREADS`.
 
     """
     value = os.environ.get(THREADS_VARIABLE)
     if value is None:
         return 1
-    if re.fullmatch(r"[0-9]+", value.strip(), flags=re.ASCII) is None or not int(value):
+    shown = (
+        repr(value)
+        if len(value) <= 32
+        else f"{value[:16]!r}... ({len(value)} characters)"
+    )
+    digits = value.strip()
+    significant = digits.lstrip("0")
+    if re.fullmatch(r"[0-9]+", digits, flags=re.ASCII) is None or not significant:
         raise ValueError(
             f"{THREADS_VARIABLE} must be a positive integer (the Rust EAM "
-            f"evaluator's force workers), not {value!r}; unset it for one worker"
+            f"evaluator's force workers), not {shown}; unset it for one worker"
         )
-    return int(value)
+    # Compare lengths first: int() of a very long string would raise its own error.
+    if len(significant) > len(str(MAX_THREADS)) or int(significant) > MAX_THREADS:
+        raise ValueError(
+            f"{THREADS_VARIABLE} = {shown} asks for more than {MAX_THREADS} force "
+            "workers, the most the Rust EAM evaluator takes"
+        )
+    return int(significant)
 
 
 def _bind(path: Path) -> ct.CDLL:
@@ -748,8 +768,9 @@ def check_force_backend(config: Any, world_size: int) -> None:
     well-formed potential file in metal units (:func:`read_setfl`); one
     species in the potential file and in the initial configuration, the
     potential's element; a fully periodic orthorhombic cell; the cutoff plus
-    :data:`SKIN` under half the shortest box length; and that the library
-    loads and exports what the adapter calls (:func:`missing_library_message`).
+    :data:`SKIN` under half the shortest box length; that the library
+    loads and exports what the adapter calls (:func:`missing_library_message`);
+    and ``PYKMC_RUST_EAM_THREADS``, if set (:func:`threads_from_environment`).
 
     Parameters
     ----------
@@ -816,3 +837,4 @@ def check_force_backend(config: Any, world_size: int) -> None:
     missing = missing_library_message()
     if missing is not None:
         raise ValueError(missing)
+    threads_from_environment()

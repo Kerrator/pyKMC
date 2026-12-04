@@ -654,8 +654,12 @@ def test_the_crate_declares_the_rust_version_the_guide_names() -> None:
     assert guide == setup == declared
 
 
+_NOT_POSITIVE = "PYKMC_RUST_EAM_THREADS must be a positive integer"
+_TOO_MANY = "force workers, the most the Rust EAM evaluator takes"
+
+
 @pytest.mark.parametrize(
-    ("value", "workers"),
+    ("value", "outcome"),
     [
         (None, 1),
         ("1", 1),
@@ -663,12 +667,19 @@ def test_the_crate_declares_the_rust_version_the_guide_names() -> None:
         ("4", 4),
         ("8", 8),
         (" 4\n", 4),
-        ("0", None),
-        ("-1", None),
-        ("abc", None),
-        ("1.5", None),
-        ("", None),
-        ("   ", None),
+        ("1024", 1024),
+        ("1025", _TOO_MANY),
+        ("100000000", _TOO_MANY),
+        ("9" * 5000, _TOO_MANY),
+        ("0" * 5000, _NOT_POSITIVE),
+        ("0", _NOT_POSITIVE),
+        ("-1", _NOT_POSITIVE),
+        ("abc", _NOT_POSITIVE),
+        ("1.5", _NOT_POSITIVE),
+        ("True", _NOT_POSITIVE),
+        ("False", _NOT_POSITIVE),
+        ("", _NOT_POSITIVE),
+        ("   ", _NOT_POSITIVE),
     ],
     ids=[
         "unset",
@@ -677,33 +688,43 @@ def test_the_crate_declares_the_rust_version_the_guide_names() -> None:
         "four",
         "eight",
         "padded",
+        "max",
+        "max_plus_one",
+        "hundred_million",
+        "5000_nines",
+        "5000_zeros",
         "zero",
         "negative",
         "word",
         "decimal",
+        "true",
+        "false",
         "empty",
         "blank",
     ],
 )
 def test_threads_variable_is_a_positive_integer_and_unset_means_one(
-    monkeypatch: pytest.MonkeyPatch, value: str | None, workers: int | None
+    monkeypatch: pytest.MonkeyPatch, value: str | None, outcome: int | str
 ) -> None:
-    """PYKMC_RUST_EAM_THREADS: unset is 1; empty or not a positive int is refused.
+    """PYKMC_RUST_EAM_THREADS: unset is 1; empty, non-positive or too large is refused.
 
     Gap: lint runs no code, and the ratchet runs with the variable unset.
     """
+    assert rust_eam.MAX_THREADS == 1024
     if value is None:
         monkeypatch.delenv(rust_eam.THREADS_VARIABLE, raising=False)
     else:
         monkeypatch.setenv(rust_eam.THREADS_VARIABLE, value)
-    if workers is not None:
-        assert rust_eam.threads_from_environment() == workers
+    if isinstance(outcome, int):
+        assert rust_eam.threads_from_environment() == outcome
         return
+    # However long the value, the error is the named one, not int()'s own.
     with pytest.raises(ValueError) as refusal:
         rust_eam.threads_from_environment()
     message = str(refusal.value)
-    assert "PYKMC_RUST_EAM_THREADS must be a positive integer" in message
-    assert repr(value) in message
+    assert "PYKMC_RUST_EAM_THREADS" in message
+    assert outcome in message
+    assert repr(value) in message if len(value) <= 32 else len(message) < 300
 
 
 @pytest.mark.parametrize("workers", [1, 2, 4, 8])
