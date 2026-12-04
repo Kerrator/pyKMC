@@ -298,6 +298,59 @@ def test_a_seeded_check_is_the_tolerance_gate_on_any_platform(
     assert failed is fails
 
 
+def _two_seed_entry(exact: dict[str, bool], platform: str) -> dict:
+    """Return an entry with kept seeds 1 then 2, energy -27064.6109716 +/- 1e-5."""
+    entry = _seeded_entry(energy_1=(-27064.6109716, 1e-5))
+    entry["platform"] = platform
+    entry["seeds"] = {
+        seed: {"exact": exact[seed], "first_barrier": 0.5703, "kept": True}
+        for seed in ("1", "2")
+    }
+    return entry
+
+
+@pytest.mark.parametrize(
+    ("exact", "platform"),
+    [
+        ({"1": False, "2": True}, PLATFORM),
+        ({"1": True, "2": False}, PLATFORM),
+        ({"1": False, "2": True}, "Linux x86_64, 6 ranks"),
+        ({"1": True, "2": False}, "Linux x86_64, 6 ranks"),
+    ],
+    ids=[
+        "seed2_exact",
+        "seed1_exact",
+        "seed2_exact_other_platform",
+        "seed1_exact_other_platform",
+    ],
+)
+def test_neither_exact_nor_the_fingerprint_chooses_the_seed_or_the_verdict(
+    monkeypatch: pytest.MonkeyPatch, exact: dict[str, bool], platform: str
+) -> None:
+    """The first kept seed is run and judged, whatever the exact flags or platform.
+
+    Seed 1 runs out of band (-27064.6) and seed 2 in band: preferring an exact
+    seed would pass with seed 2 exact and fail with seed 1 exact.
+
+    Gap: the check ran the first exact seed, so flags set at recording chose
+    the verdict; lint runs no code.
+    """
+    energy = {1: -27064.6, 2: -27064.6109716}
+
+    def fake_run(name, steps, folder, mpirun, timeout, seed=None):
+        return _run(seed=seed, energy_1=energy[seed])
+
+    monkeypatch.setattr(ratchet, "run_example", fake_run)
+    args = _args()
+
+    failed, _ = ratchet.check_seeded(
+        "v", _two_seed_entry(exact, platform), Path("/n"), args
+    )
+
+    assert failed is True
+    assert list(args.seeded_runs) == [("v", 1, 3)]
+
+
 @pytest.mark.parametrize(("energy", "fails"), [(-27064.61097, False), (-27064.6, True)])
 def test_strict_is_a_diagnostic_that_never_changes_the_verdict(
     monkeypatch: pytest.MonkeyPatch, energy: float, fails: bool
@@ -717,6 +770,22 @@ def test_a_different_step_count_or_a_non_finite_step_value_is_reported() -> None
             ratchet.event_trace([ROW], _SELECTED),
         )
         assert (found, missing) == ([], [f"{key}: not read from both runs (pykmc.out)"])
+
+
+def test_rows_of_different_steps_are_a_difference() -> None:
+    """A step-1 row paired with an otherwise identical step-2 row differs.
+
+    Gap: rows were paired by position and their step numbers never compared.
+    """
+    step_two = ROW.replace("1 ", "2 ", 1)
+    selections = [{**_SELECTED[0], "step": 2}]
+
+    found, missing = ratchet.compare_events(
+        ratchet.event_trace([ROW], _SELECTED),
+        ratchet.event_trace([step_two], selections),
+    )
+
+    assert (found, missing) == (["step 1: step 1, 2"], [])
 
 
 def test_a_failed_audit_off_run_is_missing_coverage_not_a_pass() -> None:

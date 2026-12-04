@@ -49,7 +49,8 @@ first barrier, ranks, platform, kept or not).
 A check runs one recorded seed once, with no retry, and compares it with the
 tolerances, measured across the seeds, on every platform. The platform (OS,
 Python, LAMMPS, MPI, ranks) and whether the run repeats its recording are
-reported, never used to skip a comparison or to fail a run. ``--strict`` adds
+reported, never used to choose the seed, skip a comparison or fail a run:
+the seed run is the first kept one in recording order. ``--strict`` adds
 a same-machine repeatability diagnostic: the seed is run a second time and
 the two runs are compared exactly, field by field. It supplies no verdict.
 
@@ -605,7 +606,7 @@ def event_trace(rows: list[str], selections: list[dict] | None) -> list[dict]:
     """
     selected = {item["step"]: item for item in selections or []}
     trace = []
-    for number, row in enumerate(rows, start=1):
+    for row in rows:
         fields = row.split()
         step = row_field(fields, 0, int)
         found = selected.get(step, {})
@@ -613,7 +614,7 @@ def event_trace(rows: list[str], selections: list[dict] | None) -> list[dict]:
         draw = dt * 1e12 * k_tot if finite(dt, k_tot) else None
         trace.append(
             {
-                "step": number if step is None else step,
+                "step": step,
                 "ref": row_field(fields, 5, int),
                 "nmoved": row_field(fields, 10, int),
                 "draw": draw if finite(draw) else None,  # inf if it overflows
@@ -631,7 +632,8 @@ def event_trace(rows: list[str], selections: list[dict] | None) -> list[dict]:
 def compare_events(trace: list[dict], other: list[dict]) -> tuple[list[str], list[str]]:
     """Compare two runs' hops, time draws and step states step by step.
 
-    The hop (``ref``, ``nmoved``, ``atom``, ``event``) must be equal, the time
+    Rows are paired in order. The step number and the hop (``ref``,
+    ``nmoved``, ``atom``, ``event``) must be equal, the time
     draw equal within ``DRAW_TOLERANCE`` (relative), and the barrier, energy,
     drmax and drtot within ``EVENT_BOUNDS``. Return the differences and,
     separately, what could not be compared (a run without step rows, or a
@@ -643,9 +645,9 @@ def compare_events(trace: list[dict], other: list[dict]) -> tuple[list[str], lis
     problems, gaps = [], set()
     if len(trace) != len(other):
         problems.append(f"{len(trace)} steps, {len(other)} in the other run")
-    for mine, theirs in zip(trace, other, strict=False):
-        step = mine["step"]
-        for key in ("ref", "nmoved", "atom", "event", "draw", *EVENT_BOUNDS):
+    for number, (mine, theirs) in enumerate(zip(trace, other, strict=False), 1):
+        step = number if mine["step"] is None else mine["step"]
+        for key in ("step", "ref", "nmoved", "atom", "event", "draw", *EVENT_BOUNDS):
             a, b = mine[key], theirs[key]
             if a is None or b is None:
                 where = "pykmc.events" if key in ("atom", "event") else "pykmc.out"
@@ -1011,6 +1013,12 @@ def check_seeded(
     never skips the comparison or fails the run, and repeating the recorded
     record exactly does not replace the comparison. With ``--strict`` the
     seed is run a second time as a diagnostic that does not change the verdict.
+
+    The seed run is the first kept seed in the entry's recording order (the
+    declared seed schedule), whatever its ``exact`` flag or the platform:
+    neither may choose what is checked. One seed keeps a check at one run
+    (a Fe bivacancy run takes minutes); the tolerances already span the
+    recorded seeds.
     """
     kept = {seed: item for seed, item in baseline["seeds"].items() if item["kept"]}
     if not kept:
@@ -1018,8 +1026,7 @@ def check_seeded(
         print(f"{name}: MISSING COVERAGE\n    missing coverage: {gap}")
         args.missing.append(f"{name}: {gap}")
         return False, False
-    exact = [seed for seed, item in kept.items() if item["exact"]]
-    seed = (exact or list(kept))[0]
+    seed = next(iter(kept))
     steps = baseline["steps"]
     folder = scratch / f"{name}_seed{seed}"
     result = run_example(name, steps, folder, args.mpirun, args.timeout, int(seed))
