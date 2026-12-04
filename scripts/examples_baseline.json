@@ -13,7 +13,8 @@
     "cSi_511at_monovacancy",
     "Ni_fcc_2047at_monovacancy+py_artn",
     "Ni_fcc_4000at_monovacancy+sia+py_artn",
-    "Ni_fcc_2047at_monovacancy+dimer"
+    "Ni_fcc_2047at_monovacancy+dimer",
+    "Fe_bcc_1999at_monovacancy+dimer"
   ],
   "examples": {
     "Cu_fcc_2047at_monovacancy": {
@@ -109,6 +110,105 @@
         }
       },
       "wall_seconds": 65.9
+    },
+    "Fe_bcc_1999at_monovacancy+dimer": {
+      "steps": 1,
+      "runs": 1,
+      "first_barrier": 0.651,
+      "searches": 4,
+      "search_successes": 3,
+      "refinements": 8,
+      "refinement_successes": 8,
+      "counters": {
+        "energy_1": {
+          "value": -8019.233489,
+          "tolerance": 1e-06,
+          "runs": 1
+        },
+        "k_ratio_1": {
+          "value": 8.000027,
+          "tolerance": 0.0001,
+          "runs": 1
+        },
+        "nmoved_1": {
+          "value": 10,
+          "tolerance": 0,
+          "runs": 1
+        },
+        "drmax_1": {
+          "value": 1.17,
+          "tolerance": 0.01,
+          "runs": 1
+        },
+        "force_calls_per_search": {
+          "value": 1491.5,
+          "tolerance": 0.0,
+          "runs": 1
+        },
+        "refinement_attempts": {
+          "value": 8,
+          "tolerance": 0.0,
+          "runs": 1
+        },
+        "refinements_run": {
+          "value": 8,
+          "tolerance": 0.0,
+          "runs": 1
+        }
+      },
+      "wall_seconds": 6.3,
+      "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 4 ranks",
+      "seeds": {
+        "1": {
+          "exact": true,
+          "first_barrier": 0.651,
+          "record": {
+            "rows": [
+              "1 1.676252e-03 1.676252e-03 -8019.2334890 0.6509698 0 1.159269e-10 9.274183e-10 1.17 2.09 10"
+            ],
+            "searches": 4,
+            "search_successes": 3,
+            "refinements": 8,
+            "refinement_successes": 8,
+            "force_calls": 5966,
+            "dimer_searches": [
+              {
+                "seed": 2127877499,
+                "e_saddle": -8019.135370949223,
+                "force_calls": 1293
+              },
+              {
+                "seed": 3268308804,
+                "e_saddle": -8019.134947325584,
+                "force_calls": 1195
+              },
+              {
+                "seed": 1930549411,
+                "e_saddle": -8019.135023154278,
+                "force_calls": 1838
+              },
+              {
+                "seed": 2028277857,
+                "e_saddle": -8018.662892319703,
+                "force_calls": 1640
+              }
+            ],
+            "catalogued_saddles": [
+              {
+                "idx_ref": 0,
+                "barrier": 0.6509650473008151,
+                "positions_sha256": "026a334d2f9b2270181bada4b264935e592654440630455e95143f4d9b115900"
+              },
+              {
+                "idx_ref": 1,
+                "barrier": 0.0975196730114476,
+                "positions_sha256": "cfcb1b4a4851a53e47d810f59c81c901a18581bff841f1c7c47124a5bd3814c3"
+              }
+            ]
+          },
+          "kept": true
+        }
+      }
     },
     "Fe_bcc_1999at_monovacancy+py_artn+event_cache+audit": {
       "steps": 3,

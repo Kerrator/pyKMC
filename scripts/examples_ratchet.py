@@ -41,6 +41,9 @@ across the seeds, and passes with a note if it is within them. With
 seed fails instead: use it to check a change that should not touch the
 numerics.
 
+A seeded dimer variant with ``record_saddles`` also checks the catalogued saddle
+coordinates and barriers and each search's force calls and saddle energy.
+
 A variant with ``[Frozen_Atoms] indices`` must leave those atoms where they
 are in ``initial_config.xyz``, in every frame of ``trajkmc.xyz``; this is a
 hard check, like a crash.
@@ -70,6 +73,7 @@ from __future__ import annotations
 
 import argparse
 import configparser
+import hashlib
 import json
 import math
 import platform
@@ -80,6 +84,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -215,7 +221,12 @@ def run_example(
     if code:
         problems.append(f"mpirun exited with code {code}")
 
-    result = read_outputs(folder)
+    record_saddles = variant.get("record_saddles", False)
+    result = read_outputs(folder, record_saddles=record_saddles)
+    if record_saddles and not result.get("catalogued_saddles"):
+        problems.append("no catalogued saddle coordinates to check")
+    if record_saddles and len(result["dimer_searches"]) != result["searches"]:
+        problems.append("missing dimer search records")
     if result["steps_done"] < steps:
         problems.append(f"stopped after step {result['steps_done']} of {steps}")
     for file in ("pykmc.log", "run.stderr"):
@@ -360,6 +371,9 @@ def record(result: dict) -> dict:
         **{key: result[key] for key in COUNT_KEYS},
         "force_calls": result["force_calls"],
     }
+    if "dimer_searches" in result:
+        shared["dimer_searches"] = result["dimer_searches"]
+        shared["catalogued_saddles"] = result["catalogued_saddles"]
     if result.get("cache"):
         shared["cache"] = {
             key: value for key, value in result["cache"].items() if key != "over_line"
@@ -368,7 +382,7 @@ def record(result: dict) -> dict:
     return shared
 
 
-def read_outputs(folder: Path) -> dict:
+def read_outputs(folder: Path, *, record_saddles: bool = False) -> dict:
     """Read the barriers, the step-1 state, the counts and the wall time of a run."""
     barriers: list[float] = []
     rows: list[str] = []
@@ -390,6 +404,7 @@ def read_outputs(folder: Path) -> dict:
 
     counts = dict.fromkeys(COUNT_KEYS, 0)
     force_calls = force_call_searches = 0
+    dimer_searches = []
     refinements_run = None
     cache: dict = {}
     info = folder / "pykmc.info"
@@ -435,6 +450,13 @@ def read_outputs(folder: Path) -> dict:
             if "force_calls" in record:
                 force_calls += record["force_calls"]
                 force_call_searches += 1
+                if record_saddles and record.get("backend") == "dimer":
+                    dimer_searches.append(
+                        {
+                            key: record.get(key)
+                            for key in ("seed", "e_saddle", "force_calls")
+                        }
+                    )
 
     counters = {}
     if first:
@@ -452,7 +474,7 @@ def read_outputs(folder: Path) -> dict:
         counters["cache_misses"] = cache["misses"]
         if cache["worst_audit_error"] is not None:
             counters["cache_worst_audit_error"] = round(cache["worst_audit_error"], 7)
-    return {
+    result = {
         "steps_done": steps_done,
         "first_barrier": round(barriers[0], 4) if barriers else None,
         "barriers": [round(b, 4) for b in barriers],
@@ -463,6 +485,23 @@ def read_outputs(folder: Path) -> dict:
         "wall_seconds": round(wall, 1),
         "cache": cache,
     }
+    if record_saddles:
+        result["dimer_searches"] = dimer_searches
+        result["catalogued_saddles"] = []
+        table = folder / "reference_table.pickle"
+        if table.is_file():
+            for event in pd.read_pickle(table).itertuples():
+                positions = np.asarray(event.saddle_positions, dtype="<f8")
+                result["catalogued_saddles"].append(
+                    {
+                        "idx_ref": int(event.idx_ref),
+                        "barrier": float(event.energy_barrier),
+                        "positions_sha256": hashlib.sha256(
+                            positions.tobytes()
+                        ).hexdigest(),
+                    }
+                )
+    return result
 
 
 def lowest_allowed(successes: int, total: int, new_total: int) -> int:
