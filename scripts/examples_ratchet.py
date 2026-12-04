@@ -39,13 +39,17 @@ and a missing section added.
 A variant that lists ``seeds`` sets ``[Control] seed`` and is recorded per
 seed: ``--update`` runs each seed twice and marks the seed exact only if the
 two runs agree on every step row of ``pykmc.out``, every count and the total
-force calls. A check runs one exact seed once, with no retry. If it is not an
-exact repeat, or the platform (OS, Python, LAMMPS, MPI, ranks) differs from
-the recording, the run is compared with the tolerances instead, measured
-across the seeds, and passes with a note if it is within them. With
-``--strict``, a run on the recording platform that does not repeat an exact
-seed fails instead: use it to check a change that should not touch the
-numerics.
+force calls. It records at least ``--runs`` seeds, adding the next unused
+seeds to the declared ones if there are fewer, and refuses to write an entry
+that keeps fewer runs than that. Each entry lists its observations (seed,
+first barrier, ranks, platform, kept or not).
+
+A check runs one recorded seed once, with no retry, and compares it with the
+tolerances, measured across the seeds, on every platform. The platform (OS,
+Python, LAMMPS, MPI, ranks) and whether the run repeats its recording are
+reported, never used to skip a comparison or to fail a run. ``--strict`` adds
+a same-machine repeatability diagnostic: the seed is run a second time and
+the two runs are compared exactly, field by field. It supplies no verdict.
 
 A variant with ``[Frozen_Atoms] indices`` must leave those atoms where they
 are in ``initial_config.xyz``, in every frame of ``trajkmc.xyz``; this is a
@@ -59,6 +63,11 @@ audited barrier error. They join the counters and a seed's record. A variant's
 stay under, and ``same_rows`` names another seeded entry whose ``pykmc.out``
 step rows for the same seed the run must repeat.
 
+Missing coverage (a counter the entry has no value for, or an event
+comparison that could not be made) is reported on its own line and makes the
+exit status 3 when nothing failed; it is never reported as a pass.
+
+
 Usage, from anywhere in the repository::
 
     python scripts/examples_ratchet.py                # the default examples
@@ -66,7 +75,7 @@ Usage, from anywhere in the repository::
     python scripts/examples_ratchet.py NAME [NAME ...]  # examples or variants
     python scripts/examples_ratchet.py --update       # rewrite their baseline
     python scripts/examples_ratchet.py --update --runs 1 NAME
-    python scripts/examples_ratchet.py --strict       # exact seeds must repeat
+    python scripts/examples_ratchet.py --strict       # also repeat a seed (diagnostic)
 
 The runs need LAMMPS, pARTn and as many MPI ranks as the input asks for
 (``n_sessions`` + 1).
@@ -137,6 +146,15 @@ COUNTERS = {
     "cache_misses": ("sigma", COUNT_FLOOR),  # event cache misses, summed
     "cache_worst_audit_error": ("spread", 2e-4),  # eV, over every audited hit
 }
+# Counters every entry is expected to hold; an entry without one lacks coverage.
+CORE_COUNTERS = (
+    "energy_1",
+    "k_ratio_1",
+    "nmoved_1",
+    "drmax_1",
+    "force_calls_per_search",
+    "refinement_attempts",
+)
 
 # Runs pyKMC from this checkout, whatever pykmc is installed in the environment.
 BOOTSTRAP = """
@@ -519,6 +537,19 @@ def floors(results: list[dict]) -> dict[str, tuple[str, float]]:
     return measured
 
 
+def coverage_gaps(counters: dict, expected: dict) -> list[str]:
+    """List the counters a run should be held to but its entry has no value for.
+
+    The ``CORE_COUNTERS`` always, and any other counter the run measured.
+    """
+    absent = [
+        name
+        for name in COUNTERS
+        if name not in expected and (name in CORE_COUNTERS or name in counters)
+    ]
+    return [f"no baseline value for {', '.join(absent)}"] if absent else []
+
+
 def compare(result: dict, baseline: dict) -> list[str]:
     """List what a run did worse than its baseline entry."""
     problems = []
@@ -713,40 +744,97 @@ def check_seeded(
 ) -> tuple[bool, bool]:
     """Run one recorded seed once; return (failed, differs from baseline).
 
-    An exact repeat of the recording passes. Otherwise the run is compared
-    with the tolerances, and passes with a note if it is within them. With
-    ``--strict``, a run on the recording platform that does not repeat an
-    exact seed fails.
+    The verdict is the tolerance comparison, the hard checks and, for a
+    variant with ``require.same_events``, the event comparison, on every
+    platform. A different platform or an inexact recording is reported but
+    never skips the comparison or fails the run, and repeating the recorded
+    record exactly does not replace the comparison. With ``--strict`` the
+    seed is run a second time as a diagnostic that does not change the verdict.
     """
     kept = {seed: item for seed, item in baseline["seeds"].items() if item["kept"]}
     exact = [seed for seed, item in kept.items() if item["exact"]]
     seed = (exact or list(kept))[0]
+    steps = baseline["steps"]
     folder = scratch / f"{name}_seed{seed}"
-    result = run_example(
-        name, baseline["steps"], folder, args.mpirun, args.timeout, int(seed)
+    result = run_example(name, steps, folder, args.mpirun, args.timeout, int(seed))
+    args.seeded_runs[(name, int(seed), steps)] = result
+    problems = result["problems"] or compare(result, baseline)
+    gaps = (
+        []
+        if result["problems"]
+        else coverage_gaps(result["counters"], baseline.get("counters", {}))
     )
-    same_platform = result["platform"] == baseline["platform"]
-    if result["problems"]:
-        problems, note = result["problems"], ""
-    elif exact and same_platform and record(result) == kept[seed]["record"]:
-        problems, note = [], f"exact repeat of seed {seed}"
-    else:
-        problems = compare(result, baseline)
-        if not exact:
-            note = f"no seed repeated exactly when recorded; seed {seed} by tolerance"
-        elif not same_platform:
-            note = f"another platform than the recording; seed {seed} by tolerance"
-        elif args.strict:
-            problems.append(f"not an exact repeat of seed {seed} (--strict)")
-        else:
-            note = (
-                f"not an exact repeat of seed {seed}, within the tolerances: "
-                f"numerics changed, consider `{SELF} --update {name}`"
-            )
-    print(f"{name}: {'FAILED' if problems else 'ok'} ({summary(result)})")
-    for line in problems or [note]:
-        print(f"    {line}")
+    report(name, problems, gaps, result)
+    args.missing += [f"{name}: {gap}" for gap in gaps]
+    print(f"    {provenance(result, baseline, kept[seed], seed)}")
+    if args.strict:
+        repeat = run_example(
+            name,
+            steps,
+            scratch / f"{name}_seed{seed}_repeat",
+            args.mpirun,
+            args.timeout,
+            int(seed),
+        )
+        differences = record_differences(record(result), record(repeat))
+        print(
+            "    --strict diagnostic (no verdict): the repeat of seed "
+            f"{seed} {'differs' if differences else 'matches exactly'}"
+        )
+        for line in differences:
+            print(f"        {line}")
     return bool(problems), bool(problems) and not result["problems"]
+
+
+def report(name: str, problems: list[str], gaps: list[str], result: dict) -> None:
+    """Print a check's verdict, its problems and its missing coverage."""
+    verdict = "FAILED" if problems else "MISSING COVERAGE" if gaps else "ok"
+    print(f"{name}: {verdict} ({summary(result)})")
+    for line in problems:
+        print(f"    {line}")
+    for gap in gaps:
+        print(f"    missing coverage: {gap}")
+
+
+def provenance(result: dict, baseline: dict, item: dict, seed: str) -> str:
+    """Describe, for information only, how a seeded run relates to its recording."""
+    platform_note = (
+        "same platform as the recording"
+        if result["platform"] == baseline.get("platform")
+        else f"platform {result['platform']}, recorded on {baseline.get('platform')}"
+    )
+    repeat = record(result) == item["record"] if "record" in item else None
+    record_note = {
+        True: "repeats the recorded record",
+        False: "differs from the recorded record",
+        None: "no recorded record",
+    }[repeat]
+    exact = "exact" if item.get("exact") else "not exact"
+    return f"seed {seed} ({exact} when recorded): {platform_note}; {record_note}"
+
+
+def record_differences(first: dict, second: dict) -> list[str]:
+    """List the fields, rows and cache counts where two records differ."""
+    lines = []
+    for key in sorted(set(first) | set(second)):
+        a, b = first.get(key), second.get(key)
+        if a == b:
+            continue
+        if key == "rows" and isinstance(a, list) and isinstance(b, list):
+            for number in range(max(len(a), len(b))):
+                row_a = a[number] if number < len(a) else None
+                row_b = b[number] if number < len(b) else None
+                if row_a != row_b:
+                    lines.append(f"row {number + 1}: {row_a} | {row_b}")
+        elif isinstance(a, dict) and isinstance(b, dict):
+            lines += [
+                f"{key}.{k}: {a.get(k)} | {b.get(k)}"
+                for k in sorted(set(a) | set(b))
+                if a.get(k) != b.get(k)
+            ]
+        else:
+            lines.append(f"{key}: {a} | {b}")
+    return lines
 
 
 def check(
@@ -766,13 +854,28 @@ def check(
         result = run_example(name, baseline["steps"], folder, args.mpirun, args.timeout)
         crashed = bool(result["problems"]) and not result.get("no_events")
         problems = result["problems"] or compare(result, baseline)
-        print(f"{name}: {'FAILED' if problems else 'ok'} ({summary(result)})")
-        for problem in problems:
-            print(f"    {problem}")
+        gaps = (
+            []
+            if result["problems"]
+            else coverage_gaps(result["counters"], baseline.get("counters", {}))
+        )
+        report(name, problems, gaps, result)
         if not problems or crashed or again:
             break
         print("    searches are random: running it a second time")
+    args.missing += [f"{name}: {gap}" for gap in gaps]
+    if args.strict:
+        print("    --strict diagnostic: an unseeded entry has no seed to repeat")
     return bool(problems), bool(problems) and not crashed
+
+
+def exit_status(failed: bool, missing: list[str]) -> int:
+    """Return 1 if a check failed, else 3 if coverage is missing, else 0."""
+    if missing:
+        print("\nMissing coverage (not a pass):")
+        for line in missing:
+            print(f"    {line}")
+    return 1 if failed else 3 if missing else 0
 
 
 def main() -> int:
@@ -791,9 +894,12 @@ def main() -> int:
     parser.add_argument(
         "--strict",
         action="store_true",
-        help="fail a seeded variant that does not repeat its recording exactly",
+        help="same-machine repeatability diagnostic: run the checked seed of a "
+        "seeded variant a second time and list where the two runs differ; it "
+        "never changes the verdict, which is always the tolerance gate",
     )
     args = parser.parse_args()
+    args.missing, args.seeded_runs = [], {}
 
     data = json.loads(BASELINE.read_text())
     entries: dict[str, dict] = data["examples"]
@@ -839,7 +945,7 @@ def main() -> int:
         shutil.rmtree(scratch)
     if differs:
         print(f"\nIf the change is intended, run `{SELF} --update` and commit it.")
-    return 1 if failed else 0
+    return exit_status(failed, args.missing)
 
 
 if __name__ == "__main__":
