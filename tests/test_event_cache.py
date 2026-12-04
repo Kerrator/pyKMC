@@ -1058,3 +1058,128 @@ def test_a_held_search_entry_matches_only_a_caller_with_its_copy_argument(
     info = cache.take_step_info()
     assert (info["search_stored"], info["search_not_stored_duplicate"]) == (4, 0)
     assert (info["hits"], info["misses"], info["entries"]) == (8, 2, 4)
+
+
+def _reverse_cache(
+    orientation: str = "same", search: bool = False, from_hits: bool = True
+) -> tuple[EventCache, list[Sphere], list[np.ndarray], np.ndarray]:
+    """Return a cache with `reverse` on the two-vacancy cell, and its two sites.
+
+    Each site is a move atom's sphere with its final displacements (the hop);
+    the saddle moves the first move atom half the hop. The second site is a
+    lattice translation of the first.
+    """
+    positions, cell, movers, hop = _bcc_with_two_vacancies()
+    types = np.array(["Fe"] * len(positions))
+    cache = EventCache(
+        EventCacheConfig(
+            enabled=True,
+            radius=6.0,
+            orientation=orientation,
+            search=search,
+            reverse=True,
+            reverse_from_hits=from_hits,
+        ),
+        saddle_disp_thr=0.001,
+        cell=cell,
+        pbc=np.array([True, True, True]),
+    )
+    spheres = [cache.sphere(positions, types, atom) for atom in movers]
+    fields = []
+    for sphere, atom in zip(spheres, movers, strict=True):
+        field = np.zeros_like(sphere.positions)
+        field[sphere.local([atom])[0]] = hop
+        fields.append(field)
+    saddle = np.zeros_like(positions)
+    saddle[movers[0]] = 0.5 * hop
+    return cache, spheres, fields, saddle
+
+
+@pytest.mark.parametrize("orientation", ["same", "any"])
+@pytest.mark.parametrize("source", ["reverse", "reverse_hit"])
+def test_a_reverse_entry_does_not_refuse_a_later_search_as_a_duplicate(
+    source: str, orientation: str
+) -> None:
+    """A search offered at a site where a reverse entry pairs is stored, not counted a duplicate.
+
+    A reverse entry is held at no site (``site`` None), so it pairs with
+    every site and copy, and a search of the same event at its site used to
+    be refused as ``search_not_stored_duplicate``: the next step then served
+    the reverse barrier instead of the one just searched. Rows:
+
+    - the reverse entry, then a search of copy 0 at its site: stored;
+    - once released, a second search of copy 0: a duplicate of the released
+      search, as before;
+    - a second reverse, and a refined event, at the site: duplicates, as
+      before (only a search passes the reverse entry by).
+
+    Gap: no examples-ratchet variant runs `search` and `reverse` together.
+    """
+    cache, spheres, fields, saddle = _reverse_cache(orientation, search=True)
+    site, field = spheres[0], fields[0]
+
+    def store(barrier: float, source: str, copy: int | None = None) -> None:
+        cache.store(7, site, site.indices, field, saddle, barrier, source, copy)
+
+    store(0.70, source)
+    assert cache.entries[7][0].site is None
+    store(0.65, "search", 0)
+    assert [e.source for e in cache.entries[7]] == [source, "search"]
+    cache.release()
+    store(0.66, "search", 0)
+    store(0.71, source)
+    store(0.72, "refined")
+    info = cache.take_step_info()
+    assert (info["search_stored"], info["search_not_stored_duplicate"]) == (1, 1)
+    assert (info[f"{source}_stored"], info[f"{source}_not_stored_duplicate"]) == (1, 1)
+    assert (info["stored"], info["not_stored_duplicate"], info["entries"]) == (0, 1, 2)
+
+
+@pytest.mark.parametrize("orientation", ["same", "any"])
+@pytest.mark.parametrize("source", ["reverse", "reverse_hit"])
+def test_a_held_search_serves_its_site_and_copy_before_a_reverse_entry(
+    source: str, orientation: str
+) -> None:
+    """While a search entry is held, a lookup at its site and copy takes it over a reverse entry stored before it.
+
+    Rows, the reverse entry first in its row:
+
+    - before the search: the reverse barrier serves the site;
+    - the search held, at its site and copy: the search's barrier;
+    - another copy at that site, and the lattice-translated site: the
+      reverse barrier (the held search serves neither);
+    - once released: the reverse barrier again, the first entry that pairs
+      (the preference holds only while the search is held, in the step that
+      searched it).
+
+    With `search` off, the same lookups serve the first entry that pairs.
+
+    Gap: no examples-ratchet variant runs `search` and `reverse` together.
+    """
+    cache, spheres, fields, saddle = _reverse_cache(orientation, search=True)
+
+    def barrier(site: int, copy: int | None = 0) -> tuple[float, str] | None:
+        hit = cache.lookup(
+            7, spheres[site], spheres[site].indices, fields[site], copy=copy
+        )
+        return None if hit is None else (hit.barrier, hit.source)
+
+    first = spheres[0]
+    cache.store(7, first, first.indices, fields[0], saddle, 0.70, source)
+    assert barrier(0) == (0.70, source)
+    cache.store(7, first, first.indices, fields[0], saddle, 0.65, "search", 0)
+    assert barrier(0) == (0.65, "search")
+    assert barrier(0, copy=1) == barrier(0, copy=None) == (0.70, source)
+    assert barrier(1) == (0.70, source)
+    cache.release()
+    assert barrier(0) == (0.70, source)
+    info = cache.take_step_info()
+    assert (info["hits"], info["misses"]) == (6, 0)
+    assert (info["hits_search"], info[f"hits_{source}"]) == (1, 5)
+
+    off, spheres, fields, saddle = _reverse_cache(orientation, search=False)
+    first = spheres[0]
+    off.store(7, first, first.indices, fields[0], saddle, 0.70, source)
+    off.store(7, first, first.indices, fields[0], saddle, 0.65, "search", 0)
+    hit = off.lookup(7, first, first.indices, fields[0], copy=0)
+    assert (hit.barrier, hit.source) == (0.70, source)

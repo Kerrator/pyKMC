@@ -681,6 +681,10 @@ REVERSE_HIT_KEYS = (
     "reverse_hit_not_stored_duplicate",
     "reverse_hit_not_stored_full",
 )
+# Entry sources whose barrier is not a search's or refinement's at the site:
+# such an entry neither refuses a search as a duplicate nor wins a lookup over
+# a search held at that site (:meth:`EventCache.store`, :meth:`EventCache.lookup`)
+REVERSE_SOURCES = ("reverse", "reverse_hit")
 
 
 @dataclass
@@ -1683,6 +1687,8 @@ class EventCache:
         sphere: Sphere,
         field: np.ndarray,
         copy: Optional[int] = None,
+        skip: tuple[str, ...] = (),
+        held: bool = False,
     ) -> Optional[tuple[Entry, np.ndarray, Optional[np.ndarray]]]:
         """Return the first entry that pairs with the site, its pairing and its turn.
 
@@ -1694,9 +1700,14 @@ class EventCache:
         only callers that give none. Two copies of a reference event can
         differ by less than `COPY_ATOL` on the site, so the copy's index
         decides, not the final displacements.
+
+        Entries whose `source` is in `skip` are passed over; with `held`, so
+        is every entry not held at `sphere`.
         """
         site_key = None
         for entry in self.entries.get(reference, []):
+            if entry.source in skip or (held and entry.site is not sphere):
+                continue
             if entry.site is not None and (
                 entry.site is not sphere or entry.copy != copy
             ):
@@ -1741,6 +1752,10 @@ class EventCache:
             The symmetric copy of the reference event looked up (its index in
             the row's `sym_matrix`), or None. An entry held at its site
             (:meth:`release`) serves only the same `copy` (None only None).
+            When the first entry that pairs is a reverse one
+            (`REVERSE_SOURCES`) and a search entry held at `sphere` for this
+            `copy` pairs too, the search entry serves: its barrier is the one
+            searched at this site in this step.
 
         Returns
         -------
@@ -1753,6 +1768,10 @@ class EventCache:
         if sphere.finite and _finite(sphere.positions, final_displacements):
             field = self.final_field(sphere, neighbors, final_displacements)
         found = None if field is None else self._find(reference, sphere, field, copy)
+        if self.search and found is not None and found[0].source in REVERSE_SOURCES:
+            searched = self._find(reference, sphere, field, copy, held=True)
+            if searched is not None:
+                found = searched
         if found is None:
             self.counts["misses"] += 1
             return None
@@ -1802,6 +1821,9 @@ class EventCache:
         finite: ``search_not_stored_not_finite``, ``reverse_not_stored_not_finite``
         or ``reverse_hit_not_stored_not_finite``, in the step's counts when not
         zero). A search's entry is held at ``sphere`` until :meth:`release`.
+        A reverse entry (``source`` ``"reverse"`` or ``"reverse_hit"``) is not
+        a duplicate of a search offered later: its barrier was not searched or
+        refined at the site, and the search's should serve there.
 
         Parameters
         ----------
@@ -1838,7 +1860,8 @@ class EventCache:
         if field is None or largest > self.position_tol:
             self.counts[f"{prefix}not_stored_outside"] += 1
             return
-        if self._find(reference, sphere, field, copy) is not None:
+        skip = REVERSE_SOURCES if source == "search" else ()
+        if self._find(reference, sphere, field, copy, skip) is not None:
             self.counts[f"{prefix}not_stored_duplicate"] += 1
             return
         if len(self) >= self.max_entries:
