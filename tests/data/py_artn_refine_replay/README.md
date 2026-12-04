@@ -3,7 +3,7 @@
 One attempt of pyKMC's `partn_refine`, recorded at every force evaluation by
 issue R03 of the Python ARTn plan with pARTn v1.1.0 (`9b753517`), pyKMC
 `072f9b8` and LAMMPS 22Jul2025 on one rank. The default LAMMPS-free tests
-(`tests/test_py_py_artn_refine_replay.py`) replay every pARTn step of it to the
+(`tests/test_py_artn_refine_replay.py`) replay every pARTn step of it to the
 saddle, with the core stopping there (`lpush_final = .false.`).
 
 `ffail-r00_a2.npz` is attempt 2 of a refinement of central atom 1311 with

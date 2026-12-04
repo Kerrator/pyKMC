@@ -72,9 +72,10 @@ callback call:
 with pARTn: up to one search per seed from the same start, each stopping at the
 saddle, until one ends within ``delr_sad_thr`` of the start. Each attempt starts
 fresh, with its own seed, a random first Lanczos vector and the ``nperp`` list
-from the start; pARTn's later attempts instead carry the last eigenvector and
-``nperp = -1`` and start with its ``old_lanczos_vec`` zeroed, which
-``attempt_options`` can inject for step replay.
+from the start, as ``partn_refine`` destroys and recreates the pARTn object
+before each retry. Without that reset, pARTn's later attempts would carry the
+last eigenvector and ``nperp = -1`` and start with its ``old_lanczos_vec``
+zeroed; ``attempt_options`` can inject that state to replay a recorded attempt.
 
 FIRE is LAMMPS's (euler implicit) with the settings pARTn's fix gives it, in
 LAMMPS metal units: time step 0.001 ps, masses in amu, ``alpha0`` 0.1,
