@@ -14,7 +14,8 @@ run for a few KMC steps under ``mpirun``. The run passes if
 Each tolerance is measured when the entry is written: the largest deviation
 from the median over the pooled runs (at least the precision ``pykmc.out``
 prints) for the step-1 state, and ``SIGMAS`` standard deviations of the
-pooled runs for the force calls and refinement attempts. An entry records
+pooled runs for the force calls and refinement attempts, never less than the
+largest deviation, so every pooled run passes its own entry. An entry records
 how many runs its tolerances came from. Wall time is recorded but never
 checked.
 
@@ -88,7 +89,8 @@ import statistics
 import subprocess
 import sys
 import tempfile
-from decimal import ROUND_CEILING, Decimal
+from decimal import ROUND_CEILING, Decimal, localcontext
+from fractions import Fraction
 from pathlib import Path
 
 import yaml
@@ -126,7 +128,8 @@ CACHE_KEYS = (
 )
 # Counters compared with a tolerance, and how each tolerance is measured:
 # "spread" = largest deviation from the median, at least the printed precision;
-# "sigma" = SIGMAS sample standard deviations of the pooled runs.
+# "sigma" = SIGMAS sample standard deviations of the pooled runs, at least the
+# largest deviation from the median.
 COUNTERS = {
     "energy_1": ("spread", 1e-6),  # E(eV) after step 1, printed to 1e-7
     "k_ratio_1": ("spread", 1e-4),  # k_tot/k_evt at step 1, 7 digits each
@@ -564,34 +567,95 @@ def compare_counters(counters: dict, expected: dict) -> list[str]:
     return problems
 
 
-def ceil_places(value: float, places: int = 6) -> float:
+#: Widest ``places`` :func:`ceil_places` takes: past any float's decimal digits.
+MAX_PLACES = 400
+#: Largest integer counter :func:`measure_tolerances` takes: every int up to it
+#: is a float exactly.
+MAX_EXACT_INT = 2**53
+
+
+def ceil_places(value: float | Fraction, places: int = 6) -> float:
     """Round ``value`` up (towards +inf) to ``places`` decimals, as its repr reads.
 
     A tolerance rounded down can fail the very runs it was measured on: a
     1.2e-6 eV spread must give 2e-6, not 1e-6. Working on the shortest
-    decimal repr keeps a value already on the grid where it is: scaling in
+    decimal repr keeps a float already on the grid where it is: scaling in
     binary does not, since ``0.000123 * 1e6`` is 123.00000000000001 and
-    ``math.ceil`` of it is 124. With ``places >= 0``, a float that is already
-    an integer, which every float of magnitude 2**52 or more is, is returned
-    as it is; the others have at most 16 integer digits, which the decimal
-    context holds. A negative ``places`` rounds up to tens, hundreds, ...
+    ``math.ceil`` of it is 124. An int or a :class:`~fractions.Fraction` is
+    taken exactly, and one a float cannot hold (an int above 2**53) gives the
+    next float up, never the one below. The decimal context is widened to the
+    digits ``places`` asks for. A negative ``places`` rounds up to tens,
+    hundreds, ...
 
     Raises
     ------
     ValueError
-        If ``value`` is not finite.
+        If ``value`` is not finite, ``places`` is past :data:`MAX_PLACES`
+        either way, or the rounded value overflows a float.
 
     """
-    if not math.isfinite(value):
+    if isinstance(value, float) and not math.isfinite(value):
         raise ValueError(f"cannot round a non-finite tolerance: {value!r}")
-    if places >= 0 and float(value).is_integer():
-        return float(value)
-    step = Decimal(1).scaleb(-places)
-    return float(Decimal(repr(value)).quantize(step, rounding=ROUND_CEILING))
+    if not -MAX_PLACES <= places <= MAX_PLACES:
+        raise ValueError(f"places = {places}: must be within +/-{MAX_PLACES}")
+    if isinstance(value, float):
+        exact = Decimal(repr(value))
+        with localcontext() as context:
+            context.prec = max(context.prec, exact.adjusted() + places + 2)
+            step = Decimal(1).scaleb(-places)
+            rounded = float(exact.quantize(step, rounding=ROUND_CEILING))
+    else:
+        steps = math.ceil(Fraction(value) * Fraction(10) ** places)
+        rounded = float(Decimal(f"{steps}E{-places}"))  # exact, then nearest float
+    if rounded < value:  # a value between two floats: take the one above
+        rounded = math.nextafter(rounded, math.inf)
+    if not math.isfinite(rounded):
+        raise ValueError(f"{value!r} rounded up at {places} places overflows a float")
+    return rounded
+
+
+def deviation(value: float, centre: float) -> float | Fraction:
+    """Return ``|value - centre|``: exactly for an int counter, as floats otherwise.
+
+    An int counter above 2**53 loses units in float arithmetic, so it is
+    taken as a :class:`~fractions.Fraction`; a float counter keeps its float
+    difference, whose repr :func:`ceil_places` rounds on.
+    """
+    if isinstance(value, float):
+        return abs(value - centre)
+    return abs(Fraction(value) - Fraction(centre))
+
+
+def median(values: list) -> float:
+    """Return ``statistics.median(values)``; the middle pair's mean cannot overflow."""
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[middle]
+    low, high = ordered[middle - 1], ordered[middle]
+    total = low + high
+    if isinstance(total, int) or math.isfinite(total):
+        return total / 2
+    return low / 2 + high / 2
 
 
 def measure_tolerances(results: list[dict]) -> dict:
-    """Return each counter's median and its tolerance, measured on ``results``."""
+    """Return each counter's median and its tolerance, measured on ``results``.
+
+    The tolerance is taken from the median as stored (rounded to 7 decimals),
+    the value :func:`compare_counters` checks against. A "spread" tolerance is
+    the largest deviation from it, a "sigma" one ``SIGMAS`` standard
+    deviations but never less than that deviation; both are rounded up, then
+    widened by a float step while :func:`compare_counters`'s own float
+    arithmetic would fail a run, so every run of the pool passes its entry.
+
+    Raises
+    ------
+    ValueError
+        If a counter has a non-finite value or an integer one above 2**53, or
+        its tolerance overflows a float.
+
+    """
     measured = {}
     for name, (rule, precision) in COUNTERS.items():
         values = [r["counters"][name] for r in results if name in r["counters"]]
@@ -599,18 +663,27 @@ def measure_tolerances(results: list[dict]) -> dict:
         # some runs still refuses a non-finite value instead of dropping it.
         if not all(math.isfinite(v) for v in values):
             raise ValueError(f"{name}: non-finite value among the runs: {values}")
+        if any(isinstance(v, int) and abs(v) > MAX_EXACT_INT for v in values):
+            raise ValueError(
+                f"{name}: an integer counter above 2**53, which compare_counters' "
+                f"float arithmetic cannot hold exactly: {values}"
+            )
         if not values or len(values) < len(results):
             continue
-        centre = statistics.median(values)
-        if rule == "spread":
-            spread = max(abs(v - centre) for v in values)
-        else:
-            spread = SIGMAS * statistics.stdev(values) if len(values) > 1 else 0.0
-        measured[name] = {
-            "value": round(centre, 7),
+        centre = round(median(values), 7)
+        spread = max(deviation(v, centre) for v in values)
+        if rule == "sigma" and len(values) > 1:
+            spread = max(spread, SIGMAS * statistics.stdev(values))
+        entry = {
+            "value": centre,
             "tolerance": ceil_places(max(spread, precision)),
             "runs": len(values),
         }
+        while any(compare_counters({name: v}, {name: entry}) for v in values):
+            entry["tolerance"] = math.nextafter(entry["tolerance"], math.inf)
+            if not math.isfinite(entry["tolerance"]):
+                raise ValueError(f"{name}: the tolerance overflows a float: {values}")
+        measured[name] = entry
     return measured
 
 
