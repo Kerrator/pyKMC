@@ -438,9 +438,13 @@ LAMMPS instance. The default, `lammps`, leaves everything as it was. With `rust`
 - The Python ARTn search (`style = py_artn`) and the Python ARTn refinement (`refine_style = py_artn`), including
   the minimum's energy that the refined barrier is measured from, use the Rust evaluator. The refinement's
   pre-relaxation, the first minimization, event execution and everything else stay on LAMMPS.
-- The atoms a search may not move (beyond `rmov` with the active volume on, and `[frozen_atoms]`) are a fixed
-  background: they get zero force and never move, as on the LAMMPS path. `rbuff` is not used, as with
-  `py_artn_forces = full`.
+- On the full system (`py_artn_forces = full`, or the active volume off), the atoms a search may not move (beyond
+  `rmov` with the active volume on, and `[frozen_atoms]`) are a fixed background: they get zero force and never
+  move, as on the LAMMPS path.
+- On the active volume (`py_artn_forces = av`), LAMMPS still builds the active volume, pre-relaxes a refinement and
+  gives the refinement's minimum energy (`E_init`); the Rust evaluator gives the forces and energies of the same
+  atoms in the same box. The search moves the buffer atoms (beyond `rmov`) slightly though they get zero force, as
+  on the LAMMPS path, so the evaluator follows them: only `[frozen_atoms]` are its fixed background.
 - The evaluator keeps its own neighbour list, with a 0.5 Å skin, and lists the pairs again when an atom has moved
   more than half of it. pyKMC's neighbour-list reuse settings for the LAMMPS search instance do not apply.
 - A force call at a geometry with no finite answer ends that one search, as a non-finite LAMMPS force does: a NaN
@@ -484,8 +488,7 @@ reason. The backend needs:
 - an orthorhombic cell, periodic along x, y and z, with the potential's cutoff plus 0.5 Å under half its shortest
   edge;
 - one MPI rank per session: launch `n_sessions + 1` ranks, e.g. `mpirun -n 8` for `n_sessions = 7`;
-- `style` or `refine_style` set to `py_artn`, and `py_artn_forces` not set to `av`, even with the active volume off
-  (with the active volume on and a KOKKOS GPU search instance, set `py_artn_forces = full`).
+- `style` or `refine_style` set to `py_artn`.
 
 If the library was not built, or does not load, pyKMC stops at start-up with a message naming
 `PYKMC_BUILD_RUST_EAM=1`.

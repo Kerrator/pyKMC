@@ -180,13 +180,35 @@ class TestPyArtnSearchAVSerial:
         yield engine
         _close(engine)
 
+    @pytest.mark.parametrize(
+        ("backend", "energy_tol", "force_tol"),
+        [
+            ("lammps", dict(rel=1e-12), 1e-10),
+            # The Rust EAM evaluator agrees with LAMMPS eam/alloy to round-off
+            # of its own summation (tests/engine/test_rust_eam.py).
+            ("rust", dict(abs=1e-8), 1e-9),
+        ],
+    )
     def test_the_core_gets_partns_active_volume_and_forces(  # noqa: D102
         self,
         engine,  # noqa: ANN001
         eam_config,  # noqa: ANN001, F811
         vacancy,  # noqa: ANN001, F811
         monkeypatch,  # noqa: ANN001
+        backend: str,
+        energy_tol: dict,
+        force_tol: float,
     ) -> None:
+        options = AV_OPTIONS
+        if backend == "rust":
+            from pykmc.engine import rust_eam
+
+            missing = rust_eam.missing_library_message()
+            if missing and not rust_eam.library_path().is_file():
+                pytest.skip(missing)
+            if missing:  # a file is there but unusable: a broken build
+                pytest.fail(missing)
+            options = {**AV_OPTIONS, "force_backend": "rust"}
         av_idx, buffer = _av_sets(vacancy)
         # The strategy's movable set, the atoms within rmov, less one neighbour
         # of the central atom, as [frozen_atoms] would hold it.
@@ -210,7 +232,7 @@ class TestPyArtnSearchAVSerial:
             return DimerResult(**fields)
 
         monkeypatch.setattr("pykmc.engine.py_artn_search.run_py_artn", fake)
-        result = _search(engine, vacancy, movable=movable, options=AV_OPTIONS)
+        result = _search(engine, vacancy, movable=movable, options=options)
 
         assert result.reason == "stub" and result.saddle_positions is None
         np.testing.assert_array_equal(seen["positions"], vacancy.positions[av_idx])
@@ -233,8 +255,10 @@ class TestPyArtnSearchAVSerial:
             for name, x in (("start", vacancy.positions[av_idx]), ("moved", moved)):
                 energy, forces = reference.get_energy_and_forces(x)
                 forces[buffer | (av_idx == held)] = 0.0
-                assert seen[name][0] == pytest.approx(energy, rel=1e-12), name
-                np.testing.assert_allclose(seen[name][1], forces, rtol=0, atol=1e-10)
+                assert seen[name][0] == pytest.approx(energy, **energy_tol), name
+                np.testing.assert_allclose(
+                    seen[name][1], forces, rtol=0, atol=force_tol
+                )
         finally:
             reference.close()
         assert np.abs(seen["start"][1][~buffer & (av_idx != held)]).max() > 0

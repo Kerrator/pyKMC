@@ -307,8 +307,9 @@ class EventSearchConfig(BaseModel):
         "execution stay on LAMMPS. It needs "
         "`style` or `refine_style` = py_artn, one species, `pair_style eam/alloy` "
         "with one `pair_coeff * * <file> <element>`, a fully periodic orthorhombic "
-        "cell with the potential cutoff plus 0.5 A under half its shortest edge, one "
-        "MPI rank per session, and `py_artn_forces` other than 'av'.",
+        "cell with the potential cutoff plus 0.5 A under half its shortest edge, and one "
+        "MPI rank per session. With `py_artn_forces = av` the active volume, its "
+        "pre-relaxation and the refinement's minimum energy stay on LAMMPS.",
     )
 
     @model_validator(mode="after")
@@ -1636,14 +1637,6 @@ class Config(BaseModel):
             raise ValueError(
                 f"{RUST_BACKEND} sets the forces of Python ARTn, and neither style "
                 "nor refine_style is py_artn"
-            )
-        if es.py_artn_forces == "av" or self.py_artn_force_region == "av":
-            # The explicit key too: with the active volume off it is unused today,
-            # and would take effect, unrefused, if the active volume were turned on.
-            raise ValueError(
-                f"{RUST_BACKEND} does not support py_artn_forces = av (the active "
-                "volume whose buffer atoms move; the default on a KOKKOS GPU search "
-                "instance): set py_artn_forces = full"
             )
         if self.lammps is None:
             raise ValueError(f"{RUST_BACKEND} reads the potential from [Lammps]")
