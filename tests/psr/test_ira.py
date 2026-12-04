@@ -1,12 +1,17 @@
 """Tests for the IRA point set registration strategy."""
 
 from dataclasses import dataclass
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
+from pykmc import Config, NeighborsList, System
+from pykmc.event_table import ReferenceEventTable
 from pykmc.psr.result import PSRError
 from pykmc.psr.strategies.ira import IRAStrategy
+from pykmc.refinement import Refinement
+from pykmc.result import EventSearchOutput
 from pykmc.utils import geometry
 
 
@@ -100,3 +105,65 @@ def test_no_atoms_returns_no_match_found_error() -> None:
 
     assert not result.is_ok()
     assert result.err_value().type is PSRError.NO_MATCH_FOUND
+
+
+def test_backward_row_refines_across_a_half_cell_tie(
+    config_system_single_type: Config,
+) -> None:
+    """IRA must accept a catalogued backward event after translating the cell.
+
+    Gap: the example cutoffs exclude neighbours at half the box length.
+    In the catalogue, the neighbour at x=9 is +5 Å from the backward
+    centre at x=4. Translating both atoms by 2 Å puts the neighbour at x=1
+    and the centre at x=6. Choosing -5 Å then changes the point cloud.
+    """
+    config = config_system_single_type
+    config.atomicenvironment.rnei = 1.5
+    config.atomicenvironment.rcut = 5.0
+    cell = np.eye(3) * 10
+    final = np.array(
+        [
+            [4, 6, 5],
+            [9, 6, 5],
+            [5, 6, 5],
+            [4.3, 7.2, 5.1],
+            [4.4, 6.3, 6.65],
+            [3.3, 5.4, 5.9],
+        ]
+    )
+    types = np.array(["Fe"] * len(final))
+    initial = final.copy()
+    initial[0] = [5, 5, 5]
+    saddle = (initial + final) / 2
+    event = EventSearchOutput(
+        central_atom_index=0,
+        move_atom_index=0,
+        types=types,
+        cell=cell,
+        min1_positions=initial,
+        saddle_positions=saddle,
+        min2_positions=final,
+        dE_forward=0.55,
+        dE_backward=0.45,
+    )
+    catalogue = ReferenceEventTable(config)
+    catalogue.add_events([event])
+    forward = catalogue.table.iloc[0]
+    backward = catalogue.table.set_index("idx_ref", drop=False).loc[
+        forward.idx_backward
+    ]
+    assert backward.idx_ref != forward.idx_ref
+
+    shift = np.array([2, 0, 0])
+    system = System(types=types, positions=(final + shift) % 10, cell=cell, pbc=True)
+    neighbors = NeighborsList(
+        system, config.atomicenvironment.rnei, config.atomicenvironment.rcut
+    )
+    manager = Mock()
+    refinement = Refinement(config, None, system, neighbors, None, manager)
+    refinement.refine_single(0, backward, 0.0, {}, 1.0)
+
+    manager.partn_refine.assert_called_once()
+    np.testing.assert_allclose(
+        manager.partn_refine.call_args.kwargs["positions"], (saddle + shift) % 10
+    )
