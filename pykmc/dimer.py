@@ -97,8 +97,8 @@ one. Weights compound from one rotation to the next. Only the mode is reweighted
 unchanged. This is SEAKMC's ``RescaleVN`` with its default settings. Changes
 from SEAKMC: the weights come from the movable atoms only, since the frozen
 atoms' zero mode would set the range; and DAV is off in the final rotation at
-the converged centre. SEAKMC's other weightings (``RAS``, ``SUM``), its step
-scale and its moving average are not ported.
+the converged centre. With ``dav_ras_ratio``, DAV also limits each atom's
+weight by its initial rank in the active volume (SEAKMC LOGVNRAS).
 
 Coordinates: the search keeps its own unwrapped positions and passes them to
 the callback as they are. Distances use the minimum image on the periodic axes
@@ -277,6 +277,8 @@ def dimer_search(
     min_translations: int = 5,
     remove_translation: bool = False,
     dav: bool = True,
+    dav_ras_ratio: Optional[float] = None,
+    ras_ranks: Optional[np.ndarray] = None,
 ) -> DimerResult:
     """Find a saddle point and the two minima it connects.
 
@@ -343,6 +345,13 @@ def dimer_search(
         Reweight the mode atom by atom while climbing out of the basin
         (SEAKMC's dynamic active volume; see the module docstring). Applied
         before ``remove_translation``.
+    dav_ras_ratio : Optional[float]
+        If set in [0, 1], cap each DAV weight by SEAKMC's RAS sigmoid.
+        The value gives its midpoint from the outermost atom toward the centre.
+    ras_ranks : Optional[np.ndarray]
+        For an imported active volume, its zero-based SEAKMC ranks in movable
+        atom order. Otherwise the search ranks movable atoms around
+        ``central_atom`` with SEAKMC's default 0.3 Å spatial bins.
 
     Returns
     -------
@@ -379,6 +388,11 @@ def dimer_search(
     if not 0 < trial_step < max_step:
         raise ValueError("need 0 < trial_step < max_step")
 
+    ras_weights = None
+    if dav and dav_ras_ratio is not None:
+        ras_weights = _ras_weights(
+            x_start, cell, pbc, mask, central_atom, dav_ras_ratio, ras_ranks
+        )
     weight = mask[:, None].astype(float)
     calls = 0
 
@@ -482,7 +496,10 @@ def dimer_search(
             if climbing and curvature > 0:
                 # DAV; ``curvature`` is still the value measured before this
                 # rotation (SEAKMC's ROCURV).
-                mode = mode * _dav_weights(mode, mask)[:, None]
+                dav_weights = _dav_weights(mode, mask)
+                if ras_weights is not None:
+                    dav_weights = np.minimum(dav_weights, ras_weights)
+                mode = mode * dav_weights[:, None]
             mode = untranslated(mode * weight)
             mode /= np.linalg.norm(mode)
 
@@ -697,6 +714,45 @@ def _second_curvature(
         if exhausted:
             return None
     return None
+
+
+def _ras_weights(
+    positions: np.ndarray,
+    cell: np.ndarray,
+    pbc: np.ndarray,
+    movable: np.ndarray,
+    central_atom: int,
+    ratio: float,
+    ranks: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Return SEAKMC's fixed sigmoid of the active-volume atom ranks."""
+    if not 0.0 <= ratio <= 1.0:
+        raise ValueError("dav_ras_ratio must be between 0 and 1")
+    count = int(movable.sum())
+    if ranks is None:
+        offsets = _minimum_image(
+            positions[movable] - positions[central_atom], cell, pbc
+        )
+        x, y, z = np.rint(offsets.T / 0.3)
+        # Native df_av_sort uses D, X, Y, Z in ascending order.
+        order = np.lexsort((z, y, x, x * x + y * y + z * z))
+        ranks = np.empty(count, dtype=int)
+        ranks[order] = np.arange(count)
+    else:
+        ranks = np.asarray(ranks)
+        if not np.issubdtype(ranks.dtype, np.integer) or not np.array_equal(
+            np.sort(ranks), np.arange(count)
+        ):
+            raise ValueError(
+                "ras_ranks must be a permutation of the movable atom ranks"
+            )
+
+    weights = np.ones(len(positions))
+    span = count - 1
+    if span >= 40:  # SEAKMC MinSpan4RAS and XRange4RAS both default to 40.
+        centre = 1.0 + span * ratio
+        weights[movable] = 1.0 / (1.0 + np.exp(-(count - ranks - centre) / (span / 40)))
+    return weights
 
 
 def _dav_weights(mode: np.ndarray, movable: np.ndarray) -> np.ndarray:

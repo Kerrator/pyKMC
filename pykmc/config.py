@@ -359,6 +359,15 @@ class DimerConfig(BaseModel):
         "most. It never adds or removes atoms, and it is separate from "
         "`[Control] active_volume`.",
     )
+    dav_ras_ratio: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="With DAV enabled, also weight the direction by initial distance rank "
+        "in the active volume (SEAKMC LOGVNRAS). The value sets the midpoint of the "
+        "rank sigmoid, measured from the outermost atom toward the centre. Omit for "
+        "ordinary LOGN weighting. The Fe loop benchmark uses 0.3.",
+    )
     reuse_neighbor_list: bool = Field(
         default=True,
         description="Reuse the LAMMPS neighbor list between dimer force evaluations. "

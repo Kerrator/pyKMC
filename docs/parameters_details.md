@@ -544,6 +544,10 @@
   <details><summary>Description</summary>
   Dynamic active volume (SEAKMC, Liang and Xu 2023): while the dimer climbs out of the basin, its direction is weighted atom by atom towards the atoms that move most. It never adds or removes atoms, and it is separate from `[Control] active_volume`.
   </details>
+- **`dav_ras_ratio`** : `float`, optional
+  <details><summary>Description</summary>
+  With DAV enabled, also weight the direction by initial distance rank in the active volume (SEAKMC LOGVNRAS). The value sets the midpoint of the rank sigmoid, measured from the outermost atom toward the centre. Omit for ordinary LOGN weighting. The Fe loop benchmark uses 0.3.
+  </details>
 - **`reuse_neighbor_list`** : `bool`, default = `True`
   <details><summary>Description</summary>
   Reuse the LAMMPS neighbor list between dimer force evaluations. Supported for the eam/alloy, eam/fs, mtp, mtp/small and sw pair styles and their KOKKOS (/kk) variants. With another pair style the default is off, and setting `True` is an error.

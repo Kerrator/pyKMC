@@ -333,6 +333,15 @@ start_radius = 3.0
 - `dav` : SEAKMC's dynamic active volume (Liang and Xu 2023), on by default. While the dimer climbs out of the
   basin, its direction is weighted atom by atom towards the atoms that move most. The weights come from the movable
   atoms only; DAV never adds or removes atoms and is separate from `active_volume` in `[Control]`.
+- Set `dav_ras_ratio = 0.3` to use the Fe-loop benchmark's LOGVNRAS weighting. Each movable
+  atom receives the smaller of its mode-amplitude weight and a sigmoid of its initial distance
+  rank. The ratio gives the midpoint from the outermost atom toward the centre. Leaving it
+  unset gives LOGN. The rank weight is one for fewer than 41 movable atoms.
+  For an atom-centred search, positions relative to the central atom are wrapped to the minimum
+  image, rounded to 0.3 Å bins and sorted by squared bin distance, then by x, y and z.
+  For an imported merged SEAKMC volume, pass its saved active-atom ranks to the dimer core.
+  SEAKMC forms the union of the constituent volumes and orders their atoms about the final
+  constituent defect in its traversal. This order applies to every starting direction.
 - `reuse_neighbor_list` : reuse LAMMPS neighbor lists between dimer force evaluations, on by default
   with the `eam/alloy`, `eam/fs`, `mtp`, `mtp/small` or `sw` pair style (and their KOKKOS `/kk` variants). Each
   search starts with a fresh list.
