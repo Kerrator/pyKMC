@@ -23,6 +23,13 @@ from pykmc.py_artn import py_artn_search
 
 DATA = Path(__file__).resolve().parents[1] / "data"
 POTENTIAL = DATA / "Ni_v6_2.0_LKBeland2016.eam"  # cutoff 6.5 A
+# Setfl of Fe, Ni and Cr (in that order), cutoff 5.18 A: masses Ni 58.71, Cr 51.996.
+NICR = (
+    Path(__file__).resolve().parents[2]
+    / "examples"
+    / "NiCr_fcc_447at_slab_monovacancy"
+    / "Bonny_2013_NiFeCr.eam"
+)
 INPUT = DATA / "input.in"
 
 
@@ -55,6 +62,185 @@ class _LammpsConfig:
     verbosity: int = 0
 
 
+def _lammps_engine(config: object, atoms: Atoms) -> object:
+    """A started serial LAMMPS engine on ``atoms``; skips without LAMMPS eam/alloy."""
+    lammps = pytest.importorskip("lammps", reason="needs LAMMPS's Python module")
+    from mpi4py import MPI
+
+    from pykmc.engine import Engine
+
+    probe = lammps.lammps(
+        comm=MPI.COMM_SELF, cmdargs=["-log", "none", "-screen", "none"]
+    )
+    has_eam = probe.has_style("pair", "eam/alloy")
+    probe.close()
+    if not has_eam:
+        pytest.skip("needs LAMMPS built with pair_style eam/alloy (MANYBODY)")
+    engine = Engine.create("lammps", config=config, comm=None)
+    engine.start()
+    engine.initialize_parameters()
+    engine.initialize_system(
+        types=atoms.get_chemical_symbols(),
+        positions=atoms.positions,
+        cell=atoms.cell,
+        pbc=atoms.pbc,
+    )
+    engine.initialize_potential()
+    return engine
+
+
+def _list_geometries(atoms: Atoms) -> tuple[np.ndarray, list[np.ndarray]]:
+    """The atoms within 6 A of atom 100 (movable), and geometries that update lists.
+
+    In turn: as given, within the skin, past half the skin (the movable pairs
+    are listed again) and with a background atom moved (a rebuild).
+    """
+    offsets = atoms.positions - atoms.positions[100]
+    offsets -= atoms.cell.lengths() * np.rint(offsets / atoms.cell.lengths())
+    movable = np.linalg.norm(offsets, axis=1) < 6.0
+    background = np.flatnonzero(~movable)[0]
+    steps = [np.zeros(3), np.array([0.1, 0, 0]), np.array([0.3, 0.05, 0])]
+    geometries = [atoms.positions + np.where(movable[:, None], s, 0) for s in steps]
+    moved = geometries[-1].copy()
+    moved[background] += [0.05, 0, 0]
+    geometries.append(moved)
+    return movable, geometries
+
+
+def _nicr(seed: int = 5) -> Atoms:
+    """A 256-atom fcc NiCr cell, about a third Cr at random, atoms off their sites.
+
+    Four cubic cells a side: the smallest fcc cube whose half edge exceeds
+    Bonny's cutoff plus the skin.
+    """
+    atoms = bulk("Ni", "fcc", a=3.52, cubic=True).repeat((4, 4, 4))
+    rng = np.random.default_rng(seed)
+    atoms.symbols[rng.random(len(atoms)) < 0.35] = "Cr"
+    atoms.positions += rng.uniform(-0.08, 0.08, size=atoms.positions.shape)
+    return atoms
+
+
+def test_rust_matches_lammps_eam_alloy_on_mixed_nicr() -> None:
+    """Two-species Rust energy, forces and masses equal LAMMPS eam/alloy's.
+
+    Bonny's three-element setfl mapped ``Cr Ni`` (Fe unused), on a random NiCr
+    cell, through a list refresh and a rebuild; each atom's mass is the one
+    LAMMPS's pair_coeff gives its type. Skips as the one-species test does.
+
+    Gap: lint runs no code, and the ratchet's NiCr Rust variant (opt-in, not
+    in the default list) compares step-1 counters of a whole run, not
+    energies and forces, only where the library is built.
+    """
+    _library()
+    atoms = _nicr()
+    movable, geometries = _list_geometries(atoms)
+    elements = ["Cr", "Ni"]
+    config = _LammpsConfig(pair_coeff=[f"* * {NICR} {' '.join(elements)}"])
+    engine = _lammps_engine(config, atoms)
+    lmp_types = np.array(engine.lmp.gather_atoms("type", 0, 1), dtype=int)
+    lammps_masses = np.asarray(engine.lmp.numpy.extract_atom("mass"))[lmp_types]
+    evaluator = rust_eam.FixedBackgroundEAM(
+        rust_eam.library_path(),
+        NICR,
+        atoms.cell,
+        atoms.pbc,
+        atoms.get_chemical_symbols(),
+        movable,
+        elements=elements,
+    )
+    with closing(evaluator):
+        for x in geometries:
+            energy, forces = evaluator(x)
+            expected_energy, expected = engine.get_energy_and_forces(positions=x)
+            assert energy == pytest.approx(expected_energy, rel=0, abs=1e-8)
+            np.testing.assert_allclose(
+                forces[movable], expected[movable], rtol=0, atol=1e-9
+            )
+            assert not forces[~movable].any()
+    engine.close()
+    np.testing.assert_array_equal(evaluator.masses, lammps_masses)
+    assert set(evaluator.masses) == {51.996, 58.71}
+    assert evaluator.stats["local_refreshes"] >= 1
+    assert evaluator.stats["frozen_change_rebuilds"] >= 1
+
+
+class _Worker:
+    """A worker engine holding only the `[Lammps]` settings."""
+
+    comm = None
+
+    def __init__(self, config: object) -> None:
+        self.config = config
+
+    def register(self, extension: object) -> None:
+        """Accept the extension."""
+
+
+def test_fire_gets_each_atoms_mass_from_the_setfl_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Rust search's FIRE masses are each atom's element mass in the setfl file.
+
+    Ni 58.71 and Cr 51.996 in Bonny's file, not ASE's 58.6934 and 51.9961.
+    On an active volume holding no Cr, the types still follow the full
+    system's species (Cr = 1, Ni = 2): its atoms get Ni's tables and mass,
+    the energy of the same atoms mapped to Ni alone.
+
+    Gap: lint runs no code, and the ratchet's Rust runs are one species
+    unless its opt-in NiCr variant runs, where a wrong mass changes paths
+    without failing.
+    """
+    library = _library()
+    from pykmc.engine import py_artn_search as operation
+
+    seen = []
+
+    def search(*args: object, masses: np.ndarray, **options: object) -> None:
+        seen.append(masses)
+
+    monkeypatch.setattr(operation, "run_py_artn", search)
+    atoms = _nicr()
+    types = atoms.get_chemical_symbols()
+    config = _LammpsConfig(pair_coeff=[f"* * {NICR} Cr Ni"])
+    extension = operation.PyArtnSearchExtension(_Worker(config))
+    extension.py_artn_search(
+        atoms.positions,
+        types,
+        atoms.cell,
+        atoms.pbc,
+        np.arange(40),
+        0,
+        1,
+        options={"force_backend": "rust"},
+    )
+    np.testing.assert_array_equal(
+        seen[0], np.where(np.array(types) == "Cr", 51.996, 58.71)
+    )
+
+    nickel = np.flatnonzero(np.array(types) == "Ni")
+    mask = np.ones(len(nickel), dtype=bool)
+    with extension._av_forces(
+        None,
+        np.array(atoms.cell),
+        atoms.pbc,
+        types,
+        nickel,
+        mask,
+        ~mask,
+        False,
+        True,
+    ) as (query, masses):
+        energy, _ = query(atoms.positions[nickel])
+    with closing(
+        rust_eam.FixedBackgroundEAM(
+            library, NICR, atoms.cell, atoms.pbc, ["Ni"] * len(nickel), mask
+        )
+    ) as alone:
+        expected, _ = alone(atoms.positions[nickel])
+    assert (masses == 58.71).all()
+    assert energy == expected
+
+
 def test_rust_matches_lammps_through_list_refreshes_and_rebuilds() -> None:
     """Rust energy and movable forces equal LAMMPS eam/alloy's, also after a list update.
 
@@ -70,40 +256,9 @@ def test_rust_matches_lammps_through_list_refreshes_and_rebuilds() -> None:
     of a whole run, only where the library is built.
     """
     _library()
-    lammps = pytest.importorskip("lammps", reason="needs LAMMPS's Python module")
-    from mpi4py import MPI
-
-    from pykmc.engine import Engine
-
-    probe = lammps.lammps(
-        comm=MPI.COMM_SELF, cmdargs=["-log", "none", "-screen", "none"]
-    )
-    has_eam = probe.has_style("pair", "eam/alloy")
-    probe.close()
-    if not has_eam:
-        pytest.skip("needs LAMMPS built with pair_style eam/alloy (MANYBODY)")
-
     atoms = _ni()
-    offsets = atoms.positions - atoms.positions[100]
-    offsets -= atoms.cell.lengths() * np.rint(offsets / atoms.cell.lengths())
-    movable = np.linalg.norm(offsets, axis=1) < 6.0
-    background = np.flatnonzero(~movable)[0]
-    steps = [np.zeros(3), np.array([0.1, 0, 0]), np.array([0.3, 0.05, 0])]
-    geometries = [atoms.positions + np.where(movable[:, None], s, 0) for s in steps]
-    moved = geometries[-1].copy()
-    moved[background] += [0.05, 0, 0]
-    geometries.append(moved)
-
-    engine = Engine.create("lammps", config=_LammpsConfig(), comm=None)
-    engine.start()
-    engine.initialize_parameters()
-    engine.initialize_system(
-        types=atoms.get_chemical_symbols(),
-        positions=atoms.positions,
-        cell=atoms.cell,
-        pbc=atoms.pbc,
-    )
-    engine.initialize_potential()
+    movable, geometries = _list_geometries(atoms)
+    engine = _lammps_engine(_LammpsConfig(), atoms)
     evaluator = rust_eam.FixedBackgroundEAM(
         rust_eam.library_path(),
         POTENTIAL,
@@ -122,7 +277,7 @@ def test_rust_matches_lammps_through_list_refreshes_and_rebuilds() -> None:
             )
             assert not forces[~movable].any()
     engine.close()
-    assert evaluator.mass_amu == pytest.approx(58.71)
+    assert (evaluator.masses == 58.71).all()
     assert evaluator.stats["local_refreshes"] >= 1
     assert evaluator.stats["frozen_change_rebuilds"] >= 1
 
@@ -131,8 +286,12 @@ def _start_up(
     tmp_path: Path,
     atoms: Atoms,
     potential: Path = POTENTIAL,
+    elements: str = "Ni",
 ) -> Config:
-    """tests/data/input.in on ``atoms`` and ``potential``, with the Rust backend."""
+    """tests/data/input.in on ``atoms``, with the Rust backend.
+
+    Its ``pair_coeff`` is ``* * <potential> <elements>``.
+    """
     atoms.write(tmp_path / "initial.xyz")
     text = (
         INPUT.read_text()
@@ -141,18 +300,12 @@ def _start_up(
             "style = py_artn\nrefine_style = py_artn\npy_artn_force_backend = rust\n",
         )
         .replace("./initial_config.xyz", str(tmp_path / "initial.xyz"))
-        .replace("./tests/data/Ni_v6_2.0_LKBeland2016.eam", str(potential))
+        .replace(
+            "./tests/data/Ni_v6_2.0_LKBeland2016.eam Ni", f"{potential} {elements}"
+        )
     )
     (tmp_path / "input.in").write_text(text)
     return Config.from_ini_file(str(tmp_path / "input.in"))
-
-
-def _two_element_setfl(tmp_path: Path) -> Path:
-    path = tmp_path / "NiCr.eam.alloy"
-    header = POTENTIAL.read_text().splitlines()[:5]
-    header[3] = "2 Ni Cr"
-    path.write_text("\n".join(header) + "\n")
-    return path
 
 
 def _two_species() -> Atoms:
@@ -200,6 +353,22 @@ def _offset_counts(tmp_path: Path) -> Path:
     return path
 
 
+def _overrun(tmp_path: Path) -> Path:
+    """The Ni potential with F(rho)'s last value and rho(r)'s first on one line."""
+    lines = POTENTIAL.read_text().splitlines()
+    last = 6 + 10001 - 1  # 3 comments, the count, grid and element lines; F(rho)
+    lines[last : last + 2] = [f"{lines[last]} {lines[last + 1]}"]
+    path = tmp_path / "overrun.eam"
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+def _trailing_value(tmp_path: Path) -> Path:
+    path = tmp_path / "trailing.eam"
+    path.write_text(POTENTIAL.read_text() + "1.0\n")
+    return path
+
+
 def _short_table(tmp_path: Path) -> Path:
     lines = POTENTIAL.read_text().splitlines()
     path = tmp_path / "short.eam"
@@ -211,8 +380,23 @@ def _short_table(tmp_path: Path) -> Path:
     ("world_size", "atoms", "potential", "library", "refused"),
     [
         (2, _ni, None, "stub", None),
+        (2, _ni, lambda tmp: (NICR, "Ni"), "stub", None),
+        (2, _two_species, lambda tmp: (NICR, "Cr Ni"), "stub", None),
         (3, _ni, None, "stub", "up to 2 ranks"),
-        (2, _ni, _two_element_setfl, "stub", "one species; .* has 2 \\(Ni Cr\\)"),
+        (
+            2,
+            _two_species,
+            lambda tmp: (NICR, "Co Ni"),
+            "stub",
+            "maps type 1 to Co, and .*Bonny_2013_NiFeCr.eam holds Fe Ni Cr",
+        ),
+        (
+            2,
+            _two_species,
+            lambda tmp: (NICR, "Ni Cr"),
+            "stub",
+            "type 1 is Cr .*, and pair_coeff maps it to Ni",
+        ),
         (2, _ni, _offset_counts, "stub", "nr = -5; a table needs at least 4 points"),
         (
             2,
@@ -228,7 +412,15 @@ def _short_table(tmp_path: Path) -> Path:
             "stub",
             "cutoff = 1e-200; its square underflows",
         ),
-        (2, _ni, _short_table, "stub", "expected 10001 \\+ 2 x 10001 = 30003"),
+        (
+            2,
+            _ni,
+            _short_table,
+            "stub",
+            "Ni-Ni r\\*phi\\(r\\) has 10000 of its 10001 values",
+        ),
+        (2, _ni, _overrun, "stub", "Ni F\\(rho\\) has 1 more value\\(s\\) on its last"),
+        (2, _ni, _trailing_value, "stub", "1 value\\(s\\) follow the last r\\*phi"),
         (
             2,
             _ni,
@@ -243,7 +435,13 @@ def _short_table(tmp_path: Path) -> Path:
             "stub",
             "metal units, .* declares UNITS: metal, real",
         ),
-        (2, _two_species, None, "stub", "one species; .* has 2 \\(Cr Ni\\)"),
+        (
+            2,
+            _two_species,
+            None,
+            "stub",
+            "maps 1 atom types \\(Ni\\), and .* has 2 species \\(Cr Ni\\)",
+        ),
         (2, _skewed, None, "stub", "orthorhombic cell, periodic along x, y and z"),
         (2, _slab, None, "stub", "orthorhombic cell, periodic along x, y and z"),
         (2, lambda: _ni(repeat=3), None, "stub", "under half the shortest box length"),
@@ -252,15 +450,20 @@ def _short_table(tmp_path: Path) -> Path:
     ],
     ids=[
         "supported",
+        "one_element_of_three",
+        "two_species",
         "two_ranks",
-        "two_element_file",
+        "element_not_in_file",
+        "elements_out_of_type_order",
         "offset_counts",
         "zero_dr",
         "cutoff_square_underflows",
         "short_table",
+        "table_overruns_its_line",
+        "value_after_the_tables",
         "units_real",
         "units_conflicting",
-        "two_species",
+        "fewer_elements_than_species",
         "skewed",
         "slab",
         "small_box",
@@ -279,9 +482,10 @@ def test_start_up_refuses_what_the_rust_backend_cannot_run(
 ) -> None:
     """Start-up passes a supported Rust-backend run and names why it refuses the rest.
 
-    ``library``: "stub" passes the library check, "absent" and "empty" put no
-    file, or an empty one, where the library should be; the message must then
-    name PYKMC_BUILD_RUST_EAM=1.
+    ``potential`` gives the file, or the file and the pair_coeff elements
+    (default Ni). ``library``: "stub" passes the library check, "absent" and
+    "empty" put no file, or an empty one, where the library should be; the
+    message must then name PYKMC_BUILD_RUST_EAM=1.
 
     Gap: the ratchet runs supported inputs only, and skips the Rust variant
     without the library; these need the structure, potential and library files
@@ -294,9 +498,9 @@ def test_start_up_refuses_what_the_rust_backend_cannot_run(
         if library == "empty":
             path.touch()
         monkeypatch.setattr(rust_eam, "library_path", lambda: path)
-    config = _start_up(
-        tmp_path, atoms(), POTENTIAL if potential is None else potential(tmp_path)
-    )
+    chosen = POTENTIAL if potential is None else potential(tmp_path)
+    file, elements = chosen if isinstance(chosen, tuple) else (chosen, "Ni")
+    config = _start_up(tmp_path, atoms(), file, elements)
     if refused is None:
         rust_eam.check_force_backend(config, world_size)
         return
@@ -696,13 +900,14 @@ def test_read_setfl_reads_what_lammps_reads(
 
     setfl = rust_eam.read_setfl(potential(tmp_path, monkeypatch))
 
-    assert (setfl.elements, setfl.cutoff, setfl.mass) == (
-        expected.elements,
-        expected.cutoff,
-        expected.mass,
-    )
-    for got, want in zip(setfl.table, expected.table, strict=True):
-        np.testing.assert_array_equal(got, want)
+    _assert_same_tables(setfl, expected)
+
+
+def _assert_same_tables(got: rust_eam.EamFile, want: rust_eam.EamFile) -> None:
+    """Assert two read files hold the same elements, grid, masses and tables."""
+    assert got[1:9] == want[1:9]  # layout through masses, the path aside
+    for a, b in zip(got[9:], want[9:], strict=True):
+        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
 
 
 def test_the_crate_declares_the_rust_version_the_guide_names() -> None:

@@ -2,9 +2,10 @@
 
 ``[EventSearch] py_artn_force_backend = rust`` gives Python ARTn's searches and
 refinements their forces from :class:`FixedBackgroundEAM`, an evaluator
-(single-core unless ``PYKMC_RUST_EAM_THREADS`` says otherwise) of a
-one-element ``eam/alloy`` (setfl) potential on a fully periodic orthorhombic
-cell, instead of a LAMMPS instance. The evaluator lives in the
+(single-core unless ``PYKMC_RUST_EAM_THREADS`` says otherwise) of an
+``eam/alloy`` (setfl) potential, of one species or several, on a fully periodic
+orthorhombic cell, instead of a LAMMPS instance. :func:`read_eam_file` reads
+the potential file as LAMMPS reads it. The evaluator lives in the
 crate ``native/fixed-background-eam``, built into the ``pykmc`` package only
 when pyKMC is installed with ``PYKMC_BUILD_RUST_EAM=1``, and called through
 ctypes.
@@ -40,9 +41,12 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 __all__ = [
+    "ABI_VERSION",
     "BUILD_VARIABLE",
     "COORDINATE_BOUND",
+    "EamFile",
     "FixedBackgroundEAM",
+    "LAYOUTS",
     "MAX_THREADS",
     "SKIN",
     "THREADS_VARIABLE",
@@ -50,6 +54,7 @@ __all__ = [
     "library_path",
     "missing_library_message",
     "potential_file_path",
+    "read_eam_file",
     "read_setfl",
     "threads_from_environment",
 ]
@@ -75,6 +80,9 @@ LIBRARY_NAMES = {
     "darwin": "libfixed_background_eam.dylib",
     "win32": "fixed_background_eam.dll",
 }
+#: What the library's eam_abi_version must return (the crate's ABI_VERSION):
+#: a library built from a revision with other signatures is refused.
+ABI_VERSION = 2
 _NEEDS_REBUILD = 1
 # eam_eval's status for misuse: a null or misaligned pointer, a panic, a lost worker.
 _INVALID = 2
@@ -98,6 +106,7 @@ REQUIRED_SYMBOLS = (
     "eam_set_threads",
     "eam_worker_pairs",
     "eam_refresh_mobile",
+    "eam_abi_version",
 )
 
 
@@ -105,7 +114,8 @@ def missing_library_message() -> Optional[str]:
     """Return why the Rust EAM library cannot be used, or None if it loads.
 
     The library must exist, load (``ctypes.CDLL``: not empty, the right
-    architecture) and export :data:`REQUIRED_SYMBOLS`.
+    architecture), export :data:`REQUIRED_SYMBOLS` and have the adapter's
+    :data:`ABI_VERSION`.
     """
     path = library_path()
     problem = None
@@ -120,6 +130,14 @@ def missing_library_message() -> Optional[str]:
             absent = [name for name in REQUIRED_SYMBOLS if not hasattr(lib, name)]
             if absent:
                 problem = f"which does not export {', '.join(absent)}"
+            else:
+                lib.eam_abi_version.restype = ct.c_uint32
+                version = lib.eam_abi_version()
+                if version != ABI_VERSION:
+                    problem = (
+                        f"which has ABI version {version}, not {ABI_VERSION}: it "
+                        "was built from another pyKMC revision"
+                    )
     if problem is None:
         return None
     return (
@@ -181,15 +199,17 @@ def _bind(path: Path) -> ct.CDLL:
         f64,  # xyz (n, 3)
         f64,  # box lengths (3,)
         u8,  # movable mask (n,)
+        i32,  # atom types (n,), zero-based
+        ct.c_size_t,  # ntypes
         ct.c_size_t,  # npairs
         i32,  # pairs (npairs, 2)
         ct.c_size_t,  # nrho
         ct.c_double,  # drho
-        f64,  # embedding F(rho)
+        f64,  # embedding F_t(rho), (ntypes, nrho)
         ct.c_size_t,  # nr
         ct.c_double,  # dr
-        f64,  # density rho(r)
-        f64,  # r * phi(r)
+        f64,  # density rho_t(r), (ntypes, nr)
+        f64,  # r * phi_ab(r), (ntypes * (ntypes + 1) / 2, nr), a >= b
         ct.c_double,  # cutoff
         ct.c_double,  # skin
     ]
@@ -208,26 +228,68 @@ def _bind(path: Path) -> ct.CDLL:
     lib.eam_worker_pairs.restype = ct.c_size_t
     lib.eam_refresh_mobile.argtypes = [ct.c_void_p, f64, ct.c_size_t, i32]
     lib.eam_refresh_mobile.restype = ct.c_int
+    lib.eam_abi_version.argtypes = []
+    lib.eam_abi_version.restype = ct.c_uint32
     return lib
 
 
-class EamTable(NamedTuple):
-    """One element's setfl tables, as ``eam_create`` takes them."""
-
-    embedding: np.ndarray  # F(rho), eV, on rho = 0, drho, ...
-    drho: float
-    density: np.ndarray  # rho(r) on r = 0, dr, ...
-    dr: float
-    rphi: np.ndarray  # r * phi(r), eV Å, on the same r grid as density
+#: File layouts :func:`read_eam_file` parses. An ``eam/fs`` (Finnis-Sinclair)
+#: file differs from setfl only inside its element blocks, which hold one
+#: density table per element of the file instead of one; ``EamFile.density`` is
+#: shaped for both, and ``per_block`` in :func:`read_eam_file` counts them.
+LAYOUTS = ("setfl",)
 
 
-class Setfl(NamedTuple):
-    """The parts of a setfl (``eam/alloy``) file the evaluator reads."""
+class EamFile(NamedTuple):
+    """A multi-element EAM potential file, read as LAMMPS reads it.
 
+    Embedding tables are on rho = 0, drho, ..., (nrho - 1) drho, and density
+    and r*phi tables on r = 0, dr, ..., (nr - 1) dr; all arrays are float64.
+    """
+
+    path: Path
+    layout: str  # one of LAYOUTS: "setfl" is pair_style eam/alloy's file
     elements: list[str]
+    nrho: int
+    drho: float
+    nr: int
+    dr: float
     cutoff: float  # Å
-    mass: Optional[float]  # amu; None unless the file has one element
-    table: Optional[EamTable]  # None as for mass
+    masses: list[float]  # amu, one per element; empty with header_only
+    embedding: list[np.ndarray]  # [a]: F_a(rho), eV
+    # [a][b]: rho(r) an element-a atom gives an element-b atom. In setfl every
+    # b shares element a's one table; in eam/fs each b has its own.
+    density: list[list[np.ndarray]]
+    rphi: list[list[np.ndarray]]  # [a][b], the same array as [b][a]: r*phi_ab, eV Å
+
+    def type_elements(self, symbols: Any) -> list[int]:
+        """Return the element of each atom type, as ``pair_coeff * * file symbols`` maps it.
+
+        Type ``k`` (from 1) takes the file element named ``symbols[k - 1]``.
+        ``NULL``, which leaves a type to another style of ``pair_style
+        hybrid``, is refused: under plain ``eam/alloy`` LAMMPS stops on it
+        ("All pair coeffs are not set").
+
+        Raises
+        ------
+        ValueError
+            Naming a ``NULL`` or a symbol the file does not hold.
+
+        """
+        indices = []
+        for k, symbol in enumerate(symbols, start=1):
+            if symbol == "NULL":
+                raise ValueError(
+                    f"{_BACKEND}: pair_coeff maps type {k} to NULL, which leaves it "
+                    "to another pair style; pair_style eam/alloy alone stops on it"
+                )
+            if symbol not in self.elements:
+                raise ValueError(
+                    f"{_BACKEND}: pair_coeff maps type {k} to {symbol}, and "
+                    f"{self.path} holds {' '.join(self.elements)}"
+                )
+            indices.append(self.elements.index(symbol))
+        return indices
 
 
 #: Units the evaluator works in: pyKMC runs LAMMPS with ``units metal``.
@@ -308,28 +370,77 @@ def _next_values(lines: Iterator[list[str]], count: int) -> list[str]:
     return words
 
 
-def read_setfl(path: str | Path, header_only: bool = False) -> Setfl:
-    """Read a setfl file: its elements and cutoff, and the table if it has one element.
-
-    The file is found as LAMMPS finds it (:func:`potential_file_path`). The
-    first three lines are comments; after them, as in LAMMPS's reader, text
-    from a ``#`` to the end of its line is ignored, blank lines are skipped
-    and a header record may run over several lines. The header is checked
-    whatever is read: positive point counts (at least
-    four, which the interpolation needs), positive finite spacings and cutoff
-    (whose square must not underflow),
-    and no ``UNITS:`` tag other than ``metal`` in the comment lines, so
-    conflicting tags are refused too (in a metal run LAMMPS converts a
-    ``real`` file and rejects other units; this reader converts nothing). For one element the
-    table must hold exactly ``nrho`` embedding values and ``nr`` density and
-    ``nr`` r*phi values, all finite.
+def _next_table(
+    lines: Iterator[list[str]], count: int, path: Path, name: str
+) -> np.ndarray:
+    """Return the next ``count`` finite values, whole lines, as LAMMPS's next_dvector.
 
     Raises
     ------
     ValueError
-        Naming what is wrong with the file.
+        If the file ends first, a value is not a finite number, or the last
+        line runs past the table (LAMMPS would drop the rest of that line).
 
     """
+    words = _next_values(lines, count)
+    if len(words) != count:
+        raise ValueError(
+            f"{path}: {name} has "
+            + (
+                f"{len(words)} of its {count} values before the file ends"
+                if len(words) < count
+                else f"{len(words) - count} more value(s) on its last line than its "
+                f"{count}, which LAMMPS would drop"
+            )
+        )
+    try:
+        values = np.array(words, dtype=np.float64)
+    except ValueError:
+        values = np.array([np.nan])
+    if not np.isfinite(values).all():
+        raise ValueError(f"{path}: {name} holds a value that is not a finite number")
+    return values
+
+
+def read_eam_file(
+    path: str | Path, layout: str = "setfl", header_only: bool = False
+) -> EamFile:
+    """Read a multi-element EAM potential file as LAMMPS reads it.
+
+    The file is found as LAMMPS finds it (:func:`potential_file_path`). The
+    first three lines are comments; after them, as in LAMMPS's reader, text
+    from a ``#`` to the end of its line is ignored, blank lines are skipped
+    and a record may run over several lines. The header is checked whatever
+    is read: positive point counts (at least four, which the interpolation
+    needs), positive finite spacings and cutoff (whose square must not
+    underflow), and no ``UNITS:`` tag other than ``metal`` in the comment
+    lines, so conflicting tags are refused too (in a metal run LAMMPS
+    converts a ``real`` file and rejects other units; this reader converts
+    nothing). Then, unless ``header_only``, each element's block: a line with
+    its atomic number and positive mass, ``nrho`` embedding values and its
+    density tables of ``nr`` values (one in setfl); then the ``nr`` r*phi
+    values of each element pair (a, b), b <= a, in setfl's order. Each table
+    starts on a new line and ends where a line ends, every value finite, and
+    nothing follows the last table.
+
+    Parameters
+    ----------
+    path : str | Path
+        The potential file.
+    layout : str
+        One of :data:`LAYOUTS`.
+    header_only : bool
+        Read only the elements, grid and cutoff (``masses`` and the tables
+        come back empty).
+
+    Raises
+    ------
+    ValueError
+        Naming what is wrong with the file, or an unknown ``layout``.
+
+    """
+    if layout not in LAYOUTS:
+        raise ValueError(f"EAM file layout {layout!r} is not one of {LAYOUTS}")
     path = potential_file_path(path)
     with path.open() as source:
         comments = [source.readline() for _ in range(3)]
@@ -343,7 +454,7 @@ def read_setfl(path: str | Path, header_only: bool = False) -> Setfl:
         except (IndexError, ValueError):
             count = -1
         if count < 1 or len(words) != count + 1 or len(grid) != 5:
-            raise ValueError(f"{path} is not a setfl (eam/alloy) file")
+            raise ValueError(f"{path} is not a {layout} file")
         declared = _declared_units(comments)
         if any(units != UNITS for units in declared):
             raise ValueError(
@@ -364,40 +475,49 @@ def read_setfl(path: str | Path, header_only: bool = False) -> Setfl:
         if not cutoff * cutoff > 0:  # the evaluator compares squared distances
             raise ValueError(f"{path}: cutoff = {cutoff}; its square underflows to 0")
         elements = words[1:]
-        if header_only or len(elements) != 1:
-            return Setfl(elements, cutoff, None, None)
-        element = _next_values(lines, 2)
-        try:
-            mass = float(element[1])
-        except (IndexError, ValueError):
-            mass = float("nan")
-        if not (np.isfinite(mass) and mass > 0):
-            raise ValueError(f"{path}: the element line has no positive mass")
-        values = np.array([w for line in lines for w in line], dtype=np.float64)
-    if values.size != nrho + 2 * nr or not np.isfinite(values).all():
-        raise ValueError(
-            f"{path}: expected {nrho} + 2 x {nr} = {nrho + 2 * nr} finite table "
-            f"values for one element, found {values.size}"
+        read = EamFile(
+            path, layout, elements, nrho, drho, nr, dr, cutoff, [], [], [], []
         )
-    table = EamTable(
-        np.ascontiguousarray(values[:nrho]),
-        drho,
-        np.ascontiguousarray(values[nrho : nrho + nr]),
-        dr,
-        np.ascontiguousarray(values[nrho + nr :]),
-    )
-    for name, array, points in (
-        ("embedding", table.embedding, nrho),
-        ("density", table.density, nr),
-        ("r*phi", table.rphi, nr),
-    ):
-        if len(array) != points:  # guards the FFI lengths taken from the arrays
-            raise ValueError(f"{path}: {name} has {len(array)} values, not {points}")
-    return Setfl(elements, cutoff, mass, table)
+        if header_only:
+            return read
+        # Density tables per element block: one in setfl. An eam/fs block
+        # holds len(elements), rho_ab for each b: the one place it differs.
+        per_block = 1
+        for symbol in elements:
+            element = _next_values(lines, 2)
+            try:
+                mass = float(element[1])
+            except (IndexError, ValueError):
+                mass = float("nan")
+            if not (np.isfinite(mass) and mass > 0):
+                raise ValueError(
+                    f"{path}: the element line of {symbol} has no positive mass"
+                )
+            read.masses.append(mass)
+            read.embedding.append(_next_table(lines, nrho, path, f"{symbol} F(rho)"))
+            tables = [
+                _next_table(lines, nr, path, f"{symbol} rho(r)")
+                for _ in range(per_block)
+            ]
+            read.density.append(tables * len(elements) if per_block == 1 else tables)
+        read.rphi.extend([None] * len(elements) for _ in elements)
+        for a, first in enumerate(elements):
+            for b, second in enumerate(elements[: a + 1]):
+                table = _next_table(lines, nr, path, f"{first}-{second} r*phi(r)")
+                read.rphi[a][b] = read.rphi[b][a] = table
+        rest = sum(len(line) for line in lines)
+    if rest:
+        raise ValueError(f"{path}: {rest} value(s) follow the last r*phi table")
+    return read
+
+
+def read_setfl(path: str | Path, header_only: bool = False) -> EamFile:
+    """Read a setfl (``eam/alloy``) file: :func:`read_eam_file` with ``layout="setfl"``."""
+    return read_eam_file(path, "setfl", header_only)
 
 
 class FixedBackgroundEAM:
-    """Full-cell energy and masked forces of one-element EAM, in the given atom order.
+    """Full-cell energy and masked forces of setfl EAM, in the given atom order.
 
     Called with the (N, 3) positions in Å, it returns ``(energy, forces)`` in eV
     and eV/Å, the query Python ARTn takes. Forces are zero outside
@@ -415,12 +535,12 @@ class FixedBackgroundEAM:
     library : str | Path
         The shared library (:func:`library_path`).
     potential : str | Path
-        The one-element setfl file.
+        The setfl (``eam/alloy``) file, of one element or several.
     cell, pbc
         The cell, which must be orthorhombic, and its periodicity, which must be
         full.
     types : sequence of str
-        Each atom's element; all must be the potential's element.
+        Each atom's species.
     movable_mask : np.ndarray
         (N,) bool: the atoms that get forces and may move.
     skin : float
@@ -432,6 +552,22 @@ class FixedBackgroundEAM:
         After a skin breach, list again only the pairs that touch movable atoms
         ("local") or rebuild the whole evaluator ("full"). Both give the same
         numbers.
+    elements : sequence of str, optional
+        The element symbols of ``pair_coeff * * <potential> <elements>``, one
+        per atom type in type order; default ``species``. Each type takes its
+        element's tables and mass, as LAMMPS ``pair_style eam/alloy`` maps
+        them (:meth:`EamFile.type_elements`).
+    species : sequence of str, optional
+        Every species of the simulation, default those in ``types``. Type
+        ``k`` (from 1) is the ``k``-th in alphabetical order, as pyKMC numbers
+        LAMMPS types (:meth:`pykmc.engine.lammps.LammpsEngine.map_types`); pass
+        it when ``types`` is a region that may miss a species.
+
+    Attributes
+    ----------
+    masses : np.ndarray
+        (N,) float: each atom's mass, amu, its element's in the potential
+        file, the mass LAMMPS ``pair_style eam/alloy`` gives its type.
 
     Raises
     ------
@@ -451,6 +587,8 @@ class FixedBackgroundEAM:
         skin: float = SKIN,
         threads: int = 1,
         neighbor_mode: str = "local",
+        elements: Any = None,
+        species: Any = None,
     ) -> None:
         t = perf_counter()
         cell = np.asarray(cell, dtype=np.float64)
@@ -463,21 +601,48 @@ class FixedBackgroundEAM:
         self.box = np.ascontiguousarray(np.diag(cell))
         self._bound = COORDINATE_BOUND * self.box
         setfl = read_setfl(potential)
-        if len(setfl.elements) != 1:
-            raise ValueError(f"{_BACKEND} needs one species; {potential} has several")
-        self.element = setfl.elements[0]
         self.mask = np.array(movable_mask, dtype=np.uint8, copy=True, order="C")
         if self.mask.shape != (len(types),):
             raise ValueError("The movable mask must have one entry per atom")
-        if not np.all(np.asarray(types) == self.element):
-            raise ValueError(f"{_BACKEND} needs every atom to be {self.element}")
+        species = sorted(set(types if species is None else species))
+        elements = list(species if elements is None else elements)
+        if len(elements) != len(species):
+            raise ValueError(
+                f"{_BACKEND}: pair_coeff maps {len(elements)} atom types "
+                f"({' '.join(elements)}), and there are {len(species)} species "
+                f"({' '.join(species)}), one type each"
+            )
+        missing = set(types) - set(species)
+        if missing:
+            raise ValueError(
+                f"{_BACKEND}: atoms of {' '.join(sorted(missing))} are not among "
+                f"the species {' '.join(species)}"
+            )
+        type_element = setfl.type_elements(elements)
+        number = {symbol: k for k, symbol in enumerate(species)}
+        self.types = np.array([number[t] for t in types], dtype=np.int32)
+        self.ntypes = len(species)
+        type_masses = np.array([setfl.masses[e] for e in type_element])
+        self.masses = type_masses[self.types]
+        # Per type, end to end, as eam_create takes them. In setfl each element
+        # has one density table, the one every other element's atoms receive.
+        self.embedding = np.concatenate([setfl.embedding[e] for e in type_element])
+        self.density = np.concatenate([setfl.density[e][e] for e in type_element])
+        self.rphi = np.concatenate(
+            [
+                setfl.rphi[type_element[a]][type_element[b]]
+                for a in range(self.ntypes)
+                for b in range(a + 1)
+            ]
+        )
+        self.drho, self.dr = setfl.drho, setfl.dr
+        self.nrho, self.nr = setfl.nrho, setfl.nr
         if neighbor_mode not in ("full", "local"):
             raise ValueError("neighbor_mode must be full or local")
         self.neighbor_mode = neighbor_mode
         self.threads = index(threads)
         if self.threads < 1:
             raise ValueError("threads must be a positive integer")
-        self.mass_amu, self.table = setfl.mass, setfl.table
         self.cutoff = setfl.cutoff
         self.skin = float(skin)
         if not (
@@ -553,11 +718,13 @@ class FixedBackgroundEAM:
         pbc: Any,
         types: Any,
         movable_mask: np.ndarray,
+        species: Any = None,
     ) -> FixedBackgroundEAM:
         """Build the evaluator of the search potential named in `[Lammps]`.
 
-        It has the force workers ``PYKMC_RUST_EAM_THREADS`` asks for, one if
-        it is unset (:func:`threads_from_environment`).
+        Its types take the ``pair_coeff`` elements; ``species`` is as for the
+        constructor. It has the force workers ``PYKMC_RUST_EAM_THREADS`` asks
+        for, one if it is unset (:func:`threads_from_environment`).
 
         Raises
         ------
@@ -571,12 +738,20 @@ class FixedBackgroundEAM:
         from ..config import rust_eam_potential
 
         threads = threads_from_environment()
-        potential, _element = rust_eam_potential(lammps_config)
+        potential, elements = rust_eam_potential(lammps_config)
         missing = missing_library_message()
         if missing is not None:
             raise RuntimeError(missing)
         return cls(
-            library_path(), potential, cell, pbc, types, movable_mask, threads=threads
+            library_path(),
+            potential,
+            cell,
+            pbc,
+            types,
+            movable_mask,
+            threads=threads,
+            elements=elements,
+            species=species,
         )
 
     def close(self) -> None:
@@ -609,23 +784,29 @@ class FixedBackgroundEAM:
         self.stats["pair_list_s"] += elapsed
         self.stats["full_pair_list_s"] += elapsed
         t = perf_counter()
-        table = self.table
-        if len(table.rphi) != len(table.density):
-            raise ValueError("r*phi and density must share the r grid")
+        # Guards the FFI lengths taken from the arrays.
+        if (len(self.embedding), len(self.density), len(self.rphi)) != (
+            self.ntypes * self.nrho,
+            self.ntypes * self.nr,
+            self.ntypes * (self.ntypes + 1) // 2 * self.nr,
+        ):
+            raise ValueError("The tables do not match the grid and the atom types")
         handle = self.lib.eam_create(
             len(xyz),
             xyz,
             self.box,
             self.mask,
+            self.types,
+            self.ntypes,
             len(pairs),
             pairs,
-            len(table.embedding),
-            table.drho,
-            table.embedding,
-            len(table.density),
-            table.dr,
-            table.density,
-            table.rphi,
+            self.nrho,
+            self.drho,
+            self.embedding,
+            self.nr,
+            self.dr,
+            self.density,
+            self.rphi,
             self.cutoff,
             self.skin,
         )
@@ -766,8 +947,12 @@ def check_force_backend(config: Any, world_size: int) -> None:
     `Config` has already refused what the input alone rules out. Does nothing
     with the default backend. Checks, in order: one MPI rank per search; a
     well-formed potential file in metal units (:func:`read_setfl`); one
-    species in the potential file and in the initial configuration, the
-    potential's element; a fully periodic orthorhombic cell; the cutoff plus
+    ``pair_coeff`` element per species of the initial configuration, as
+    LAMMPS needs one per type; each element in the file
+    (:meth:`EamFile.type_elements`); each type's element named as its species
+    (type ``k`` is the ``k``-th species alphabetically, so a ``pair_coeff``
+    out of that order would give atoms another element's tables, which LAMMPS
+    would run without a word); a fully periodic orthorhombic cell; the cutoff plus
     :data:`SKIN` under half the shortest box length; and that the library
     loads and exports what the adapter calls (:func:`missing_library_message`).
     ``PYKMC_RUST_EAM_THREADS`` is not checked here: it is read where each
@@ -800,29 +985,24 @@ def check_force_backend(config: Any, world_size: int) -> None:
             f"n_sessions = {n_sessions} give a search up to {ranks} ranks: launch "
             f"n_sessions + 1 = {n_sessions + 1} ranks"
         )
-    potential, element = rust_eam_potential(config.lammps)
+    potential, elements = rust_eam_potential(config.lammps)
     setfl = read_setfl(potential)
-    if len(setfl.elements) != 1:
-        raise ValueError(
-            f"{_BACKEND} needs one species; {potential} has "
-            f"{len(setfl.elements)} ({' '.join(setfl.elements)})"
-        )
-    if element != setfl.elements[0]:
-        raise ValueError(
-            f"{_BACKEND}: pair_coeff maps {element}, and {potential} holds "
-            f"{setfl.elements[0]}"
-        )
     system = System.create_from_file(config.control.initial_config)
     species = sorted(set(system.types))
-    if len(species) != 1:
+    if len(elements) != len(species):
         raise ValueError(
-            f"{_BACKEND} needs one species; {config.control.initial_config} has "
-            f"{len(species)} ({' '.join(species)})"
+            f"{_BACKEND}: pair_coeff maps {len(elements)} atom types "
+            f"({' '.join(elements)}), and {config.control.initial_config} has "
+            f"{len(species)} species ({' '.join(species)}), one type each"
         )
-    if species[0] != element:
-        raise ValueError(
-            f"{_BACKEND}: the atoms are {species[0]} and the potential is {element}"
-        )
+    setfl.type_elements(elements)
+    for k, (element, symbol) in enumerate(zip(elements, species, strict=True), start=1):
+        if element != symbol:
+            raise ValueError(
+                f"{_BACKEND}: type {k} is {symbol} (types follow the species in "
+                f"alphabetical order: {' '.join(species)}), and pair_coeff maps "
+                f"it to {element}"
+            )
     cell = np.asarray(system.cell, dtype=float)
     if not np.all(system.pbc) or not np.array_equal(cell, np.diag(np.diag(cell))):
         raise ValueError(

@@ -1,6 +1,7 @@
-//! Single-species setfl EAM, with a periodic orthorhombic box and an immutable
-//! set of movable atom IDs. Energies use all atoms. Forces are reported only
-//! for the movable atoms. Positions and lengths use Å, and energies use eV.
+//! Setfl (eam/alloy) EAM of one or more atom types, with a periodic
+//! orthorhombic box and an immutable set of movable atom IDs. Energies use all
+//! atoms. Forces are reported only for the movable atoms. Positions and
+//! lengths use Å, and energies use eV.
 
 use std::{panic::catch_unwind, panic::AssertUnwindSafe, ptr, slice, sync::Arc};
 
@@ -20,7 +21,11 @@ const NON_FINITE: i32 = 3;
 // Within it every step since a build is under 2e6 box lengths, where
 // minimum_image is exact to rounding.
 const COORDINATE_BOUND: f64 = 1e6;
+// What eam_abi_version returns: bumped when an exported signature changes, so
+// the adapter refuses a library built from another revision. 2: per-type tables.
+const ABI_VERSION: u32 = 2;
 
+#[derive(Clone)]
 struct Table {
     intervals: Vec<[f64; 7]>,
     inv_spacing: f64,
@@ -91,6 +96,106 @@ impl Table {
     }
 }
 
+/// The handle's immutable atom types and per-type tables, as LAMMPS
+/// pair_style eam/alloy maps a setfl file onto types: each type's embedding
+/// F_t(rho) and density rho_t(r), and r*phi_ab(r) for each unordered type pair.
+/// The density and r*phi tables share one r grid.
+struct Model {
+    types: Vec<usize>,
+    embedding: Vec<Table>,
+    density: Vec<Table>,
+    // Pair (a, b), a >= b, at a * (a + 1) / 2 + b: setfl's own order.
+    rphi: Vec<Table>,
+}
+
+impl Model {
+    #[inline]
+    fn rphi(&self, a: usize, b: usize) -> &Table {
+        let (high, low) = if a >= b { (a, b) } else { (b, a) };
+        &self.rphi[high * (high + 1) / 2 + low]
+    }
+
+    #[inline]
+    fn embedding(&self, atom: usize, rho: f64) -> (f64, f64) {
+        self.embedding[self.types[atom]].embedding(rho)
+    }
+
+    // The density each atom of pair (i, j) gets from the other, and the pair
+    // energy, at r: rho_{type j} at i, rho_{type i} at j, phi_{type i, type j}.
+    #[inline]
+    fn background(&self, i: usize, j: usize, r: f64) -> (f64, f64, f64) {
+        let (ti, tj) = (self.types[i], self.types[j]);
+        let (index, p) = self.density[tj].interval(r);
+        let rho_i = self.density[tj].sample(index, p).0;
+        let rho_j = self.density[ti].sample(index, p).0;
+        (rho_i, rho_j, self.rphi(ti, tj).sample(index, p).0 / r)
+    }
+}
+
+/// One listed pair within the cutoff: what it adds to each atom's density and
+/// to the energy, and its force terms, in LAMMPS PairEAM::compute's order.
+pub(crate) struct Value {
+    pub i: usize,
+    pub j: usize,
+    pub vector: Vec3, // direction from j to i; the force on i once forces are made
+    pub rho_i: f64,   // rho_{type j}(r), added to atom i's density
+    pub rho_j: f64,   // rho_{type i}(r), added to atom j's density
+    pub phi: f64,
+    density_derivative_i: f64, // of rho_i
+    density_derivative_j: f64, // of rho_j
+    pair_derivative: f64,
+}
+
+impl Value {
+    // -dE/dr along the pair: F'_i rho'_{type j} + F'_j rho'_{type i} + phi'.
+    #[inline]
+    pub fn multiplier(&self, embedding_derivative: &[f64]) -> f64 {
+        -(embedding_derivative[self.i] * self.density_derivative_i
+            + embedding_derivative[self.j] * self.density_derivative_j
+            + self.pair_derivative)
+    }
+}
+
+/// Sample a listed pair displaced by `displacement` since the list was made:
+/// None beyond the cutoff, NON_FINITE for two atoms at one point.
+#[inline]
+fn sample_pair(
+    pair: &Pair,
+    displacement: &[Vec3],
+    cutoff_sq: f64,
+    model: &Model,
+) -> Result<Option<Value>, i32> {
+    let (i, j) = (pair.i, pair.j);
+    let dd = subtract(displacement[i], displacement[j]);
+    let d: Vec3 = std::array::from_fn(|k| pair.initial_separation[k] + dd[k]);
+    let rsq = norm_sq(d);
+    if rsq >= cutoff_sq {
+        return Ok(None);
+    }
+    if !positive(rsq) {
+        return Err(NON_FINITE);
+    }
+    let r = rsq.sqrt();
+    let inverse = 1.0 / r;
+    let (ti, tj) = (model.types[i], model.types[j]);
+    let (index, p) = model.density[tj].interval(r);
+    let (rho_i, density_derivative_i) = model.density[tj].sample(index, p);
+    let (rho_j, density_derivative_j) = model.density[ti].sample(index, p);
+    let (rphi, rphi_derivative) = model.rphi(ti, tj).sample(index, p);
+    let phi = rphi * inverse;
+    Ok(Some(Value {
+        i,
+        j,
+        vector: d.map(|x| x * inverse),
+        rho_i,
+        rho_j,
+        phi,
+        density_derivative_i,
+        density_derivative_j,
+        pair_derivative: rphi_derivative * inverse - phi * inverse,
+    }))
+}
+
 fn positive(v: f64) -> bool {
     v.is_finite() && v > 0.0
 }
@@ -145,20 +250,9 @@ impl Pair {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Interaction {
-    i: usize,
-    j: usize,
-    direction: Vec3,
-    density_derivative: f64,
-    pair_derivative: f64,
-}
-
 /// Opaque, exclusively called evaluator. Each handle can own an independent force pool.
 pub struct Eam {
-    embedding: Table,
-    density: Arc<Table>,
-    rphi: Arc<Table>,
+    model: Arc<Model>,
     lengths: Vec3,
     cutoff_sq: f64,
     max_step_sq: f64,
@@ -176,7 +270,7 @@ pub struct Eam {
     displacement: Arc<Vec<Vec3>>,
     rho: Vec<f64>,
     embedding_derivative: Arc<Vec<f64>>,
-    interactions: Vec<Interaction>,
+    interactions: Vec<Value>,
     pool: Option<ForcePool>,
     requested_threads: usize,
     last_serial_pairs: usize,
@@ -189,16 +283,27 @@ impl Eam {
         lengths: Vec3,
         movable: &[u8],
         neighbors: &[[i32; 2]],
-        embedding: Table,
-        density: Table,
-        rphi: Table,
+        model: Model,
         cutoff: f64,
         skin: f64,
     ) -> Option<Self> {
         let n = initial.len();
+        let ntypes = model.embedding.len();
         if n == 0
             || n > i32::MAX as usize
             || movable.len() != n
+            || model.types.len() != n
+            || ntypes == 0
+            || model.density.len() != ntypes
+            || model.rphi.len() != ntypes * (ntypes + 1) / 2
+            || model.types.iter().any(|&t| t >= ntypes)
+            || model.density.iter().chain(&model.rphi).any(|table| {
+                (table.inv_spacing, table.intervals.len())
+                    != (
+                        model.density[0].inv_spacing,
+                        model.density[0].intervals.len(),
+                    )
+            })
             || !positive(cutoff)
             || !positive(cutoff * cutoff)
             || !positive(skin)
@@ -228,25 +333,22 @@ impl Eam {
             } else if !positive(rsq) {
                 coincident_background = true;
             } else if rsq < cutoff_sq {
-                let r = rsq.sqrt();
-                let (index, p) = density.interval(r);
-                let rho = density.sample(index, p).0;
-                fixed_density[i] += rho;
-                fixed_density[j] += rho;
-                fixed_pair_energy += rphi.sample(index, p).0 / r;
+                let (rho_i, rho_j, phi) = model.background(i, j, rsq.sqrt());
+                fixed_density[i] += rho_i;
+                fixed_density[j] += rho_j;
+                fixed_pair_energy += phi;
             }
         }
         let fixed_embedding = fixed_density
             .iter()
-            .map(|&rho| embedding.embedding(rho).0)
+            .enumerate()
+            .map(|(i, &rho)| model.embedding(i, rho).0)
             .collect::<Vec<_>>();
         let (affected, constant_energy) =
             background_energy(&affected_mask, fixed_pair_energy, &fixed_embedding);
         let interactions = Vec::with_capacity(pairs.len());
         Some(Self {
-            embedding,
-            density: Arc::new(density),
-            rphi: Arc::new(rphi),
+            model: Arc::new(model),
             lengths,
             cutoff_sq,
             max_step_sq: (skin * 0.5).powi(2),
@@ -348,13 +450,13 @@ impl Eam {
             pool.sample(&self.pairs, &self.displacement)?;
             // Preserve the original pair and atom summation order, independent of scheduling.
             for pair in pool.values() {
-                self.rho[pair.i] += pair.rho;
-                self.rho[pair.j] += pair.rho;
+                self.rho[pair.i] += pair.rho_i;
+                self.rho[pair.j] += pair.rho_j;
                 energy += pair.phi;
             }
             let derivatives = Arc::get_mut(&mut self.embedding_derivative).ok_or(INVALID)?;
             for &i in &self.affected {
-                let (value, derivative) = self.embedding.embedding(self.rho[i]);
+                let (value, derivative) = self.model.embedding(i, self.rho[i]);
                 energy += value;
                 derivatives[i] = derivative;
             }
@@ -375,48 +477,27 @@ impl Eam {
         }
         self.interactions.clear();
         for pair in self.pairs.iter() {
-            let (i, j) = (pair.i, pair.j);
-            let dd = subtract(displacement[i], displacement[j]);
-            let d = std::array::from_fn(|k| pair.initial_separation[k] + dd[k]);
-            let rsq = norm_sq(d);
-            if rsq >= self.cutoff_sq {
+            let Some(value) = sample_pair(pair, displacement, self.cutoff_sq, &self.model)? else {
                 continue;
-            }
-            if !positive(rsq) {
-                return Err(NON_FINITE);
-            }
-            let r = rsq.sqrt();
-            let inverse = 1.0 / r;
-            let (index, p) = self.density.interval(r);
-            let (density, density_derivative) = self.density.sample(index, p);
-            self.rho[i] += density;
-            self.rho[j] += density;
-            let (rphi, rphi_derivative) = self.rphi.sample(index, p);
-            let phi = rphi * inverse;
-            energy += phi;
-            self.interactions.push(Interaction {
-                i,
-                j,
-                direction: d.map(|x| x * inverse),
-                density_derivative,
-                pair_derivative: rphi_derivative * inverse - phi * inverse,
-            });
+            };
+            self.rho[value.i] += value.rho_i;
+            self.rho[value.j] += value.rho_j;
+            energy += value.phi;
+            self.interactions.push(value);
         }
         let derivatives = Arc::get_mut(&mut self.embedding_derivative).ok_or(INVALID)?;
         for &i in &self.affected {
-            let (value, derivative) = self.embedding.embedding(self.rho[i]);
+            let (value, derivative) = self.model.embedding(i, self.rho[i]);
             energy += value;
             derivatives[i] = derivative;
         }
         forces.fill([0.0; 3]);
         for pair in &self.interactions {
             let (i, j) = (pair.i, pair.j);
-            let multiplier = -(derivatives[i] * pair.density_derivative
-                + derivatives[j] * pair.density_derivative
-                + pair.pair_derivative);
+            let multiplier = pair.multiplier(derivatives);
             // Accumulate both ends in one pass; constrained forces are masked below.
             for k in 0..3 {
-                let force = multiplier * pair.direction[k];
+                let force = multiplier * pair.vector[k];
                 forces[i][k] += force;
                 forces[j][k] -= force;
             }
@@ -463,8 +544,7 @@ impl Eam {
                 available,
                 pair_count,
                 self.cutoff_sq,
-                &self.density,
-                &self.rphi,
+                &self.model,
             )?)
         } else {
             None
@@ -506,14 +586,41 @@ unsafe fn input<'a, T>(p: *const T, len: usize) -> Option<&'a [T]> {
     Some(slice::from_raw_parts(p, len))
 }
 
+// `count` tables of `points` raw knots each, laid end to end at `values`.
+unsafe fn tables(
+    values: *const f64,
+    count: usize,
+    points: usize,
+    spacing: f64,
+) -> Option<Vec<Table>> {
+    let all = input(values, count.checked_mul(points)?)?;
+    if points == 0 {
+        return None;
+    }
+    all.chunks_exact(points)
+        .map(|knots| Table::new(knots, spacing))
+        .collect()
+}
+
+/// Return ABI_VERSION, which changes whenever an exported signature does.
+#[no_mangle]
+pub extern "C" fn eam_abi_version() -> u32 {
+    ABI_VERSION
+}
+
 /// Create the evaluator from a complete unique, unordered neighbor-pair list
-/// through cutoff + skin. IDs are zero-based. Tables contain raw setfl knots
-/// for the pure element (rphi is r times the pair potential). Returns null on
-/// invalid inputs (a bad pointer, length, ID, table or box, a cutoff whose
-/// square is not positive and finite, or a non-finite position). Two atoms at
-/// one point, or a coordinate beyond COORDINATE_BOUND box lengths, are not
-/// invalid input: the handle is created and eam_eval returns 3 (NON_FINITE).
-/// No caller-owned arrays are retained.
+/// through cutoff + skin. IDs are zero-based. `types` gives each atom's type,
+/// zero-based and under `ntypes`. Tables contain raw setfl knots, laid end to
+/// end: `ntypes` embedding tables F_t(rho) of `nrho` knots, `ntypes` density
+/// tables rho_t(r) of `nr` knots, and ntypes * (ntypes + 1) / 2 tables
+/// r*phi_ab(r) of `nr` knots, pair (a, b) with a >= b at a * (a + 1) / 2 + b
+/// (setfl's order). Atom i gets rho_{type j} from atom j, and adds
+/// F_{type i}(rho_i) to the energy, as LAMMPS pair_style eam/alloy computes.
+/// Returns null on invalid inputs (a bad pointer, length, ID, type, table or
+/// box, a cutoff whose square is not positive and finite, or a non-finite
+/// position). Two atoms at one point, or a coordinate beyond COORDINATE_BOUND
+/// box lengths, are not invalid input: the handle is created and eam_eval
+/// returns 3 (NON_FINITE). No caller-owned arrays are retained.
 ///
 /// # Safety
 /// The contiguous arrays must have the sizes documented by the arguments.
@@ -523,6 +630,8 @@ pub unsafe extern "C" fn eam_create(
     xyz: *const f64,
     lengths: *const f64,
     movable: *const u8,
+    types: *const i32,
+    ntypes: usize,
     npairs: usize,
     pairs: *const i32,
     nrho: usize,
@@ -537,14 +646,27 @@ pub unsafe extern "C" fn eam_create(
 ) -> *mut Eam {
     let result = catch_unwind(|| {
         let lengths: Vec3 = input(lengths, 3)?.try_into().ok()?;
+        let types = input(types, n)?
+            .iter()
+            .map(|&t| usize::try_from(t).ok())
+            .collect::<Option<Vec<_>>>()?;
+        let model = Model {
+            types,
+            embedding: tables(embedding, ntypes, nrho, drho)?,
+            density: tables(density, ntypes, nr, dr)?,
+            rphi: tables(
+                rphi,
+                ntypes.checked_mul(ntypes.checked_add(1)?)? / 2,
+                nr,
+                dr,
+            )?,
+        };
         Eam::new(
             input(xyz.cast::<Vec3>(), n)?,
             lengths,
             input(movable, n)?,
             input(pairs.cast::<[i32; 2]>(), npairs)?,
-            Table::new(input(embedding, nrho)?, drho)?,
-            Table::new(input(density, nr)?, dr)?,
-            Table::new(input(rphi, nr)?, dr)?,
+            model,
             cutoff,
             skin,
         )
@@ -722,13 +844,26 @@ mod tests {
             LENGTHS,
             &mask,
             &pairs,
-            samples(|rho| rho * rho),
-            samples(|r| (-r).exp()),
-            samples(|r| 0.3 * r * r),
+            one_type(
+                N,
+                samples(|rho| rho * rho),
+                samples(|r| (-r).exp()),
+                samples(|r| 0.3 * r * r),
+            ),
             CUTOFF,
             SKIN,
         )
         .unwrap()
+    }
+
+    // Every one of n atoms of the one type these tables describe.
+    fn one_type(n: usize, embedding: Table, density: Table, rphi: Table) -> Model {
+        Model {
+            types: vec![0; n],
+            embedding: vec![embedding],
+            density: vec![density],
+            rphi: vec![rphi],
+        }
     }
 
     #[test]
@@ -827,7 +962,8 @@ mod tests {
         let grid: Vec<f64> = (0..100).map(|i| i as f64 * 0.05).collect();
         let table = || Table::new(&grid, 0.05).unwrap();
         let build = |cutoff: f64| {
-            Eam::new(&XYZ, LENGTHS, &[1, 0, 0, 0], &[], table(), table(), table(), cutoff, SKIN)
+            let model = one_type(4, table(), table(), table());
+            Eam::new(&XYZ, LENGTHS, &[1, 0, 0, 0], &[], model, cutoff, SKIN)
         };
         assert!(build(1e-200).is_none());
         assert!(build(CUTOFF).is_some());
@@ -854,9 +990,12 @@ mod tests {
                 LENGTHS,
                 &mask,
                 &mobile_list(&start, &[1; 4]),
-                samples(&|rho| rho * rho),
-                samples(&|r| (-r).exp()),
-                samples(&|r| A * r),
+                one_type(
+                    4,
+                    samples(&|rho| rho * rho),
+                    samples(&|r| (-r).exp()),
+                    samples(&|r| A * r),
+                ),
                 CUTOFF,
                 SKIN,
             )
@@ -903,6 +1042,8 @@ mod tests {
                     xyz.as_ptr().cast(),
                     LENGTHS.as_ptr(),
                     mask.as_ptr(),
+                    [0; 4].as_ptr(),
+                    1,
                     pairs.len() / 2,
                     pairs.as_ptr(),
                     embedding.len(),
@@ -1073,6 +1214,186 @@ mod tests {
                 assert!(counts[..workers].iter().all(|&n| n > 0));
             }
         }
+    }
+
+    // Two types with different tables, and a cross pair unlike either pure one.
+    fn two_types(types: Vec<usize>) -> Model {
+        let grid: Vec<f64> = (0..100).map(|i| i as f64 * 0.05).collect();
+        let samples = |f: &dyn Fn(f64) -> f64| {
+            Table::new(&grid.iter().map(|&x| f(x)).collect::<Vec<_>>(), 0.05).unwrap()
+        };
+        Model {
+            types,
+            embedding: vec![
+                samples(&|rho| rho * rho),
+                samples(&|rho| -(rho + 0.1).sqrt()),
+            ],
+            density: vec![
+                samples(&|r| (-r).exp()),
+                samples(&|r| 2.0 * (-1.5 * r).exp()),
+            ],
+            // (0, 0), (1, 0), (1, 1)
+            rphi: vec![
+                samples(&|r| 0.3 * r * r),
+                samples(&|r| 0.5 * (r - 1.0).powi(2)),
+                samples(&|r| 0.1 * r),
+            ],
+        }
+    }
+
+    fn mixed_cluster() -> ([Vec3; 12], Vec<usize>) {
+        let xyz = std::array::from_fn(|i| {
+            [
+                9.4 + (i % 3) as f64 * 0.73 + 0.031 * (i * i % 5) as f64,
+                3.0 + (i / 3 % 2) as f64 * 0.68 - 0.027 * (i % 4) as f64,
+                5.0 + (i / 6) as f64 * 0.74 + 0.019 * (i % 3) as f64,
+            ]
+        });
+        (xyz, (0..12).map(|i| usize::from(i % 3 == 1)).collect())
+    }
+
+    // E = sum over pairs of phi_{ti tj} + sum over atoms of F_{ti}(sum_j rho_{tj}).
+    fn direct_energy(model: &Model, xyz: &[Vec3]) -> f64 {
+        let mut rho = vec![0.0; xyz.len()];
+        let mut energy = 0.0;
+        for i in 0..xyz.len() {
+            for j in 0..i {
+                let r = norm_sq(minimum_image(subtract(xyz[i], xyz[j]), LENGTHS)).sqrt();
+                if r < CUTOFF {
+                    let (ti, tj) = (model.types[i], model.types[j]);
+                    let (m, p) = model.density[0].interval(r);
+                    rho[i] += model.density[tj].sample(m, p).0;
+                    rho[j] += model.density[ti].sample(m, p).0;
+                    energy += model.rphi(ti, tj).sample(m, p).0 / r;
+                }
+            }
+        }
+        energy
+            + (0..xyz.len())
+                .map(|i| model.embedding(i, rho[i]).0)
+                .sum::<f64>()
+    }
+
+    #[test]
+    fn two_types_give_the_direct_sum_and_its_gradient_on_every_thread_count() {
+        let (xyz, types) = mixed_cluster();
+        let mask: [u8; 12] = std::array::from_fn(|i| u8::from(i % 2 == 0));
+        let pairs = mobile_list(&xyz, &[1; 12]);
+        let make = || {
+            Eam::new(
+                &xyz,
+                LENGTHS,
+                &mask,
+                &pairs,
+                two_types(types.clone()),
+                CUTOFF,
+                SKIN,
+            )
+            .unwrap()
+        };
+        let reference = two_types(types.clone());
+        let mut serial = make();
+        let mut forces = [[0.0; 3]; 12];
+        let energy = serial.evaluate(&xyz, &mut forces).unwrap();
+        let expected = direct_energy(&reference, &xyz);
+        assert!(
+            (energy - expected).abs() < 1e-12 * expected.abs().max(1.0),
+            "{energy} {expected}"
+        );
+        let h = 1e-6;
+        for i in 0..12 {
+            for k in 0..3 {
+                if mask[i] == 0 {
+                    assert_eq!(forces[i][k], 0.0);
+                    continue;
+                }
+                let mut x = xyz;
+                x[i][k] += h;
+                let upper = direct_energy(&reference, &x);
+                x[i][k] -= 2.0 * h;
+                let lower = direct_energy(&reference, &x);
+                let gradient = (upper - lower) / (2.0 * h);
+                assert!((forces[i][k] + gradient).abs() < 1e-7, "{i} {k}");
+            }
+        }
+        for threads in [2, 4, 8] {
+            let mut pooled = make();
+            pooled.set_threads(threads).unwrap();
+            let mut pooled_forces = [[0.0; 3]; 12];
+            assert_eq!(pooled.evaluate(&xyz, &mut pooled_forces).unwrap(), energy);
+            assert_eq!(pooled_forces, forces);
+        }
+    }
+
+    #[test]
+    fn one_types_tables_under_two_types_give_the_one_type_numbers() {
+        let (xyz, types) = mixed_cluster();
+        let mask: [u8; 12] = std::array::from_fn(|i| u8::from(i < 5));
+        let pairs = mobile_list(&xyz, &[1; 12]);
+        let one = two_types(vec![0; 12]);
+        // Type 1 is type 0 again: its own tables, and type 0's for every pair.
+        let twice = Model {
+            types,
+            embedding: vec![one.embedding[0].clone(), one.embedding[0].clone()],
+            density: vec![one.density[0].clone(), one.density[0].clone()],
+            rphi: vec![
+                one.rphi[0].clone(),
+                one.rphi[0].clone(),
+                one.rphi[0].clone(),
+            ],
+        };
+        let mut single = Eam::new(&xyz, LENGTHS, &mask, &pairs, one, CUTOFF, SKIN).unwrap();
+        let mut double = Eam::new(&xyz, LENGTHS, &mask, &pairs, twice, CUTOFF, SKIN).unwrap();
+        let (mut f_single, mut f_double) = ([[0.0; 3]; 12], [[0.0; 3]; 12]);
+        let mut x = xyz;
+        x[0][1] += 0.05;
+        assert_eq!(
+            single.evaluate(&x, &mut f_single).unwrap(),
+            double.evaluate(&x, &mut f_double).unwrap()
+        );
+        assert_eq!(f_single, f_double);
+    }
+
+    #[test]
+    fn create_refuses_a_type_outside_the_tables() {
+        let grid: Vec<f64> = (0..100).map(|i| i as f64 * 0.05).collect();
+        let (embedding, density) = (
+            [grid.clone(), grid.clone()].concat(),
+            [grid.clone(), grid.clone()].concat(),
+        );
+        let rphi = [grid.clone(), grid.clone(), grid.clone()].concat();
+        let mask = [1u8, 0, 0, 0];
+        for (types, ntypes, created) in [
+            ([0, 1, 1, 0], 2, true),
+            ([0, 2, 1, 0], 2, false),
+            ([0, -1, 1, 0], 2, false),
+            ([0, 0, 0, 0], 0, false),
+        ] {
+            let handle = unsafe {
+                eam_create(
+                    4,
+                    XYZ.as_ptr().cast(),
+                    LENGTHS.as_ptr(),
+                    mask.as_ptr(),
+                    types.as_ptr(),
+                    ntypes,
+                    0,
+                    ptr::null(),
+                    grid.len(),
+                    0.05,
+                    embedding.as_ptr(),
+                    grid.len(),
+                    0.05,
+                    density.as_ptr(),
+                    rphi.as_ptr(),
+                    CUTOFF,
+                    SKIN,
+                )
+            };
+            assert_eq!(!handle.is_null(), created, "{types:?} {ntypes}");
+            unsafe { eam_destroy(handle) };
+        }
+        assert_eq!(eam_abi_version(), ABI_VERSION);
     }
 
     #[test]

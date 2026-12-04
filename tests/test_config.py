@@ -34,7 +34,9 @@ _PY_ARTN = "style = py_artn\nrefine_style = py_artn\npy_artn_force_backend = rus
             {"pair_coeff": "[* * a.eam Ni, * * b.eam Ni]"},
             "a single pair_coeff",
         ),
-        (_PY_ARTN, {"pair_coeff": "* * a.eam Ni Cr"}, "one species"),
+        (_PY_ARTN, {"pair_coeff": "* * a.eam Cr Ni"}, None),
+        (_PY_ARTN, {"pair_coeff": "* * a.eam Cr NULL"}, "maps a type to NULL"),
+        (_PY_ARTN, {"pair_coeff": "* * a.eam"}, "a single pair_coeff"),
     ],
     ids=[
         "supported",
@@ -43,6 +45,8 @@ _PY_ARTN = "style = py_artn\nrefine_style = py_artn\npy_artn_force_backend = rus
         "eam_fs",
         "two_tables",
         "two_species",
+        "null_type",
+        "no_element",
     ],
 )
 def test_rust_force_backend_is_refused_when_the_input_is_read(
@@ -89,19 +93,21 @@ def test_rust_force_backend_help_says_refinement_stays_on_partn() -> None:
 @pytest.mark.parametrize(
     ("pair_coeff", "outcome"),
     [
-        ("* * missing\\Ni.eam Ni", ("missing\\Ni.eam", "Ni")),
-        ('* * "my pots/Ni.eam" Ni', ("my pots/Ni.eam", "Ni")),
+        ("* * missing\\Ni.eam Ni", ("missing\\Ni.eam", ["Ni"])),
+        ('* * "my pots/Ni.eam" Ni', ("my pots/Ni.eam", ["Ni"])),
         ("* * pots/ Ni", "ends in a path separator"),
+        ("* * NiFeCr.eam Cr Ni", ("NiFeCr.eam", ["Cr", "Ni"])),
     ],
-    ids=["backslash_kept", "quoted_space", "trailing_slash"],
+    ids=["backslash_kept", "quoted_space", "trailing_slash", "two_elements"],
 )
 def test_rust_potential_is_read_from_pair_coeff_as_lammps_reads_it(
-    pair_coeff: str, outcome: tuple[str, str] | str
+    pair_coeff: str, outcome: tuple[str, list[str]] | str
 ) -> None:
-    """The Rust backend's potential file is the word LAMMPS reads from pair_coeff.
+    """The Rust backend's potential file and elements are the words LAMMPS reads.
 
     A backslash stays (a Windows path is not a shell escape); quotes group;
-    a name ending in a path separator, a directory, is refused as LAMMPS does.
+    a name ending in a path separator, a directory, is refused as LAMMPS does;
+    the elements are every word after the file, one per atom type.
 
     Gap: the ratchet's inputs give plain POSIX paths, and lint reads no input.
     """

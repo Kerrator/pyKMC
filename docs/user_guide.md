@@ -473,8 +473,8 @@ The library is not built by default: `pip install` needs no Rust unless you ask 
    Cargo builds the crate offline (it has no dependencies) and the install puts the library,
    `libfixed_background_eam.so` (`.dylib` on macOS), into the `pykmc` package folder: the checkout's `pykmc/`
    for `pip install -e .`, the environment's `site-packages/pykmc/` for `pip install .`.
-3. Check that pyKMC loads it, with the check pyKMC makes at start-up (the library must load and export the
-   functions pyKMC calls):
+3. Check that pyKMC loads it, with the check pyKMC makes at start-up (the library must load, export the
+   functions pyKMC calls and be built from the same pyKMC revision):
 
    ```bash
    python -c "from pykmc.engine.rust_eam import missing_library_message as m; print(m() or 'Rust EAM library loads')"
@@ -487,12 +487,15 @@ Run the same install command again after updating a checkout whose `native/` fol
 pyKMC refuses an input the backend cannot run when it reads the input, before any engine starts, and names the
 reason. The backend needs:
 
-- one species, in the initial configuration and in the potential file;
+- one `pair_coeff` element per species of the initial configuration, in alphabetical order of the species (the
+  order pyKMC numbers LAMMPS types in), each one the potential file holds; each type then takes its element's
+  tables and mass from the file, as LAMMPS `pair_style eam/alloy` maps them, and FIRE gets those masses. The file
+  may hold more elements than the run uses. `NULL` is refused, as plain `eam/alloy` refuses it;
 - a well-formed setfl file in `metal` units: a `UNITS:` tag naming other units in its comment lines is refused,
   and so are conflicting tags (in a `metal` run LAMMPS's EAM reader converts a `real` file and rejects other unit
   styles; the Rust evaluator converts nothing);
 - `pair_style eam/alloy` on the search instance (`search_pair_style` if set, else `pair_style`) with one
-  `pair_coeff = * * <file> <element>`; not `eam/fs`, `hybrid` or several tables;
+  `pair_coeff = * * <file> <element> ...`; not `eam/fs`, `hybrid` or several tables;
 - an orthorhombic cell, periodic along x, y and z, with the potential's cutoff plus 0.5 Å under half its shortest
   edge;
 - one MPI rank per session: launch `n_sessions + 1` ranks, e.g. `mpirun -n 8` for `n_sessions = 7`;

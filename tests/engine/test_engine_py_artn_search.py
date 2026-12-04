@@ -233,8 +233,8 @@ class TestPyArtnSearchAVSerial:
         if backend == "rust":
             rust_query = PyArtnSearchExtension._rust_query
 
-            def recording(self, *args):  # noqa: ANN001, ANN002, ANN202
-                built.append(rust_query(self, *args))
+            def recording(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+                built.append(rust_query(self, *args, **kwargs))
                 return built[-1]
 
             monkeypatch.setattr(PyArtnSearchExtension, "_rust_query", recording)

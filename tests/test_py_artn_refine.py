@@ -1302,7 +1302,7 @@ def test_the_rust_refinement_fails_on_a_non_finite_start_energy(
     """
 
     class Query:
-        mass_amu = 1.0
+        masses = np.ones(4)
 
         def __call__(self, x: np.ndarray) -> tuple[float, np.ndarray]:
             energy, forces = curved_valley(x)

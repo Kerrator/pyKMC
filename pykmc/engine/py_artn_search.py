@@ -312,7 +312,7 @@ class PyArtnSearchExtension(DimerSearchExtension):
                     query,
                     delr_sad_thr=delr_sad_thr,
                     minimum=positions,
-                    masses=np.full(len(positions), query.mass_amu),
+                    masses=query.masses,
                     **refine_options,
                 )
         elif multi_rank:
@@ -391,7 +391,8 @@ class PyArtnSearchExtension(DimerSearchExtension):
         """Run one Python ARTn search on the Rust EAM evaluator (``force_backend``).
 
         The full cell, the atoms outside ``movable`` held as a fixed background.
-        FIRE gets the potential file's mass, as LAMMPS sets it from the file.
+        FIRE gets each atom's mass from the potential file, as LAMMPS
+        ``pair_style eam/alloy`` sets each type's.
         With ``av_radii`` the search runs on the active volume instead, as
         :meth:`_av_search` runs it.
         """
@@ -422,7 +423,7 @@ class PyArtnSearchExtension(DimerSearchExtension):
                 central_atom,
                 seed,
                 query,
-                masses=np.full(len(positions), query.mass_amu),
+                masses=query.masses,
                 **options,
             )
 
@@ -432,12 +433,17 @@ class PyArtnSearchExtension(DimerSearchExtension):
         pbc: list[bool] | np.ndarray,
         types: list[str] | np.ndarray,
         mask: np.ndarray,
+        species: Optional[list[str]] = None,
     ) -> Any:
-        """Return a Rust EAM evaluator of the worker's search potential."""
+        """Return a Rust EAM evaluator of the worker's search potential.
+
+        ``species``: every species of the simulation, when ``types`` is a
+        region that may miss one (:class:`~pykmc.engine.rust_eam.FixedBackgroundEAM`).
+        """
         from .rust_eam import FixedBackgroundEAM
 
         return FixedBackgroundEAM.from_config(
-            self.engine.config, cell, pbc, types, mask
+            self.engine.config, cell, pbc, types, mask, species=species
         )
 
     def _av_search(
@@ -703,7 +709,9 @@ class PyArtnSearchExtension(DimerSearchExtension):
         terms hold whenever the core calls it; were a background atom moved,
         the evaluator would rebuild from the positions it is given. Buffer
         forces are computed, since buffer atoms move, then zeroed as LAMMPS's
-        ``setforce`` zeroes them. FIRE gets the potential file's mass.
+        ``setforce`` zeroes them. FIRE gets each atom's mass from the
+        potential file. The atom types follow the full system's species, which
+        the active volume may not all hold.
         """
         if not rust:
             yield (
@@ -711,7 +719,13 @@ class PyArtnSearchExtension(DimerSearchExtension):
                 self._instance_masses(),
             )
             return
-        evaluator = self._rust_query(cell, pbc, np.asarray(types)[atom_map], core_mask)
+        evaluator = self._rust_query(
+            cell,
+            pbc,
+            np.asarray(types)[atom_map],
+            core_mask,
+            species=sorted(set(types)),
+        )
         with closing(evaluator):
 
             def query(x: np.ndarray) -> tuple[float, np.ndarray]:
@@ -719,7 +733,7 @@ class PyArtnSearchExtension(DimerSearchExtension):
                 forces[zero_force] = 0.0
                 return energy, forces
 
-            yield query, np.full(len(atom_map), evaluator.mass_amu)
+            yield query, evaluator.masses
 
     def _instance_masses(self) -> np.ndarray:
         """Return each atom's mass on the serial instance, amu, in pyKMC order."""

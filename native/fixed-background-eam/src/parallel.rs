@@ -2,22 +2,12 @@
 //! Knot interpolation and force evaluation run on those workers. The calling
 //! thread waits for every reply before reducing in the original neighbor order.
 
-use super::{norm_sq, positive, subtract, Pair, Table, Vec3, INVALID, NON_FINITE};
+use super::{sample_pair, Model, Pair, Value, Vec3, INVALID};
 use std::{
     mem,
     sync::{mpsc, Arc},
     thread::{self, JoinHandle},
 };
-
-pub(super) struct Value {
-    pub i: usize,
-    pub j: usize,
-    pub vector: Vec3, // direction on the first pass, force on i on the second
-    pub rho: f64,
-    pub phi: f64,
-    density_derivative: f64,
-    pair_derivative: f64,
-}
 
 enum Job {
     Sample(
@@ -55,37 +45,14 @@ fn sample_pairs(
     pairs: &[Pair],
     displacement: &[Vec3],
     cutoff_sq: f64,
-    density: &Table,
-    rphi: &Table,
+    model: &Model,
     values: &mut Vec<Value>,
 ) -> Result<(), i32> {
     values.clear();
     for pair in pairs {
-        let (i, j) = (pair.i, pair.j);
-        let dd = subtract(displacement[i], displacement[j]);
-        let d = std::array::from_fn(|k| pair.initial_separation[k] + dd[k]);
-        let rsq = norm_sq(d);
-        if rsq >= cutoff_sq {
-            continue;
+        if let Some(value) = sample_pair(pair, displacement, cutoff_sq, model)? {
+            values.push(value);
         }
-        if !positive(rsq) {
-            return Err(NON_FINITE);
-        }
-        let r = rsq.sqrt();
-        let inverse = 1.0 / r;
-        let (index, p) = density.interval(r);
-        let (rho, density_derivative) = density.sample(index, p);
-        let (rphi_value, rphi_derivative) = rphi.sample(index, p);
-        let phi = rphi_value * inverse;
-        values.push(Value {
-            i,
-            j,
-            vector: d.map(|x| x * inverse),
-            rho,
-            phi,
-            density_derivative,
-            pair_derivative: rphi_derivative * inverse - phi * inverse,
-        });
     }
     Ok(())
 }
@@ -95,8 +62,7 @@ impl Worker {
         index: usize,
         pair_capacity: usize,
         cutoff_sq: f64,
-        density: Arc<Table>,
-        rphi: Arc<Table>,
+        model: Arc<Model>,
     ) -> Result<Self, i32> {
         let (send, jobs) = mpsc::channel::<Job>();
         let (complete, receive) = mpsc::channel();
@@ -109,21 +75,13 @@ impl Worker {
                     // has exclusive access again, without copying a full geometry.
                     let reply = match job {
                         Job::Sample(pairs, range, x, mut values) => {
-                            let status = sample_pairs(
-                                &pairs[range],
-                                &x,
-                                cutoff_sq,
-                                &density,
-                                &rphi,
-                                &mut values,
-                            );
+                            let status =
+                                sample_pairs(&pairs[range], &x, cutoff_sq, &model, &mut values);
                             Reply { values, status }
                         }
                         Job::Forces(fp, mut values) => {
                             for v in &mut values {
-                                let multiplier = -(fp[v.i] * v.density_derivative
-                                    + fp[v.j] * v.density_derivative
-                                    + v.pair_derivative);
+                                let multiplier = v.multiplier(&fp);
                                 for k in 0..3 {
                                     v.vector[k] *= multiplier;
                                 }
@@ -159,8 +117,7 @@ impl ForcePool {
         count: usize,
         pair_count: usize,
         cutoff_sq: f64,
-        density: &Arc<Table>,
-        rphi: &Arc<Table>,
+        model: &Arc<Model>,
     ) -> Result<Self, i32> {
         let mut workers = Vec::with_capacity(count);
         // Exact balanced partition: 9 pairs and 8 workers gives 2,1,1,...,1.
@@ -170,8 +127,7 @@ impl ForcePool {
                 id,
                 width + usize::from(id < remainder),
                 cutoff_sq,
-                Arc::clone(density),
-                Arc::clone(rphi),
+                Arc::clone(model),
             )?);
         }
         Ok(Self { workers })
