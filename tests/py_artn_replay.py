@@ -63,7 +63,7 @@ import math
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
 
 import numpy as np
 
@@ -874,7 +874,272 @@ def check_search(rec: dict, tolerance: float = TOLERANCE) -> SearchCheck:
     return SearchCheck(rec, report)
 
 
+def load_refine_recording(path: Path) -> dict:
+    """Read one attempt of a recorded pARTn refinement (``<run>_aK.npz``).
+
+    Issue R03 recorded pyKMC's ``partn_refine`` on the active volume (AV),
+    one file per attempt, in issue 02's layout plus the refinement keys. The
+    parameters are the ``r_*`` fields pyKMC passes (``partn_refine``), and the
+    core stops at the saddle (``lpush_final = .false.``). From attempt 2 the
+    first Lanczos vector is the eigenvector pARTn carried from the attempt
+    before, and the first perpendicular relaxation runs with the ``nperp``
+    pARTn held then (-1).
+    """
+    z = np.load(path, allow_pickle=False)
+    meta = json.loads(str(z["meta_json"]))
+    cols = meta["scalars"]
+    s_in, s_out = z["scalars_in"], z["scalars_out"]
+    config = meta["conditions"]["partn_config"]
+    attempt = int(z["attempt"])
+    codes = s_out[:, cols.index("partn_disp_code")]
+    params = dict(
+        push_mode=config["r_push_mode"],
+        push_step_size=config["r_push_step_size"],
+        ninit=config["r_ninit"],
+        lanczos_min_size=config["r_lanczos_min_size"],
+        lanczos_max_size=config["r_lanczos_max_size"],
+        lanczos_disp=config["r_lanczos_disp"],
+        lanczos_eval_conv_thr=config["r_lanczos_eval_conv_thr"],
+        eigval_thr=config["r_eigval_thr"],
+        eigen_step_size=config["r_eigen_step_size"],
+        nsmooth=config["r_nsmooth"],
+        alpha_mix_cr=config["r_alpha_mix_cr"],
+        nnewchance=config["r_nnewchance"],
+        nperp=config["r_nperp"],
+        nperp_limitation=config["r_nperp_limitation"],
+        forc_thr=config["r_forc_thr"],
+        # partn_refine never sets converge_property: pARTn's default.
+        convergence_property="maxval",
+        nevalf_max=config["r_nevalf_max"],
+        dmax=config["r_dmax"],
+        stop_at_saddle=True,
+        nperp_start=int(z["nperp_start"]),
+        # From attempt 2 pARTn's clean_artn has zeroed old_lanczos_vec.
+        zero_old_lanczos_vec=attempt > 1,
+    )
+    if config["push_mode"] == "rad":  # partn_refine's rule (lammps.py:766)
+        params["push_dist_thr"] = config["r_push_dist_thr"]
+    # pARTn's list holds -1 in slot 1 once an attempt with nperp = -1 has
+    # ended its first relaxation out of the basin; the core writes the same -1
+    # there at that point, and reads slot 1 earlier only in the basin.
+    limits = py_artn.perp_limits(params["nperp"], params["nperp_limitation"])
+    held = [int(n) for n in z["nperp_limitation_start"]]
+    if held[1:] != limits[1:] or held[0] not in (limits[0], params["nperp_start"]):
+        raise ValueError(f"nperp list {limits} against pARTn's {held}")
+    av_idx = z["av_idx"]
+    central = int(np.searchsorted(av_idx, meta["central_atom_full_index"]))
+    if av_idx[central] != meta["central_atom_full_index"]:
+        raise ValueError("the central atom is not in the active volume")
+    for kind, name, value in meta.get("sets", ()):
+        # The fixture keeps pARTn's set calls: each must be the value used here.
+        expected = central + 1 if name == "push_ids" else params.get(name)
+        if name == "push_ids":
+            value = value[0]
+        if kind == "set" and name in (*params, "push_ids") and value != expected:
+            raise ValueError(f"pARTn's {name} was {value!r}, the replay's {expected!r}")
+    n_atoms = z["movable"].shape[0]
+    first = z["carried_eigenvec"] if attempt > 1 else z["draw_first_lanczos_vector"]
+    has_eigenvec = "eigenvec" in z.files
+    result = meta["attempt_result"]
+    return dict(
+        search=f"{meta['tag'].removesuffix('-on')} a{attempt}",
+        attempt=attempt,
+        x=z["x"],
+        f=z["f"],
+        v_in=z["v_in"],
+        energy=s_in[:, cols.index("energy")],
+        fire_dt=s_in[:, cols.index("fire_dt")],
+        fire_alpha=s_in[:, cols.index("fire_alpha")],
+        block_out=[DISP_CODES.get(int(c)) if np.isfinite(c) else None for c in codes],
+        eigval=s_out[:, cols.index("partn_eigval_step")],
+        in_lanczos=_flag(s_out[:, cols.index("partn_flags")], meta, "llanczos"),
+        eigenvec=z["eigenvec"] if has_eigenvec else None,
+        eigenvec_index=z["eigenvec_index"] if has_eigenvec else None,
+        partn_step=z["partn_step"],
+        repeat=z["repeat"],
+        kind=z["kind"],
+        initial_push=z["draw_initial_push"] * B2A,
+        first_lanczos_vector=first,
+        new_chance_pushes=[push * B2A for push in z["draw_new_chance_push"]],
+        partn=result,
+        tau_init=z["partn_tau_init"],
+        tau_sad=z["partn_tau_sad"] if result["has_sad"] else None,
+        movable=z["movable"],
+        cell=z["cell"],
+        pbc=z["pbc"],
+        central_atom=central,
+        masses=np.full(n_atoms, FE_MASS),
+        params=params,
+        delr_sad_thr=config["r_delr_sad_thr"],
+    )
+
+
+@dataclass
+class RefineCheck:
+    """One refinement attempt replayed to pARTn's saddle or failure."""
+
+    rec: dict = field(repr=False)
+    report: ReplayReport
+
+    @property
+    def calls(self) -> int:
+        """Count pARTn's steps in the attempt (``partn_step >= 0``)."""
+        return int(np.count_nonzero(self.rec["partn_step"] >= 0))
+
+    def saddle(self) -> Optional[EndpointDiff]:
+        """Compare the core's saddle with pARTn's: positions, energy, ``delr_sad``."""
+        r, rec = self.report.result, self.rec
+        if r is None or r.saddle_positions is None or rec["tau_sad"] is None:
+            return None
+        offset = _minimum_image(
+            r.saddle_positions - rec["tau_init"], rec["cell"], rec["pbc"]
+        )
+        delta = _minimum_image(
+            r.saddle_positions - rec["tau_sad"], rec["cell"], rec["pbc"]
+        )
+        return EndpointDiff(
+            float(np.max(np.abs(delta))),
+            abs(r.e_saddle - rec["partn"]["etot_sad"]),
+            abs(r.delr_sad - rec["partn"]["delr_sad"]),
+            abs(r.delr_sad - float(np.linalg.norm(offset))),
+        )
+
+    def problems(self) -> list:
+        """Why the attempt does not match pARTn's; empty if it does."""
+        report, rec, partn = self.report, self.rec, self.rec["partn"]
+        found = [] if report.passed else [report.describe()]
+        if report.next_move is not None:
+            found.append(f"the core went on to {report.next_move}")
+        start = rec["x"][np.flatnonzero(rec["partn_step"] >= 0)[0]]
+        if not np.array_equal(start, rec["tau_init"]):
+            found.append("the first step is not pARTn's tau_init")
+        r = report.result
+        if r is None:
+            return found + [f"the core did not return a result ({report.end})"]
+        if r.force_calls_total != self.calls or r.force_calls_saddle != self.calls:
+            found.append(
+                f"force calls {r.force_calls_total} (to the end {r.force_calls_saddle}), "
+                f"pARTn's steps {self.calls}"
+            )
+        if r.e_start is None or not abs(r.e_start - partn["etot_init"]) <= 1e-9:
+            found.append("the start energy differs")
+        if not partn["has_sad"]:
+            if r.reason != partn_failure_reason(rec):
+                found.append(
+                    f"core ends with {r.reason}, pARTn with {partn_failure_reason(rec)}"
+                )
+            return found
+        if not r.success:
+            return found + [f"the core failed: {r.reason}"]
+        d = self.saddle()
+        n = r.saddle_positions.size
+        if d is None or not (
+            d.position <= report.tolerance
+            and d.energy <= 1e-9
+            and d.displacement <= math.sqrt(n) * report.tolerance
+            and d.distance_from_geometry <= report.tolerance
+        ):
+            found.append(f"saddle: {d}")
+        bound = 5e-10 * max(abs(partn["eigval_sad"]), py_artn._CURVATURE_FLOOR)
+        if r.curvature is None or not abs(r.curvature - partn["eigval_sad"]) <= bound:
+            found.append(
+                f"saddle eigenvalue {r.curvature} against {partn['eigval_sad']}"
+            )
+        return found
+
+
+def check_refine(rec: dict, tolerance: float = TOLERANCE) -> RefineCheck:
+    """Replay a refinement attempt to pARTn's saddle or failure, every step."""
+    return RefineCheck(rec, replay(rec, tolerance, last_step=climb_end(rec)))
+
+
+def replay_refinement(
+    recs: Sequence[dict],
+    tolerance: float = TOLERANCE,
+    delr_sad_thr: Optional[float] = None,
+) -> tuple[py_artn.RefineResult, list]:
+    """Run :func:`pykmc.py_artn.py_artn_refine` on a refinement's recorded attempts.
+
+    Each attempt gets its recorded draws, first Lanczos vector and ``nperp``
+    through ``attempt_options``, and the callback returns the attempt's
+    recorded forces at each of pARTn's steps. Returns the result and, per
+    attempt, the steps taken and the largest position difference (Å); a
+    position past ``tolerance`` or a step past the recording ends the
+    refinement with a non-finite energy. ``delr_sad_thr`` defaults to the
+    first attempt's ``r_delr_sad_thr``.
+    """
+    keys = ("stop_at_saddle", "nperp_start", "zero_old_lanczos_vec")
+    options = {k: v for k, v in recs[0]["params"].items() if k not in keys}
+    if any(
+        {k: v for k, v in rec["params"].items() if k not in keys} != options
+        for rec in recs
+    ):
+        raise ValueError("the attempts' parameters differ")
+    per_attempt = [
+        dict(
+            initial_push=rec["initial_push"],
+            first_lanczos_vector=rec["first_lanczos_vector"],
+            new_chance_pushes=rec["new_chance_pushes"],
+            nperp_start=rec["params"]["nperp_start"],
+            zero_old_lanczos_vec=rec["params"]["zero_old_lanczos_vec"],
+        )
+        for rec in recs
+    ]
+    seen = [[0, 0.0] for _ in recs]  # steps, largest position difference
+    current = [-1]
+
+    def forces(x: np.ndarray) -> tuple:
+        if current[0] < 0 or seen[current[0]][0] >= np.count_nonzero(
+            recs[current[0]]["partn_step"] >= 0
+        ):
+            current[0] += 1  # the next attempt starts
+        rec, done = recs[current[0]], seen[current[0]]
+        e = int(np.flatnonzero(rec["partn_step"] >= 0)[done[0]])
+        diff = _minimum_image(x - rec["x"][e], rec["cell"], rec["pbc"])
+        done[0] += 1
+        done[1] = max(done[1], float(np.max(np.abs(diff))))
+        if not done[1] <= tolerance:
+            return math.nan, np.zeros_like(x)
+        return float(rec["energy"][e]), rec["f"][e]
+
+    def callback(x: np.ndarray) -> tuple:
+        try:
+            return forces(x)
+        except IndexError:  # past the last recording
+            return math.nan, np.zeros_like(x)
+
+    rec = recs[0]
+    result = py_artn.py_artn_refine(
+        rec["x"][np.flatnonzero(rec["partn_step"] >= 0)[0]],
+        rec["cell"],
+        rec["pbc"],
+        rec["movable"],
+        rec["central_atom"],
+        [0] * len(recs),
+        callback,
+        delr_sad_thr=rec["delr_sad_thr"] if delr_sad_thr is None else delr_sad_thr,
+        e_start=float(rec["partn"]["etot_init"]),
+        attempt_options=per_attempt,
+        masses=rec["masses"],
+        **options,
+    )
+    return result, seen
+
+
 def _main(folder: str) -> None:
+    for path in sorted(Path(folder).glob("*_a[0-9]*.npz")):
+        check = check_refine(load_refine_recording(path))
+        r = check.report.result
+        d = check.saddle()
+        print(
+            f"{check.report.describe()}; calls {None if r is None else r.force_calls_total}"
+            f"/{check.calls}; {check.problems() or 'matches'}"
+            + (
+                f"; saddle {d.position:.1e} A, {d.energy:.1e} eV, delr {d.displacement:.1e} A"
+                if d
+                else ""
+            )
+        )
     for path in sorted(Path(folder).glob("search*.npz")):
         rec = load_recording(path)
         report = replay(rec)
