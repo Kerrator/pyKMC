@@ -639,8 +639,8 @@ SEARCH_KEYS = (
     "search_not_stored_unmatched",
     "search_not_stored_not_finite",
 )
-# Counts written only when not zero, whatever the settings, so a run with none
-# keeps the step record it had before they existed
+# Counts written only when not zero (the search ones only with `search`), so a
+# run with none keeps the step record it had before they existed
 WHEN_NONZERO = ("not_stored_not_finite", "search_not_stored_not_finite")
 
 
@@ -1912,7 +1912,7 @@ class EventCache:
             # atoms out of line with the centre): served as they stand only.
             info["entries_without_turns"] = sum(self.without_turns.values())
         for key in WHEN_NONZERO:
-            if self.counts[key]:
+            if key not in SEARCH_KEYS and self.counts[key]:
                 # Events refused for a NaN or inf position, displacement or barrier
                 info[key] = int(self.counts[key])
         info["entries"] = len(self)
@@ -1934,6 +1934,10 @@ class EventCache:
                     if key not in WHEN_NONZERO
                 }
             )
+            for key in WHEN_NONZERO:
+                if key in SEARCH_KEYS and self.counts[key]:
+                    # Searches refused for a NaN or inf value
+                    info[key] = int(self.counts[key])
             errors = [e for _, _, e, source in self.audit_errors if source == "search"]
             if errors:
                 info["worst_search_audit_error"] = max(errors)

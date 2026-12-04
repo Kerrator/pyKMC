@@ -478,10 +478,10 @@ class Refinement:
     def _take_searches(self) -> None:
         """Take the step's event searches from the cache, by move atom (`[EventCache] search`).
 
-        A search is dropped, and counted once, when the active volume is on
-        and it is not centred on its move atom (``centre``), or when its
-        minima, saddle or barrier hold a value that is not finite
-        (``not_finite``). A NaN compares False with every tolerance, so such a
+        A search is dropped, and counted once, when its minima, saddle or
+        barrier hold a value that is not finite (``not_finite``, whatever its
+        centre), or else when the active volume is on and it is not centred on
+        its move atom (``centre``). A NaN compares False with every tolerance, so such a
         search would pass the copy checks of :meth:`_store_searched`, claim a
         copy, and be offered with the copy's finite displacements; dropped
         here, it never claims one.
@@ -491,14 +491,6 @@ class Refinement:
             return
         search_events, self.event_cache.searched = self.event_cache.searched, []
         for event in search_events:
-            if (
-                self.config.eventsearch.active_volume
-                and event.central_atom_index != event.move_atom_index
-            ):
-                # Its active volume is not the one a refinement of the move
-                # atom has, so its barrier is not that refinement's.
-                self.event_cache.search_not_stored("centre")
-                continue
             if not _finite(
                 event.min1_positions,
                 event.min2_positions,
@@ -506,6 +498,14 @@ class Refinement:
                 event.dE_forward,
             ):
                 self.event_cache.search_not_stored("not_finite")
+                continue
+            if (
+                self.config.eventsearch.active_volume
+                and event.central_atom_index != event.move_atom_index
+            ):
+                # Its active volume is not the one a refinement of the move
+                # atom has, so its barrier is not that refinement's.
+                self.event_cache.search_not_stored("centre")
                 continue
             self._searched.setdefault(int(event.move_atom_index), []).append(
                 SimpleNamespace(event=event, used=False)

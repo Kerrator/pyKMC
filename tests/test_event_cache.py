@@ -606,9 +606,10 @@ def test_a_value_that_is_not_finite_is_a_miss_and_is_not_stored(
     The site is the stored sphere itself (a hit) with one value broken. A
     NaN compared with a tolerance is False, so a NaN final-displacement
     error passed the `COPY_ATOL` check and the broken site was a hit. The
-    refused stores are counted in `not_stored_not_finite`, and a refused
-    search's in `search_not_stored_not_finite`, even with `search` off; the
-    step's counts leave each out while it is zero.
+    refused stores are counted in `not_stored_not_finite`, which the step's
+    counts leave out while it is zero. A refused search's
+    `search_not_stored_not_finite` is written only with `search` on, so with
+    it off (here) the step's counts have no search key.
 
     Gap: no examples-ratchet cell produces a NaN or inf; nothing else feeds
     one to the cache.
@@ -643,8 +644,7 @@ def test_a_value_that_is_not_finite_is_a_miss_and_is_not_stored(
         )
     info = cache.take_step_info()
     assert (info["not_stored_not_finite"], info["stored"], info["entries"]) == (2, 0, 1)
-    # `search` is off: only the count that is not zero is written
-    assert (info["search_not_stored_not_finite"], "search_stored" in info) == (1, False)
+    assert not any(key.startswith("search_") for key in info)  # `search` is off
     assert 8 not in cache.entries and 9 not in cache.entries
 
 

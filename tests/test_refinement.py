@@ -13,12 +13,13 @@ A = 2.5  # simple cubic lattice parameter, A
 CELLS = 6  # 6 x 6 x 6 cells: 216 atoms, 15 A
 
 
+@pytest.mark.parametrize("active_volume", [False, True], ids=["av_off", "av_on"])
 @pytest.mark.parametrize("bad", [np.nan, np.inf], ids=["nan", "inf"])
 @pytest.mark.parametrize(
     "where", ["min1_positions", "min2_positions", "saddle_positions", "dE_forward"]
 )
 def test_a_search_with_a_value_that_is_not_finite_claims_no_copy_and_is_not_stored(
-    where: str, bad: float
+    where: str, bad: float, active_volume: bool
 ) -> None:
     """With `[EventCache] search`, a search whose minima, saddle or barrier hold a NaN or inf is counted `not_finite` once, stored nowhere, and claims no copy.
 
@@ -28,7 +29,10 @@ def test_a_search_with_a_value_that_is_not_finite_claims_no_copy_and_is_not_stor
     checks, claim the copy (`used`), and be offered with the copy's finite
     displacements (stored), or count as `unmatched`. Now it is dropped when
     handed over: the finite search is the only one left to claim the copy,
-    and is stored. The search counts add up to the two handed over.
+    and is stored. With the active volume on, two more searches centred on
+    another atom are handed over: the broken one is still `not_finite`
+    (not `centre`), the finite one `centre`. The search counts add up to the
+    searches handed over.
 
     Gap: no examples-ratchet cell produces a NaN or inf; nothing else feeds
     one to a search.
@@ -52,13 +56,15 @@ def test_a_search_with_a_value_that_is_not_finite_claims_no_copy_and_is_not_stor
     )
     config = SimpleNamespace(
         eventsearch=SimpleNamespace(
-            active_volume=False, refined_energy_thr=0.05, refine_style="partn"
+            active_volume=active_volume,
+            refined_energy_thr=0.05,
+            refine_style="partn",
         )
     )
     system = SimpleNamespace(cell=cell, types=types)
     refinement = Refinement(config, None, system, None, None, None, event_cache=cache)  # type: ignore[arg-type]
 
-    def search(broken: bool) -> SimpleNamespace:
+    def search(broken: bool, central: int = atom) -> SimpleNamespace:
         values = {
             "min1_positions": positions.copy(),
             "min2_positions": positions.copy(),
@@ -71,9 +77,15 @@ def test_a_search_with_a_value_that_is_not_finite_claims_no_copy_and_is_not_stor
             values["dE_forward"] = bad
         elif broken:
             values[where][atom, 0] = bad
-        return SimpleNamespace(move_atom_index=atom, central_atom_index=atom, **values)
+        return SimpleNamespace(
+            move_atom_index=atom, central_atom_index=central, **values
+        )
 
-    cache.searched = [search(broken=True), search(broken=False)]
+    searches = [search(broken=True), search(broken=False)]
+    if active_volume:
+        other = int(neighbors[neighbors != atom][0])
+        searches += [search(True, central=other), search(False, central=other)]
+    cache.searched = list(searches)
     refinement._take_searches()
     assert [s.used for s in refinement._searched[atom]] == [False]
     copy_final = np.zeros((len(neighbors), 3))
@@ -90,11 +102,17 @@ def test_a_search_with_a_value_that_is_not_finite_claims_no_copy_and_is_not_stor
     assert [s.used for s in refinement._searched[atom]] == [True]
 
     info = cache.take_step_info()
-    assert (info["search_not_stored_not_finite"], info["search_stored"]) == (1, 1)
-    assert info["search_not_stored_unmatched"] == 0
+    assert (info["search_not_stored_not_finite"], info["search_stored"]) == (
+        1 + active_volume,
+        1,
+    )
+    assert (info["search_not_stored_centre"], info["search_not_stored_unmatched"]) == (
+        int(active_volume),
+        0,
+    )
     stored = cache.entries[7]
     assert len(stored) == 1 and stored[0].barrier == 0.65
     counted = info["search_stored"] + sum(
         n for key, n in info.items() if key.startswith("search_not_stored_")
     )
-    assert counted == 2
+    assert counted == len(searches)
