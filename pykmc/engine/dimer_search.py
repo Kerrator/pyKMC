@@ -28,7 +28,7 @@ from ..config import (
     validate_dimer_eam_style,
     validate_dimer_neighbor_reuse,
 )
-from ..dimer import DimerResult, _wrap
+from ..dimer import DimerResult, _minimum_image, _wrap
 from ..dimer import dimer_search as run_dimer
 from .base import Engine, EngineExtension
 from .dimer_forces import configure_neighbor_reuse, dimer_force_query
@@ -155,6 +155,59 @@ class DimerSearchExtension(EngineExtension):
             seed,
             {"remove_translation": True, **(options or {})},
         )
+
+    def dimer_search_volume(
+        self,
+        positions: np.ndarray,
+        types: list[str] | np.ndarray,
+        cell: Cell | np.ndarray,
+        pbc: list[bool] | np.ndarray,
+        movable: list[int] | np.ndarray,
+        starts: list[tuple[int, int]],
+        options: Mapping[str, Any],
+    ) -> Optional[list[DimerResult]]:
+        """Search one volume in request order, with its previous saddle displacements.
+
+        A history entry requires a first-order saddle and successful endpoint
+        relaxations. Rank zero applies the ordinary event acceptance rules to
+        each returned result. Other volumes can run on independent workers.
+        """
+        if self.engine.comm is not None and self.engine.comm.Get_rank() != 0:
+            return None
+        active = _movable_mask(movable, len(positions))
+        history: list[np.ndarray] = []
+        barriers: list[float] = []
+        results = []
+        for centre, seed in starts:
+            result = self.dimer_search(
+                positions,
+                types,
+                cell,
+                pbc,
+                movable,
+                centre,
+                seed,
+                {**options, "known_saddles": tuple(history)},
+            )
+            assert result is not None
+            results.append(result)
+            if result.success:
+                assert result.saddle_positions is not None
+                assert result.e_start is not None and result.e_saddle is not None
+                disp = _minimum_image(
+                    result.saddle_positions[active] - positions[active],
+                    np.asarray(cell),
+                    np.asarray(pbc),
+                )
+                barrier = result.e_saddle - result.e_start
+                # SEAKMC within-AV defaults EnTol4AVSP (eV), Tol4AVSP (Å).
+                if not any(
+                    abs(barrier - e) < 0.1 and np.max(np.abs(disp - d)) < 0.1
+                    for e, d in zip(barriers, history, strict=True)
+                ):
+                    barriers.append(barrier)
+                    history.append(disp)
+        return results
 
     def _search(
         self,

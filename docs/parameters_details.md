@@ -544,6 +544,18 @@
   <details><summary>Description</summary>
   Dynamic active volume (SEAKMC, Liang and Xu 2023): while the dimer climbs out of the basin, its direction is weighted atom by atom towards the atoms that move most. It never adds or removes atoms, and it is separate from `[Control] active_volume`.
   </details>
+- **`angle_check`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  Stop a dimer search whose displacement points towards a saddle already found from the same state and movable atom set.
+  </details>
+- **`angle_cut`** : `float`, default = `2.0`
+  <details><summary>Description</summary>
+  Strict angular threshold in degrees for the dimer angle check.
+  </details>
+- **`angle_check_steps`** : `int`, default = `50`
+  <details><summary>Description</summary>
+  Check the displacement on each multiple of this many translations after the initial convergence delay. The Fe loop uses 20.
+  </details>
 - **`dav_ras_ratio`** : `float`, optional
   <details><summary>Description</summary>
   With DAV enabled, also weight the direction by initial distance rank in the active volume (SEAKMC LOGVNRAS). The value sets the midpoint of the rank sigmoid, measured from the outermost atom toward the centre. Omit for ordinary LOGN weighting. The Fe loop benchmark uses 0.3.

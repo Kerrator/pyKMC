@@ -359,6 +359,23 @@ class DimerConfig(BaseModel):
         "most. It never adds or removes atoms, and it is separate from "
         "`[Control] active_volume`.",
     )
+    angle_check: bool = Field(
+        default=False,
+        description="Stop a dimer search whose displacement points towards a "
+        "saddle already found from the same state and movable atom set.",
+    )
+    angle_cut: float = Field(
+        default=2.0,
+        gt=0,
+        le=180,
+        description="Strict angular threshold in degrees for the dimer angle check.",
+    )
+    angle_check_steps: int = Field(
+        default=50,
+        ge=1,
+        description="Check the displacement on each multiple of this many translations "
+        "after the initial convergence delay. The Fe loop uses 20.",
+    )
     dav_ras_ratio: Optional[float] = Field(
         default=None,
         ge=0.0,

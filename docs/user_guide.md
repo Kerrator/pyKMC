@@ -333,6 +333,18 @@ start_radius = 3.0
 - `dav` : SEAKMC's dynamic active volume (Liang and Xu 2023), on by default. While the dimer climbs out of the
   basin, its direction is weighted atom by atom towards the atoms that move most. The weights come from the movable
   atoms only; DAV never adds or removes atoms and is separate from `active_volume` in `[Control]`.
+- Set `angle_check = True` to abandon repeated search directions in one active volume. Every
+  `angle_check_steps` translations (default 50, Fe loop 20), the search compares each sampled
+  displacement from the initial minimum to earlier saddle displacements. A signed angle strictly
+  below `angle_cut` (default 2 degrees) stops the search with `known_saddle`. Opposite directions
+  have an angle of 180 degrees. The initial convergence delay also applies.
+  Requests from one state with the same movable atoms run in seed-request order on one worker;
+  separate volumes can run concurrently. A different local push centre can share the same volume.
+  A new KMC search batch starts with empty history. A first-order saddle with two relaxed endpoints
+  enters the history before event-table filtering, including a disconnected endpoint pair.
+  Two candidates within 0.1 eV in barrier and 0.1 Å in every displacement component contribute one
+  history entry. These are SEAKMC's default within-volume tolerances. SEAKMC can apply additional
+  catalogue screening from its input. The ordinary pyKMC event table still evaluates every result.
 - Set `dav_ras_ratio = 0.3` to use the Fe-loop benchmark's LOGVNRAS weighting. Each movable
   atom receives the smaller of its mode-amplitude weight and a sigmoid of its initial distance
   rank. The ratio gives the midpoint from the outermost atom toward the centre. Leaving it

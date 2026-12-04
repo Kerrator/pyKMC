@@ -81,7 +81,7 @@ Changes from SEAKMC:
 - the push-off is a fixed distance along the mode, and both sides are
   relaxed with FIRE through the same callback;
 - SEAKMC's TransHorizon rule, rotation conjugate gradient (unreachable there),
-  step decay, angle check and preloaded starts are not ported.
+  step decay and preloaded starts are not ported.
 
 Dynamic active volume (DAV, Liang and Xu 2023), on by default (``dav``): while
 the dimer climbs out of the basin, each rotation's new mode is multiplied atom
@@ -186,6 +186,8 @@ class DimerResult(NamedTuple):
         movable atom to draw the starting direction on, or nothing left of the
         direction once translation is removed), ``"zero_force"`` (the
         effective force gives no direction to move), ``"max_iterations"``,
+        ``"known_saddle"`` (the angle check found a previous saddle direction),
+        ``"displacement_limit"`` (the optional checkpoint norm limit),
         ``"positive_curvature"`` (the force converged where the lowest
         curvature is not negative), ``"higher_order_saddle"`` (a second
         curvature is negative too), ``"saddle_order_unverified"`` (the
@@ -251,6 +253,10 @@ class DimerResult(NamedTuple):
     delr_sad: Optional[float] = None
 
 
+class _AngleStop(Exception):
+    """An angle checkpoint stopped this search."""
+
+
 class _NonFiniteForce(Exception):
     """The callback returned a non-finite energy or force."""
 
@@ -277,6 +283,11 @@ def dimer_search(
     min_translations: int = 5,
     remove_translation: bool = False,
     dav: bool = True,
+    angle_check: bool = False,
+    angle_cut: float = 2.0,
+    angle_check_steps: int = 50,
+    known_saddles: tuple[np.ndarray, ...] = (),
+    angle_max_displacement: Optional[float] = None,
     dav_ras_ratio: Optional[float] = None,
     ras_ranks: Optional[np.ndarray] = None,
 ) -> DimerResult:
@@ -345,6 +356,20 @@ def dimer_search(
         Reweight the mode atom by atom while climbing out of the basin
         (SEAKMC's dynamic active volume; see the module docstring). Applied
         before ``remove_translation``.
+    angle_check : bool
+        Stop on a displacement pointing towards a previous saddle in this volume.
+    angle_cut : float
+        Strict angle threshold in degrees.
+    angle_check_steps : int
+        Check every force-query position at multiples of this translation count
+        once the convergence delay has elapsed.
+    known_saddles : tuple of np.ndarray
+        Previous signed saddle displacements from this minimum, in movable atom
+        order, one (N, 3) array per saddle. A buffer pass can supply a longer
+        or shorter active prefix.
+    angle_max_displacement : Optional[float]
+        Optional SEAKMC displacement-norm limit in Å, evaluated at the same
+        checkpoints, including when the list of known saddles is empty.
     dav_ras_ratio : Optional[float]
         If set in [0, 1], cap each DAV weight by SEAKMC's RAS sigmoid.
         The value gives its midpoint from the outermost atom toward the centre.
@@ -387,6 +412,31 @@ def dimer_search(
         raise ValueError(f"unknown convergence measure {convergence!r}")
     if not 0 < trial_step < max_step:
         raise ValueError("need 0 < trial_step < max_step")
+
+    if angle_check:
+        if not 0.0 < angle_cut <= 180.0 or angle_check_steps < 1:
+            raise ValueError(
+                "angle_cut must be in (0, 180] and angle_check_steps positive"
+            )
+        known_saddles = tuple(np.asarray(v, dtype=float) for v in known_saddles)
+        if any(
+            v.ndim != 2 or v.shape[1] != 3 or not np.isfinite(v).all()
+            for v in known_saddles
+        ):
+            raise ValueError("known saddle displacements must be finite (N, 3) arrays")
+        if angle_max_displacement is not None and not angle_max_displacement > 0:
+            raise ValueError("angle_max_displacement must be positive")
+
+    def check_angle(k: int, point: np.ndarray) -> None:
+        if k >= min_translations and k > 0 and k % angle_check_steps == 0:
+            reason = _angle_stop_reason(
+                (point - x_start)[mask],
+                known_saddles,
+                angle_cut,
+                angle_max_displacement,
+            )
+            if reason is not None:
+                raise _AngleStop(reason)
 
     ras_weights = None
     if dav and dav_ras_ratio is not None:
@@ -468,23 +518,35 @@ def dimer_search(
         """
         n_rotations = 0
         while True:
-            _, f1 = evaluate(x0 + separation * mode)
+            image = x0 + separation * mode
+            _, f1 = evaluate(image)
             f_rot, curvature = _rotational_force(f0, f1, mode, separation)
             f_rot = untranslated(f_rot)
             f_rot_norm = float(np.linalg.norm(f_rot))
-            if f_rot_norm < _ROTATION_CONVERGED:
+            rotation_done = f_rot_norm < _ROTATION_CONVERGED
+            if angle_check:
+                check_angle(step + int(rotation_done), image)
+            if rotation_done:
                 return mode, curvature, True
 
             # Trial rotation by pi/4 in the plane of the mode and the
             # rotational force.
             direction = f_rot / f_rot_norm
             trial, trial_direction = _rotate(mode, direction, 0.25 * math.pi)
-            _, f1_trial = evaluate(x0 + separation * trial)
+            trial_image = x0 + separation * trial
+            _, f1_trial = evaluate(trial_image)
             f_rot_trial, curvature_trial = _rotational_force(
                 f0, f1_trial, trial, separation
             )
             f_rot_trial = untranslated(f_rot_trial)
-            if np.linalg.norm(f_rot_trial) < _ROTATION_CONVERGED:
+            trial_converged = np.linalg.norm(f_rot_trial) < _ROTATION_CONVERGED
+            rotation_done = (
+                n_rotations + 1 >= _MAX_ROTATIONS or f_rot_norm < _ROTATION_THRESHOLD
+            )
+            if angle_check:
+                # Native NTSITR advances on the image that ends the rotation.
+                check_angle(step + int(trial_converged or rotation_done), trial_image)
+            if trial_converged:
                 return trial, curvature_trial, True
 
             # Rotate to the analytic angle (SEAKMC's fit of the rotational
@@ -512,7 +574,7 @@ def dimer_search(
             curvature = a0 + a1 * math.cos(2 * phi) + b1 * math.sin(2 * phi)
 
             n_rotations += 1
-            if n_rotations >= _MAX_ROTATIONS or f_rot_norm < _ROTATION_THRESHOLD:
+            if rotation_done:
                 return mode, curvature, False
 
     found: dict = {}
@@ -527,6 +589,8 @@ def dimer_search(
         for step in range(max_translations):
             if step > 0:
                 e0, f0 = evaluate(x0)
+            if angle_check:
+                check_angle(step, x0)
             if step >= min_translations and measure(f0) < force_tolerance:
                 mode, curvature, exact = rotate(x0, f0, mode)
                 if not exact:
@@ -569,6 +633,8 @@ def dimer_search(
             f_last = f_eff
             x_trial = x0 + trial_step * unit_dir
             _, f_trial = evaluate(x_trial)
+            if angle_check:
+                check_angle(step + 1, x_trial)
             f_eff_trial = _effective_force(f_trial, mode, curvature)
 
             # Second half: secant step along the direction, capped.
@@ -623,6 +689,8 @@ def dimer_search(
                     force_calls_total=calls,
                 )
             minima.append((x_min, e_min))
+    except _AngleStop as stopped:
+        return result(str(stopped))
     except _NonFiniteForce:
         # After the saddle, keep it and count the minimisation's calls apart.
         return result("non_finite_force", **found, force_calls_total=calls)
@@ -713,6 +781,26 @@ def _second_curvature(
             return lowest
         if exhausted:
             return None
+    return None
+
+
+def _angle_stop_reason(
+    displacement: np.ndarray,
+    known_saddles: tuple[np.ndarray, ...],
+    angle_cut: float,
+    max_displacement: Optional[float] = None,
+) -> Optional[str]:
+    """Compare signed, flattened displacement vectors as in SEAKMC's Check_Angle."""
+    if max_displacement is not None and np.linalg.norm(displacement) > max_displacement:
+        return "displacement_limit"
+    for known in known_saddles:
+        n = min(len(displacement), len(known))
+        a, b = displacement[:n], known[:n]
+        norm = np.linalg.norm(a) * np.linalg.norm(b)
+        if norm:
+            cosine = float(np.clip(np.vdot(a, b) / norm, -1.0, 1.0))
+            if math.degrees(math.acos(cosine)) < angle_cut:
+                return "known_saddle"
     return None
 
 

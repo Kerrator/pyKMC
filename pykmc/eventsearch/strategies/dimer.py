@@ -102,6 +102,8 @@ class DimerStrategy(EventSearchStrategy):
 
         """
         delr_threshold = self.config.eventsearch.delr_thr
+        if self.options.get("angle_check"):
+            return self._submit_volumes(requests, manager, delr_threshold)
         futures = []
         for request in requests:
             future = manager.submit(
@@ -124,6 +126,47 @@ class DimerStrategy(EventSearchStrategy):
                 )
             )
         return futures
+
+    def _submit_volumes(
+        self, requests: list[SearchRequest], manager: Manager, delr_threshold: float
+    ) -> list[Future]:
+        """Submit independent volumes concurrently and preserve the caller's request order."""
+        # The facade takes all requests in a batch from the same system snapshot.
+        # A local push centre can change without changing the movable atom set.
+        volumes: dict[bytes, list[int]] = {}
+        by_centre: dict[int, bytes] = {}
+        for i, request in enumerate(requests):
+            key = b""
+            if self.config.control.active_volume:
+                centre = request.central_atom
+                if centre not in by_centre:
+                    by_centre[centre] = np.asarray(
+                        request.movable, dtype=np.intp
+                    ).tobytes()
+                key = by_centre[centre]
+            volumes.setdefault(key, []).append(i)
+        futures: dict[int, Future] = {}
+        for indices in volumes.values():
+            first = requests[indices[0]]
+            starts = [(requests[i].central_atom, requests[i].seed) for i in indices]
+            batch = manager.submit(
+                "dimer_search_volume",
+                positions=first.positions,
+                types=first.types,
+                cell=first.cell,
+                pbc=first.pbc,
+                movable=first.movable,
+                starts=starts,
+                options=self.options,
+            )
+            for j, i in enumerate(indices):
+                futures[i] = _then(
+                    batch,
+                    lambda rows, j=j, req=requests[i]: dimer_search_result(
+                        rows[j], req, delr_threshold
+                    ),
+                )
+        return [futures[i] for i in range(len(requests))]
 
 
 def movable_atom_indices(config: Any, central_atom: int, system: Any) -> np.ndarray:
