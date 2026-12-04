@@ -163,6 +163,37 @@
         }
       }
     },
+    "Fe_bcc_1999at_monovacancy+py_artn+event_cache+midpoint+audit": {
+      "about": "The one-vacancy event cache run above with centre = midpoint: the sphere is centred on the displacement-weighted mean of the initial and final positions of the atoms the mapped reference event moves, not on the move atom. Same seeds, radius and tolerance. Every audited hit must be within 2.5 meV of its fresh refinement.",
+      "base": "Fe_bcc_1999at_monovacancy",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True",
+          "centre": "midpoint"
+        }
+      },
+      "seeds": [
+        2,
+        3,
+        1
+      ],
+      "require": {
+        "max": {
+          "cache_worst_audit_error": 0.0025
+        },
+        "min": {
+          "cache_audited": 1
+        }
+      }
+    },
     "Ni_fcc_4001at_sia+py_artn+event_cache+audit": {
       "about": "The Ni self-interstitial example with the event cache on with audit, Python ARTn search and refinement, a run seed, 5 workers. Hits over 2.5 meV are reported, not failed: passing that line on this cell is the radius and tolerance scan's job.",
       "base": "Ni_fcc_4001at_sia",
@@ -182,6 +213,61 @@
       "seeds": [
         1
       ]
+    },
+    "Ni_fcc_4001at_sia+py_artn+event_cache+midpoint+audit": {
+      "about": "The Ni self-interstitial event cache run above with centre = midpoint. The centre sits about 0.9 A from the move atom and rcut is 9.35 A, so a 10 A sphere would leave rcut atoms outside: each event's radius is raised to rcut plus its centre's offset (about 10.25 A). It must store events and use them after step 1; without that floor it stores nothing. Hits over 2.5 meV are reported, not failed, as for the run above.",
+      "base": "Ni_fcc_4001at_sia",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True",
+          "centre": "midpoint"
+        }
+      },
+      "seeds": [
+        1
+      ],
+      "require": {
+        "min": {
+          "cache_stored": 1,
+          "cache_hits_after_step_1": 1
+        }
+      }
+    },
+    "Ni_fcc_4001at_sia+py_artn+event_cache+midpoint+mapped+audit": {
+      "about": "The midpoint run above with lookup_centre = mapped: a lookup cuts the site's sphere around the site's own centre, from the reference event mapped onto it, and atoms near the surface of either sphere may go unpaired. It must store events and use them after step 1. Hits over 2.5 meV are reported, not failed.",
+      "base": "Ni_fcc_4001at_sia",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True",
+          "centre": "midpoint",
+          "lookup_centre": "mapped"
+        }
+      },
+      "seeds": [
+        1
+      ],
+      "require": {
+        "min": {
+          "cache_stored": 1,
+          "cache_hits_after_step_1": 1
+        }
+      }
     },
     "Fe_bcc_1999at_monovacancy+py_artn+event_cache+any+audit": {
       "about": "The one-vacancy event cache run with audit, with orientation = any: a rotated or mirrored copy of a stored event is a hit. The hops of the vacancy's neighbours are copies of one event, so hits that needed a turn must occur. Every audited hit must be within 2.5 meV of its fresh refinement, and no cached event may fail endpoint validation. The step record must carry entries_without_turns, the stored entries that get no turns; the most at any step is part of each seed's record.",

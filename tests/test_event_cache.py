@@ -583,11 +583,21 @@ def test_any_orientation_picks_one_turn_whatever_the_atom_order(
     assert len(saddles) == 1
 
 
-def _cache(orientation: str, tol: float = 0.02) -> EventCache:
+def _cache(
+    orientation: str,
+    tol: float = 0.02,
+    centre: str = "move_atom",
+    lookup_centre: str = "stored",
+) -> EventCache:
     """Return an empty cache of the given orientation, 10 A sphere, no periodicity."""
     return EventCache(
         EventCacheConfig(
-            enabled=True, radius=10.0, orientation=orientation, position_tol=tol
+            enabled=True,
+            radius=10.0,
+            orientation=orientation,
+            position_tol=tol,
+            centre=centre,
+            lookup_centre=lookup_centre,
         ),
         saddle_disp_thr=0.001,
         cell=np.eye(3) * 40.0,
@@ -603,11 +613,57 @@ def _sphere(positions: np.ndarray, species: np.ndarray) -> Sphere:
     )
 
 
+# The finite tests' caches: (orientation, centre, lookup_centre). `any` comes
+# with `centre = move_atom` and `lookup_centre = stored` only.
+FINITE_VARIANTS = pytest.mark.parametrize(
+    ("orientation", "centre", "lookup_centre"),
+    [
+        ("same", "move_atom", "stored"),
+        ("any", "move_atom", "stored"),
+        ("same", "midpoint", "stored"),
+        ("same", "move_atom", "mapped"),
+        ("same", "midpoint", "mapped"),
+    ],
+    ids=["same", "any", "same-midpoint", "same-mapped", "same-midpoint-mapped"],
+)
+
+
+def test_any_orientation_refuses_a_midpoint_or_mapped_centre() -> None:
+    """`orientation = any` with `centre = midpoint` or `lookup_centre = mapped` raises NotImplementedError naming both; every other combination constructs.
+
+    Gap: every examples-ratchet variant runs a cache that constructs; a
+    ratchet cannot expect a construction refusal.
+    """
+    for centre, lookup_centre in [
+        ("midpoint", "stored"),
+        ("move_atom", "mapped"),
+        ("midpoint", "mapped"),
+    ]:
+        with pytest.raises(
+            NotImplementedError,
+            match=f"orientation = any with centre = {centre}, "
+            f"lookup_centre = {lookup_centre}$",
+        ):
+            _cache("any", centre=centre, lookup_centre=lookup_centre)
+    for orientation, centre, lookup_centre in [
+        ("any", "move_atom", "stored"),
+        ("same", "midpoint", "stored"),
+        ("same", "move_atom", "mapped"),
+        ("same", "midpoint", "mapped"),
+    ]:
+        cache = _cache(orientation, centre=centre, lookup_centre=lookup_centre)
+        assert (cache.orientation, cache.centre, cache.lookup_centre) == (
+            orientation,
+            centre,
+            lookup_centre,
+        )
+
+
 @pytest.mark.parametrize("bad", [np.nan, np.inf], ids=["nan", "inf"])
 @pytest.mark.parametrize("where", ["final_displacement", "position"])
-@pytest.mark.parametrize("orientation", ["same", "any"])
+@FINITE_VARIANTS
 def test_a_value_that_is_not_finite_is_a_miss_and_is_not_stored(
-    orientation: str, where: str, bad: float
+    orientation: str, centre: str, lookup_centre: str, where: str, bad: float
 ) -> None:
     """A lookup whose site has a NaN or inf position or final displacement misses, and an event with one (or a NaN or inf saddle displacement) is not stored, with no numpy warning.
 
@@ -617,16 +673,17 @@ def test_a_value_that_is_not_finite_is_a_miss_and_is_not_stored(
     refused stores are counted in `not_stored_not_finite`, which the step's
     counts leave out while it is zero. A refused search's
     `search_not_stored_not_finite` is written only with `search` on, so with
-    it off (here) the step's counts have no search key.
+    it off (here) the step's counts have no search key. The same holds with
+    `centre = midpoint`, `lookup_centre = mapped` and both.
 
     Gap: no examples-ratchet cell produces a NaN or inf; nothing else feeds
-    one to the cache.
+    one to the cache, and a ratchet cannot inject one.
     """
     positions = np.array([[0.0, 0, 0], [2, 0, 0], [0, 2, 0], [0, 0, 2]])
     species = np.array(list("ABCD"))
     field = 0.1 * positions
     saddle = 0.5 * field
-    cache = _cache(orientation)
+    cache = _cache(orientation, centre=centre, lookup_centre=lookup_centre)
     site = _sphere(positions, species)
     cache.store(7, site, site.indices, field, saddle, barrier=0.65)
     assert cache.lookup(7, site, site.indices, field) is not None
@@ -658,9 +715,9 @@ def test_a_value_that_is_not_finite_is_a_miss_and_is_not_stored(
 
 @pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf], ids=["nan", "inf", "-inf"])
 @pytest.mark.parametrize("where", ["inside", "outside", "centre"])
-@pytest.mark.parametrize("orientation", ["same", "any"])
+@FINITE_VARIANTS
 def test_a_system_position_that_is_not_finite_is_a_miss_and_is_not_stored(
-    orientation: str, where: str, bad: float
+    orientation: str, centre: str, lookup_centre: str, where: str, bad: float
 ) -> None:
     """A full system with a NaN or inf position, built into a sphere by `sphere`, misses at lookup and is refused at store, with no exception and no numpy warning.
 
@@ -669,7 +726,11 @@ def test_a_system_position_that_is_not_finite_is_a_miss_and_is_not_stored(
     store of it was accepted). A NaN or inf centre left the sphere empty and
     lookup and store raised IndexError. An atom outside the radius counts
     too: with a NaN or inf position it could be anywhere. The finite control
-    (the same system, all finite) still hits.
+    (the same system, all finite) still hits. The same holds with `centre =
+    midpoint`, `lookup_centre = mapped` and both.
+
+    Gap: no examples-ratchet cell produces a NaN or inf position, and a
+    ratchet cannot inject one.
     """
     positions = np.array(
         [[20.0, 20, 20], [22, 20, 20], [20, 22, 20], [20, 20, 22], [35, 20, 20]]
@@ -679,9 +740,12 @@ def test_a_system_position_that_is_not_finite_is_a_miss_and_is_not_stored(
     field[1, 0] = 0.2
     saddle = 0.5 * field
     neighbors = np.arange(4)
-    cache = _cache(orientation)
+    cache = _cache(orientation, centre=centre, lookup_centre=lookup_centre)
     site = cache.sphere(positions, species, 0)
-    assert site.finite and site.indices.tolist() == [0, 1, 2, 3]
+    # With `midpoint` the atoms held reach twice the radius: the fifth atom,
+    # 15 A out, is held but outside every event's sphere.
+    held = [0, 1, 2, 3] if centre == "move_atom" else [0, 1, 2, 3, 4]
+    assert site.finite and site.indices.tolist() == held
     cache.store(7, site, neighbors, field[:4], saddle, barrier=0.65)
     assert cache.lookup(7, site, neighbors, field[:4]) is not None
     broken = positions.copy()
