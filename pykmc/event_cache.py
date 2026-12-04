@@ -630,12 +630,17 @@ class Sphere:
         Minimum-image positions relative to the centre, (n, 3).
     species : np.ndarray
         Atom types, (n,).
+    finite : bool
+        False when a full-system position or minimum-image distance was not
+        finite (NaN or inf); the sphere is then empty, a lookup with it
+        misses and a store is refused.
 
     """
 
     indices: np.ndarray
     positions: np.ndarray
     species: np.ndarray
+    finite: bool = True
     _tree: Optional[cKDTree] = None
     _radii: Optional[np.ndarray] = None
 
@@ -793,17 +798,38 @@ class EventCache:
         central_atom : int
             The event's move atom.
 
+        Returns
+        -------
+        Sphere
+            Empty and not `finite` when any full-system position or
+            minimum-image distance is not finite: a NaN or inf atom could be
+            anywhere, so it is neither left out nor kept.
+
         """
         if self.centre != "move_atom":
             raise NotImplementedError(f"[EventCache] centre = {self.centre}")
+        if not _finite(positions):
+            return self._not_finite_sphere(types)
         relative, distances = ase.geometry.find_mic(
             positions - positions[central_atom], self.cell, pbc=self.pbc
         )
+        if not _finite(relative, distances):
+            return self._not_finite_sphere(types)
         inside = np.flatnonzero(distances < self.radius)
         return Sphere(
             indices=inside,
             positions=relative[inside],
             species=np.asarray(types)[inside],
+        )
+
+    @staticmethod
+    def _not_finite_sphere(types: np.ndarray) -> Sphere:
+        """Return the empty sphere of a system with a position that is not finite."""
+        return Sphere(
+            indices=np.empty(0, dtype=int),
+            positions=np.empty((0, 3)),
+            species=np.asarray(types)[:0],
+            finite=False,
         )
 
     def final_field(
@@ -1607,11 +1633,11 @@ class EventCache:
         -------
         Hit or None
             None (a miss) also when a position or final displacement is not
-            finite.
+            finite, or the sphere is not `finite`.
 
         """
         field = None
-        if _finite(sphere.positions, final_displacements):
+        if sphere.finite and _finite(sphere.positions, final_displacements):
             field = self.final_field(sphere, neighbors, final_displacements)
         found = None if field is None else self._find(reference, sphere, field)
         if found is None:
@@ -1647,8 +1673,9 @@ class EventCache:
         counts the entries that left some out). A hit leaves those atoms at the
         minimum. The largest displacement outside the sphere is kept for the
         step's counts. An event with a position, displacement or barrier that
-        is not finite (NaN or inf) is refused (``not_stored_not_finite``, in
-        the step's counts when not zero).
+        is not finite (NaN or inf), or with a sphere that is not `finite`, is
+        refused (``not_stored_not_finite``, in the step's counts when not
+        zero).
 
         Parameters
         ----------
@@ -1661,7 +1688,7 @@ class EventCache:
             The refined forward barrier, eV.
 
         """
-        if not _finite(
+        if not sphere.finite or not _finite(
             sphere.positions, final_displacements, saddle_displacements, barrier
         ):
             self.counts["not_stored_not_finite"] += 1

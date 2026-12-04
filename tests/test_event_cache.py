@@ -641,6 +641,48 @@ def test_a_value_that_is_not_finite_is_a_miss_and_is_not_stored(
     assert 8 not in cache.entries
 
 
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf], ids=["nan", "inf", "-inf"])
+@pytest.mark.parametrize("where", ["inside", "outside", "centre"])
+@pytest.mark.parametrize("orientation", ["same", "any"])
+def test_a_system_position_that_is_not_finite_is_a_miss_and_is_not_stored(
+    orientation: str, where: str, bad: float
+) -> None:
+    """A full system with a NaN or inf position, built into a sphere by `sphere`, misses at lookup and is refused at store, with no exception and no numpy warning.
+
+    A NaN distance is never below the radius, so `sphere` used to leave a
+    NaN or inf neighbour out and the site, one atom short, was a hit (and a
+    store of it was accepted). A NaN or inf centre left the sphere empty and
+    lookup and store raised IndexError. An atom outside the radius counts
+    too: with a NaN or inf position it could be anywhere. The finite control
+    (the same system, all finite) still hits.
+    """
+    positions = np.array(
+        [[20.0, 20, 20], [22, 20, 20], [20, 22, 20], [20, 20, 22], [35, 20, 20]]
+    )
+    species = np.array(list("ABCDE"))
+    field = np.zeros_like(positions)
+    field[1, 0] = 0.2
+    saddle = 0.5 * field
+    neighbors = np.arange(4)
+    cache = _cache(orientation)
+    site = cache.sphere(positions, species, 0)
+    assert site.finite and site.indices.tolist() == [0, 1, 2, 3]
+    cache.store(7, site, neighbors, field[:4], saddle, barrier=0.65)
+    assert cache.lookup(7, site, neighbors, field[:4]) is not None
+    broken = positions.copy()
+    broken[{"inside": 1, "outside": 4, "centre": 0}[where], 1] = bad
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        broken_site = cache.sphere(broken, species, 0)
+        assert cache.lookup(7, broken_site, neighbors, field[:4]) is None
+        cache.store(8, broken_site, neighbors, field[:4], saddle, barrier=0.65)
+    assert not broken_site.finite
+    info = cache.take_step_info()
+    assert (info["hits"], info["misses"]) == (1, 1)
+    assert (info["not_stored_not_finite"], info["stored"], info["entries"]) == (1, 1, 1)
+    assert 8 not in cache.entries
+
+
 def _twofold_noisy(seed: int) -> tuple:
     """Return the stored event and site of the early-stop row (seed 6).
 
