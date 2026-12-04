@@ -137,7 +137,7 @@ class DimerStrategy(EventSearchStrategy):
         by_centre: dict[int, bytes] = {}
         for i, request in enumerate(requests):
             key = b""
-            if self.config.control.active_volume:
+            if self.config.eventsearch.active_volume:
                 centre = request.central_atom
                 if centre not in by_centre:
                     by_centre[centre] = np.asarray(
