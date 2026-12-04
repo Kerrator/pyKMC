@@ -312,10 +312,10 @@ def test_retries_draw_fresh_and_a_failed_attempt_retries_for_real() -> None:
     [("minimum", np.nan), ("minimum", np.inf), ("e_start", np.nan)],
     ids=["nan_at_minimum", "inf_at_minimum", "nan_given"],
 )
-def test_a_non_finite_start_energy_fails_a_finite_start_refinement(
+def test_a_non_finite_start_energy_fails_the_refinement(
     source: str, value: float
 ) -> None:
-    """With ``finite_start`` (the Rust backend), a non-finite start energy fails it.
+    """A non-finite start energy fails the refinement, on every backend.
 
     The saddle is accepted first; the start energy, given or taken at the
     minimum, is checked before a barrier is formed.
@@ -336,7 +336,7 @@ def test_a_non_finite_start_energy_fails_a_finite_start_refinement(
     start = {"minimum": MINIMUM} if source == "minimum" else {"e_start": value}
     result = py_artn_refine(
         at_saddle(), OPEN_CELL, NO_PBC, MASK, 0, [7], refusing,
-        finite_start=True, **start, **OPTIONS,
+        **start, **OPTIONS,
     )  # fmt: skip
 
     assert (result.success, result.reason) == (False, "non_finite_force")
@@ -1295,8 +1295,7 @@ def test_the_rust_refinement_fails_on_a_non_finite_start_energy(
 
     The worker's pre-relaxation is faked; the Rust evaluator is replaced by the
     curved valley, NaN at the minimum, as the evaluator reports a geometry with
-    no finite answer. Without ``finite_start`` the refinement would succeed with
-    a NaN barrier.
+    no finite answer.
 
     Gap: the operation's Rust path needs the library and a LAMMPS worker, and
     the ratchet's Rust runs have finite energies; lint runs no code.
