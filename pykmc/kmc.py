@@ -1029,6 +1029,11 @@ class KMC:
         is tried like any other, so one that is not its own reverse gives
         ``energy`` or ``no_match``.
 
+        A NaN or inf coordinate in either minimum or the executed saddle is
+        refused before the move atom is chosen, and one in the backward row's
+        minima before its barrier is compared (``not_finite``, counted under
+        the source as the cache's own store counts it).
+
         Parameters
         ----------
         executed : pd.Series
@@ -1058,6 +1063,14 @@ class KMC:
             cache.reverse_not_stored("no_row")
             return
         backward = row.iloc[0]
+        if not (
+            np.isfinite(backward.at["initial_positions"]).all()
+            and np.isfinite(backward.at["final_positions"]).all()
+        ):
+            # Its minima are registered and transformed below; refused
+            # before the energy check, so the count says why
+            cache.reverse_not_stored("not_finite", source)
+            return
         barrier = executed.at["energy_barrier"] - (self.total_energy - initial_energy)
         if (
             abs(barrier - backward.at["energy_barrier"])
@@ -1069,6 +1082,12 @@ class KMC:
         # The saddle, full system: the row holds it on the rcut atoms and on
         # the atoms outside rcut that it displaces.
         positions, cell = self.system.positions, self.system.cell
+        # Refused here, as `store` would: the move atom and its rcut atoms
+        # cannot be found from a NaN or inf coordinate. Both whole minima are
+        # checked before the saddle overwrites any atom of the old one.
+        if not (np.isfinite(positions).all() and np.isfinite(initial_positions).all()):
+            cache.reverse_not_stored("not_finite", source)
+            return
         saddle = initial_positions.copy()
         saddle[executed.at["neighbors"]] = executed.at["saddle_positions"]
         outer_atoms = executed.get("outer_atoms")
@@ -1077,6 +1096,9 @@ class KMC:
                 initial_positions[outer_atoms]
                 + executed.at["outer_saddle_displacements"]
             )
+        if not np.isfinite(saddle).all():
+            cache.reverse_not_stored("not_finite", source)
+            return
         saddle_displacements, lengths = ase.geometry.find_mic(
             saddle - positions, cell, pbc=True
         )

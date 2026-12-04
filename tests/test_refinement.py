@@ -1,6 +1,7 @@
 """Tests for ``pykmc.refinement``."""
 
 import concurrent.futures
+import warnings
 from types import SimpleNamespace
 
 import ase.geometry
@@ -13,6 +14,7 @@ from pykmc.config import EventCacheConfig, IraConfig
 from pykmc.event_cache import REVERSE_KEYS, EventCache
 from pykmc.kmc import KMC
 from pykmc.refinement import Refinement, map_reference_event
+from pykmc.result import Err, ErrorInfo, ErrorType
 
 A = 2.5  # simple cubic lattice parameter, A
 CELLS = 6  # 6 x 6 x 6 cells: 216 atoms, 15 A
@@ -249,6 +251,17 @@ class _Manager:
         return future
 
 
+class _FailingManager:
+    """Engine pool whose every refinement fails with an `Err`, as `Refinement.execute` reads it."""
+
+    def partn_refine(self, **kwargs: object) -> concurrent.futures.Future:
+        future: concurrent.futures.Future = concurrent.futures.Future()
+        future.set_result(
+            Err(ErrorInfo(type=ErrorType.EVENT_NOT_FOUND, message="not refined"))
+        )
+        return future
+
+
 def test_map_reference_event_maps_each_copy_as_refine_single_does() -> None:
     """`map_reference_event` gives the mapped initial and final positions `refine_single` uses, copy by copy.
 
@@ -314,6 +327,444 @@ def test_map_reference_event_maps_each_copy_as_refine_single_does() -> None:
     np.testing.assert_array_equal(system.positions, positions)  # restored
 
 
+# A stored entry of each source, finite, and a lookup of a row whose barrier
+# is not finite: ``held_search`` is the step's own search, not yet released.
+STALE_BARRIER_SOURCES = (
+    "refined",
+    "reverse",
+    "reverse_hit",
+    "held_search",
+    "released_search",
+)
+
+
+@pytest.mark.parametrize("active_volume", [False, True], ids=["av_off", "av_on"])
+@pytest.mark.parametrize(
+    "via",
+    ["search", "entry", "barrier"]
+    + [f"barrier_{source}" for source in STALE_BARRIER_SOURCES],
+)
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf], ids=["nan", "inf", "-inf"])
+@pytest.mark.parametrize(
+    ("orientation", "centre", "lookup_centre"),
+    [
+        ("same", "move_atom", "stored"),
+        ("any", "move_atom", "stored"),
+        ("same", "midpoint", "stored"),
+        ("same", "move_atom", "mapped"),
+        ("same", "midpoint", "mapped"),
+    ],
+    ids=["same", "any", "same-midpoint", "same-mapped", "same-midpoint-mapped"],
+)
+def test_a_copy_whose_mapped_saddle_is_not_finite_is_a_miss_and_claims_no_search(
+    orientation: str,
+    centre: str,
+    lookup_centre: str,
+    bad: float,
+    via: str,
+    active_volume: bool,
+) -> None:
+    """A reference copy whose mapped saddle (or row barrier) holds a NaN or inf is a miss in `refine_single`: no search claims it, no entry serves it, and the refused search counts `search_not_stored_not_finite`.
+
+    The site is a noisy bcc vacancy hop, mapped with the real IRA. In the
+    ``search``, ``entry``, ``barrier`` and search-source cases a finite
+    search of the hop at its move atom is handed over, and with the row's
+    saddle finite copy 0 is a `search` hit (the control); the ``refined``,
+    ``reverse`` and ``reverse_hit`` cases hand over no search and seed their
+    entry with :meth:`EventCache.store` instead.
+    The row's saddle is then broken on one atom that does not move.
+    ``search``: a NaN saddle distance compares False with `position_tol`,
+    so a fresh search used to claim the broken copy, store its own finite
+    saddle and come back as a hit; now it is refused as `not_finite`
+    (counted once, nothing stored) and the lookup misses. ``entry``: the
+    control's entry, released, used to serve the broken copy, as a lookup
+    pairs on the minimum and final displacements alone; now it misses. A
+    missed copy is refined. ``barrier``: the saddle is finite and the
+    row's barrier is broken; a NaN passed the search's `refined_energy_thr`
+    check and was stored (an inf was counted ``energy``); now it is
+    refused as `not_finite`. In ``search`` and ``barrier`` the broken row is
+    refined through `Refinement.execute`, so the step-end count of unclaimed
+    searches (``unmatched``) runs: the refused search is counted once,
+    `not_finite`, never also `unmatched`; with a broken saddle it is left
+    unclaimed for a later copy and counted at the step's end, with a broken
+    barrier it is claimed (`used`) when its saddle is the copy's.
+    ``barrier_<source>``: the saddle is finite,
+    a finite entry of copy 0 is stored (``refined``, ``reverse``,
+    ``reverse_hit``, or the control's search, still held or released) and
+    serves the finite row (a control hit); the row's barrier is then
+    broken, and the lookup used to come back as a hit of the stored entry,
+    hiding the broken row; now both lookups are refused and counted
+    `lookup_refused_barrier_not_finite` (not misses), and both copies are
+    refined; ``barrier`` counts the same. The same
+    holds with `centre = midpoint`, `lookup_centre = mapped`, both,
+    `orientation = any`, and the active volume on.
+
+    Gap: no examples-ratchet cell produces a NaN or inf reference saddle or
+    barrier; nothing else feeds one to the cache.
+    """
+    positions, after, cell, atom, hop = _bcc_hop()
+    types = np.array(["Fe"] * len(positions))
+    config = _mapping_config()
+    config.eventsearch.active_volume = active_volume
+    config.eventsearch.rmov = 3.0
+    config.eventsearch.rbuff = 1.0
+    neighbors, row = _site_event(positions, cell, atom, hop)
+    broken_row = dict(row)
+    broken_row["saddle_positions"] = row["saddle_positions"].copy()
+    still = 0 if row["move_atom_idx"] != 0 else 1  # an atom that does not move
+    if via.startswith("barrier"):
+        broken_row["energy_barrier"] = bad
+    else:
+        broken_row["saddle_positions"][still, 1] = bad
+    search_saddle = positions.copy()
+    search_saddle[atom] += 0.5 * hop
+
+    def search() -> SimpleNamespace:
+        return SimpleNamespace(
+            move_atom_index=atom,
+            central_atom_index=atom,
+            min1_positions=positions.copy(),
+            min2_positions=after.copy(),
+            saddle_positions=search_saddle.copy(),
+            dE_forward=0.65,
+        )
+
+    def refine(
+        cache: EventCache, dfevent: dict, searches: list, same_step: bool = False
+    ) -> list:
+        """Refine the row's two copies; `same_step` keeps the last step's `Refinement`."""
+        if not same_step:
+            system = System(
+                types=types,
+                positions=positions.copy(),
+                cell=cell.copy(),
+                pbc=np.array([True, True, True]),
+                index=np.arange(len(positions)),
+            )
+            neighbors_list = SimpleNamespace(
+                get_neighbors=lambda cutoff, idx: neighbors
+            )
+            refine.refinement = Refinement(  # type: ignore[attr-defined]
+                config,
+                None,
+                system,
+                neighbors_list,
+                None,
+                _Manager(),
+                event_cache=cache,
+            )  # type: ignore[arg-type]
+        refinement = refine.refinement  # type: ignore[attr-defined]
+        cache.searched = searches
+        refinement._take_searches()
+        context: dict = {}
+        n_run = refinement.n_run
+        futures = refinement.refine_single(
+            atom, pd.Series(dfevent), -100.0, context, 0.0
+        )
+        assert len(futures) == 2
+        refine.finals = [context[f]["final_displacements"] for f in futures]  # type: ignore[attr-defined]
+        refine.sphere = refinement._sphere(atom, positions)  # type: ignore[attr-defined]
+        refine.n_run = refinement.n_run - n_run  # type: ignore[attr-defined]
+        # A hit is an `Ok` marked ``C``; a refinement, the pool's `None` here.
+        return [f.result() for f in futures]
+
+    def new_cache() -> EventCache:
+        return EventCache(
+            EventCacheConfig(
+                enabled=True,
+                radius=4.0,
+                search=True,
+                orientation=orientation,
+                centre=centre,
+                lookup_centre=lookup_centre,
+            ),
+            saddle_disp_thr=0.001,
+            cell=cell,
+            pbc=np.array([True, True, True]),
+        )
+
+    source = via.removeprefix("barrier_") if via.startswith("barrier_") else None
+    if source in ("refined", "reverse", "reverse_hit"):
+        # Control: an entry of copy 0 of this source serves the finite row.
+        cache = new_cache()
+        assert refine(cache, row, []) == [None, None]
+        cache.take_step_info()
+        saddle = ase.geometry.find_mic(search_saddle - positions, cell, pbc=True)[0]
+        cache.store(
+            int(row["idx_ref"]),
+            refine.sphere,  # type: ignore[attr-defined]
+            neighbors,
+            refine.finals[0],  # type: ignore[attr-defined]
+            saddle,
+            0.65,
+            source=source,
+        )
+        stored = "stored" if source == "refined" else f"{source}_stored"
+        # Not `take_step_info`: it reports `reverse_stored` only with
+        # `[EventCache] reverse` on and `reverse_hit_stored` only with
+        # `reverse_from_hits` too; this cache has both off.
+        assert cache.counts[stored] == 1
+        cache.take_step_info()
+        results = refine(cache, row, [])
+        assert results[0] is not None and results[0].ok_value().refined == "C"
+        assert results[1] is None
+        info = cache.take_step_info()
+        assert (info["hits"], info["misses"]) == (1, 1)
+    else:
+        # Control: the finite row, copy 0 is the search's hit.
+        cache = new_cache()
+        results = refine(cache, row, [search()])
+        assert results[0] is not None and results[0].ok_value().refined == "C"
+        assert results[1] is None
+        info = cache.take_step_info()
+        assert (info["hits"], info["hits_search"], info["search_stored"]) == (1, 1, 1)
+
+    if source is not None:
+        # The stored entry pairs with copy 0 of the broken row: a miss. A
+        # held search pairs only at its own site (sphere) in its own step.
+        if source != "held_search":
+            cache.release()
+        results = refine(cache, broken_row, [], same_step=source == "held_search")
+        assert results == [None, None], (
+            f"a {source} entry served a row whose barrier is {bad}"
+        )
+        assert refine.n_run == 2  # type: ignore[attr-defined]  # no refinement skipped
+        info = cache.take_step_info()
+        # Refused for the row's barrier, counted as such and not as misses
+        assert (info["hits"], info["misses"]) == (0, 0)
+        assert info["lookup_refused_barrier_not_finite"] == 2
+        return
+
+    if via == "entry":
+        # The control's entry, released, pairs with the broken copy too.
+        cache.release()
+        results = refine(cache, broken_row, [])
+        assert results == [None, None], "an entry served a copy with a broken saddle"
+        info = cache.take_step_info()
+        assert (info["hits"], info["misses"]) == (0, 2)
+        return
+
+    # A search of the broken copy (or row) claims nothing and is counted
+    # once, through a whole `execute` step so its end counts `unmatched`.
+    cache = new_cache()
+    config.rateconstant = SimpleNamespace(T=500.0, k0=1e-3)  # k_thr << k = 1
+    config.control = SimpleNamespace(refine_thr=0.0)
+    # A wrongly served hit is processed as a result, which reads this
+    config.reconstruction = SimpleNamespace(saddle_disp_thr=0.001)
+    refinement = Refinement(
+        config,
+        SimpleNamespace(info=lambda *a, **k: None, progress_bar=lambda *a, **k: None),
+        System(
+            types=types,
+            positions=positions.copy(),
+            cell=cell.copy(),
+            pbc=np.array([True, True, True]),
+            index=np.arange(len(positions)),
+        ),
+        SimpleNamespace(get_neighbors=lambda cutoff, idx: neighbors),
+        SimpleNamespace(get_atoms_with_id=lambda event_id: [atom]),
+        _FailingManager(),
+        event_cache=cache,
+    )  # type: ignore[arg-type]
+    cache.searched = [search()]
+    refinement.execute(pd.DataFrame([broken_row]), -100.0)
+    broken = "barrier" if via == "barrier" else "saddle"
+    assert [r.is_ok() for r in refinement.results] == [False, False], (
+        f"a search claimed a copy with a broken {broken}"
+    )
+    assert refinement.n_run == 2
+    info = cache.take_step_info()
+    # A broken barrier refuses both lookups (counted, not misses); a broken
+    # saddle misses them
+    refused = 2 if via == "barrier" else 0
+    assert (info["hits"], info["misses"], info["search_stored"]) == (0, 2 - refused, 0)
+    assert info.get("lookup_refused_barrier_not_finite", 0) == refused
+    assert info["search_not_stored_not_finite"] == 1
+    assert info["search_not_stored_unmatched"] == 0
+    assert len(cache) == 0
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf], ids=["nan", "inf", "-inf"])
+@pytest.mark.parametrize(
+    "broken_first", [True, False], ids=["broken_first", "finite_first"]
+)
+def test_a_row_whose_barrier_is_not_finite_leaves_another_rows_search_unclaimed(
+    broken_first: bool, bad: float
+) -> None:
+    """A search that is not this copy, by its saddle, is left for a later row of the step even when this row's barrier is not finite.
+
+    Two reference rows of the same hop at one atom, refined in one step with
+    one finite search of the hop handed over: row 5 has a broken barrier
+    (NaN or inf) and its saddle 0.3 A off the search's (finite: not this
+    copy); row 3 is finite, its saddle the search's. Row 5's barrier check
+    used to come before the saddle comparison, so when row 5 was refined
+    first it claimed the search (`used`) and counted it `not_finite`, and
+    row 3 found no search: no entry, no hit. Now a finite saddle outside
+    `position_tol` is not this copy and leaves the search unclaimed, so in
+    either order row 3's copy 0 is the search's hit, the search is stored
+    once and nothing is counted `not_finite`; row 5's two lookups are
+    refused for its barrier (`lookup_refused_barrier_not_finite`, not
+    misses).
+
+    Gap: no examples-ratchet cell produces a NaN or inf reference barrier.
+    """
+    positions, after, cell, atom, hop = _bcc_hop()
+    types = np.array(["Fe"] * len(positions))
+    config = _mapping_config()
+    neighbors, row = _site_event(positions, cell, atom, hop)
+    other = dict(row)
+    other["idx_ref"] = 5
+    other["energy_barrier"] = bad
+    other["saddle_positions"] = row["saddle_positions"].copy()
+    move = row["move_atom_idx"]
+    side = np.cross(FRAME_TURN @ hop, [0.0, 0.0, 1.0])
+    other["saddle_positions"][move] += 0.3 * side / np.linalg.norm(side)
+    search_saddle = positions.copy()
+    search_saddle[atom] += 0.5 * hop
+    search = SimpleNamespace(
+        move_atom_index=atom,
+        central_atom_index=atom,
+        min1_positions=positions.copy(),
+        min2_positions=after.copy(),
+        saddle_positions=search_saddle,
+        dE_forward=0.65,
+    )
+    cache = EventCache(
+        EventCacheConfig(enabled=True, radius=4.0, search=True),
+        saddle_disp_thr=0.001,
+        cell=cell,
+        pbc=np.array([True, True, True]),
+    )
+    system = System(
+        types=types,
+        positions=positions.copy(),
+        cell=cell.copy(),
+        pbc=np.array([True, True, True]),
+        index=np.arange(len(positions)),
+    )
+    neighbors_list = SimpleNamespace(get_neighbors=lambda cutoff, idx: neighbors)
+    refinement = Refinement(
+        config, None, system, neighbors_list, None, _Manager(), event_cache=cache
+    )  # type: ignore[arg-type]
+    cache.searched = [search]
+    refinement._take_searches()
+    results = {}
+    for dfevent in [other, row] if broken_first else [row, other]:
+        futures = refinement.refine_single(atom, pd.Series(dfevent), -100.0, {}, 0.0)
+        results[dfevent["idx_ref"]] = [f.result() for f in futures]
+
+    # A hit is an `Ok` marked ``C``; a refinement, the pool's `None` here.
+    assert results[5] == [None, None]
+    assert results[3][0] is not None, "the broken row claimed the finite row's search"
+    assert results[3][0].ok_value().refined == "C" and results[3][1] is None
+    assert refinement.n_run == 3
+    info = cache.take_step_info()
+    # Row 5's two lookups are refused for its barrier (not misses); row 3's
+    # copy 1 misses
+    assert (info["hits"], info["hits_search"], info["misses"]) == (1, 1, 1)
+    assert info["lookup_refused_barrier_not_finite"] == 2
+    # `not_finite` is in the step's counts only when not zero.
+    assert (info["search_stored"], info.get("search_not_stored_not_finite")) == (
+        1,
+        None,
+    )
+    assert [len(cache.entries.get(ref, ())) for ref in (3, 5)] == [1, 0]
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf], ids=["nan", "inf"])
+@pytest.mark.parametrize("order", ["broken_first", "broken_second", "broken_only"])
+def test_a_copy_whose_mapped_saddle_is_not_finite_leaves_the_search_for_a_later_row(
+    order: str, bad: float
+) -> None:
+    """A search whose final displacements match a copy with a NaN or inf mapped saddle stays unclaimed, and is counted `not_finite` once at the step's end only if no copy claims it.
+
+    Two reference rows of the same hop at one atom are refined in one
+    `Refinement.execute` step with one finite search of the hop handed over:
+    row 5 has a finite barrier, its saddle 0.3 A off the search's on the
+    move atom and a NaN or inf on an atom that does not move; row 3 is
+    finite, its saddle the search's. Row 5's copy 0 matches the search by
+    its final displacements, and its broken saddle used to claim the search
+    (`used`) and count it `not_finite` there, so with row 5 refined first
+    row 3 found no search: no entry, no hit. Now row 5 leaves it unclaimed,
+    and in either order row 3's copy 0 is the search's hit, the search is
+    stored once and nothing is counted `not_finite`. ``broken_only``: row 5
+    alone; the search stays unclaimed and is counted `not_finite` once at
+    the step's end, never also `unmatched`.
+
+    Gap: no examples-ratchet cell produces a NaN or inf reference saddle.
+    """
+    positions, after, cell, atom, hop = _bcc_hop()
+    types = np.array(["Fe"] * len(positions))
+    config = _mapping_config()
+    config.rateconstant = SimpleNamespace(T=500.0, k0=1e-3)  # k_thr << k = 1
+    config.control = SimpleNamespace(refine_thr=0.0)
+    config.reconstruction = SimpleNamespace(saddle_disp_thr=0.001)
+    neighbors, row = _site_event(positions, cell, atom, hop)
+    broken = dict(row)
+    broken["idx_ref"] = 5
+    broken["saddle_positions"] = row["saddle_positions"].copy()
+    move = row["move_atom_idx"]
+    side = np.cross(FRAME_TURN @ hop, [0.0, 0.0, 1.0])
+    broken["saddle_positions"][move] += 0.3 * side / np.linalg.norm(side)
+    still = 0 if move != 0 else 1  # an atom that does not move
+    broken["saddle_positions"][still, 1] = bad
+    search_saddle = positions.copy()
+    search_saddle[atom] += 0.5 * hop
+    search = SimpleNamespace(
+        move_atom_index=atom,
+        central_atom_index=atom,
+        min1_positions=positions.copy(),
+        min2_positions=after.copy(),
+        saddle_positions=search_saddle,
+        dE_forward=0.65,
+    )
+    cache = EventCache(
+        EventCacheConfig(enabled=True, radius=4.0, search=True),
+        saddle_disp_thr=0.001,
+        cell=cell,
+        pbc=np.array([True, True, True]),
+    )
+    refinement = Refinement(
+        config,
+        SimpleNamespace(info=lambda *a, **k: None, progress_bar=lambda *a, **k: None),
+        System(
+            types=types,
+            positions=positions.copy(),
+            cell=cell.copy(),
+            pbc=np.array([True, True, True]),
+            index=np.arange(len(positions)),
+        ),
+        SimpleNamespace(get_neighbors=lambda cutoff, idx: neighbors),
+        SimpleNamespace(get_atoms_with_id=lambda event_id: [atom]),
+        _FailingManager(),
+        event_cache=cache,
+    )  # type: ignore[arg-type]
+    rows = {
+        "broken_first": [broken, row],
+        "broken_second": [row, broken],
+        "broken_only": [broken],
+    }[order]
+    cache.searched = [search]
+    refinement.execute(pd.DataFrame(rows), -100.0)
+
+    info = cache.take_step_info()
+    assert info["search_not_stored_unmatched"] == 0
+    if order == "broken_only":
+        assert not refinement._searched[atom][0].used, "a broken copy claimed it"
+        assert info["search_not_stored_not_finite"] == 1
+        assert (info["hits"], info["search_stored"], len(cache)) == (0, 0, 0)
+        return
+    hits = [r.ok_value().num_reference_event for r in refinement.results if r.is_ok()]
+    assert hits == [3], "the broken row claimed the finite row's search"
+    assert (info["hits"], info["hits_search"], info["misses"]) == (1, 1, 3)
+    # `not_finite` is in the step's counts only when not zero.
+    assert (info["search_stored"], info.get("search_not_stored_not_finite")) == (
+        1,
+        None,
+    )
+    assert [len(cache.entries.get(ref, ())) for ref in (3, 5)] == [1, 0]
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -330,6 +781,23 @@ def test_map_reference_event_maps_each_copy_as_refine_single_does() -> None:
         "no_match",
         "no_registration",
         "ambiguous",
+        "not_finite_minimum",
+        "not_finite_saddle",
+        "hit_not_finite_minimum",
+        "not_finite_old_minimum_forward_atom",
+        "not_finite_old_minimum_move_atom",
+        "not_finite_backward_final_nan",
+        "not_finite_backward_final_inf",
+        "not_finite_backward_initial_nan",
+        "not_finite_backward_initial_inf",
+        "energy_not_finite_backward_final_nan",
+        "energy_not_finite_backward_final_inf",
+        "energy_not_finite_backward_initial_nan",
+        "energy_not_finite_backward_initial_inf",
+        "hit_energy_not_finite_backward_final_nan",
+        "hit_energy_not_finite_backward_final_inf",
+        "hit_energy_not_finite_backward_initial_nan",
+        "hit_energy_not_finite_backward_initial_inf",
     ],
 )
 def test_store_reverse_event_stores_the_one_copy_that_leads_back_or_counts_why_not(
@@ -355,7 +823,29 @@ def test_store_reverse_event_stores_the_one_copy_that_leads_back_or_counts_why_n
       `refined_energy_thr`);
     - ``no_match``: its only copy is mirrored, so none leads back;
       ``no_registration``: its atoms do not register (one short);
-    - ``ambiguous``: two copies lead back.
+    - ``ambiguous``: two copies lead back;
+    - ``not_finite_minimum`` / ``not_finite_saddle``: the new minimum or the
+      executed row's saddle holds a NaN: `reverse_not_stored_not_finite`,
+      with no exception and no numpy warning (the minimum's NaN used to
+      raise ValueError from the neighbour search, before the cache's own
+      guard); ``hit_not_finite_minimum``: the same for a cache hit with
+      `reverse_from_hits`, `reverse_hit_not_stored_not_finite`;
+      ``not_finite_old_minimum_forward_atom``: the old minimum holds a NaN on
+      an atom only the forward event moves, which the finite executed
+      saddle used to overwrite, so the reverse was stored;
+      ``not_finite_old_minimum_move_atom``: an inf on the move atom of the
+      old minimum, which used to reach `compute_delr` (a numpy warning) and
+      count `no_match`. Both: one `reverse_not_stored_not_finite`, nothing
+      stored; ``not_finite_backward_<minimum>_<value>``: the backward row's
+      final or initial positions hold a NaN or inf on its first atom, which
+      the mapping registers and transforms: a NaN used to count `no_match`,
+      an inf the same with a numpy warning (raised here); now one
+      `reverse_not_stored_not_finite`, no `no_match`, nothing stored;
+      ``[hit_]energy_not_finite_backward_<minimum>_<value>``: the same with
+      the backward row's barrier 0.90 eV against the reverse's 0.70 eV, for
+      a refined event and a cache hit: the energy check came first and
+      counted `energy`; now one `reverse[_hit]_not_stored_not_finite` and
+      no `energy`.
 
     Gap: the basin branch (`reverse_not_stored("basin")` in `KMC.run`) runs
     only inside a step; the examples ratchet's reverse variants explore no
@@ -370,7 +860,7 @@ def test_store_reverse_event_stores_the_one_copy_that_leads_back_or_counts_why_n
     identity = (np.eye(3), np.arange(len(backward_neighbors)))
     backward["sym_matrix"], backward["sym_perm"] = [identity[0]], [identity[1]]
     refined, from_hits = "T", False
-    if case == "hit":
+    if case in ("hit", "hit_not_finite_minimum") or case.startswith("hit_energy_"):
         refined, from_hits = "C", True
     elif case == "hit_without_from_hits":
         refined = "C"
@@ -395,8 +885,26 @@ def test_store_reverse_event_stores_the_one_copy_that_leads_back_or_counts_why_n
             [identity[0]] * 2,
             [identity[1]] * 2,
         )
+    if "not_finite_backward_" in case:
+        minimum, value = case.split("not_finite_backward_")[1].split("_")
+        key = f"{minimum}_positions"
+        backward[key] = np.array(backward[key], dtype=float)
+        backward[key][0, 0] = np.nan if value == "nan" else np.inf
+        if "energy" in case:
+            backward["energy_barrier"] = 0.90
     saddle = positions.copy()
     saddle[atom] += 0.5 * hop
+    if case == "not_finite_saddle":
+        saddle[forward_neighbors[1], 2] = np.nan
+    elif "not_finite_minimum" in case:
+        after = after.copy()
+        after[backward_neighbors[1], 2] = np.nan
+    initial = positions.copy()
+    if case == "not_finite_old_minimum_forward_atom":
+        (only_forward, *_) = sorted(set(forward_neighbors) - set(backward_neighbors))
+        initial[only_forward, 1] = np.nan
+    elif case == "not_finite_old_minimum_move_atom":
+        initial[atom, 0] = np.inf
     executed = pd.Series(
         {
             "refined": refined,
@@ -422,10 +930,17 @@ def test_store_reverse_event_stores_the_one_copy_that_leads_back_or_counts_why_n
         config=config,
         system=SimpleNamespace(positions=after, cell=cell, types=types),
     )
-    KMC._store_reverse_event(kmc, executed, positions, -100.0)  # type: ignore[arg-type]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        KMC._store_reverse_event(kmc, executed, initial, -100.0)  # type: ignore[arg-type]
 
     info = cache.take_step_info()
-    source = "reverse_hit" if case == "hit" else "reverse"
+    source = "reverse_hit" if case.startswith("hit") else "reverse"
+    if "not_finite" in case:
+        assert info[f"{source}_not_stored_not_finite"] == 1
+        assert sum(info[key] for key in REVERSE_KEYS if "not_stored" in key) == 0
+        assert info[f"{source}_stored"] == 0 and len(cache) == 0
+        return
     if case in ("stored", "hit"):
         assert info[f"{source}_stored"] == 1 and len(cache) == 1
         assert sum(info[key] for key in REVERSE_KEYS if "not_stored" in key) == 0

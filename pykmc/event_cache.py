@@ -29,7 +29,8 @@ Positions are always compared relative to the move atom, so a hit is a
 translation that brings the two move atoms together. The centre only decides
 which atoms are compared. An entry keeps its centre relative to its move atom
 and the radius of its sphere: `radius`, raised to `rcut` plus the centre's
-distance from the move atom when that is larger, so no rcut atom is outside.
+distance from the move atom (plus `RCUT_SLACK`) when that is larger, so no
+rcut atom is outside, one at exactly `rcut` included.
 
 A lookup takes the site's sphere in one of two ways (`lookup_centre`).
 `stored`: around each entry's own centre, with the entry's radius, so the two
@@ -81,8 +82,9 @@ once, as no turn can beat it. Every step depends on the geometry only, so
 the pick does too; a value within rounding of half a grid step can still
 round either way.
 
-A lookup with a position or final displacement that is not finite (NaN or
-inf) is a miss, and such an event is not stored.
+A non-finite position, final displacement or supplied saddle displacement
+makes a lookup miss. A non-finite reference row barrier counts as
+`lookup_refused_barrier_not_finite`. Neither case serves a cached event.
 
 The saddle displacements of a hit are the stored ones turned by it. An entry
 with no two atoms out of line with the centre has no seeds and gets no turns;
@@ -95,7 +97,7 @@ from collections import Counter
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from functools import cached_property
-from typing import Iterable, NamedTuple, Optional
+from typing import Any, Iterable, NamedTuple, Optional
 
 import numpy as np
 from scipy.optimize import linprog
@@ -146,6 +148,9 @@ MINIMAX_TURN = 0.05
 FLOOR_STEPS = 3
 FLOOR_WEIGHTS = (1.0, 1e2, 1e4)
 FLOOR_SLACK = 1e-12
+# The spheres reach RCUT_SLACK (A) past `rcut`: the neighbour list keeps an
+# atom at exactly `rcut`, and its distance here may round a little above it.
+RCUT_SLACK = 1e-9
 # The grids the pick rounds to: errors and the saddle in A, the turn bare.
 ERROR_GRID = 1e-4
 KEY_GRID = 1e-4
@@ -672,6 +677,8 @@ SEARCH_KEYS = (
 # ones can be counted only with `reverse` (`reverse_from_hits`).
 WHEN_NONZERO = (
     "not_stored_not_finite",
+    # lookups refused because the reference row's barrier is NaN or inf
+    "lookup_refused_barrier_not_finite",
     "search_not_stored_not_finite",
     "reverse_not_stored_not_finite",
     "reverse_hit_not_stored_not_finite",
@@ -814,8 +821,9 @@ class Entry:
         `centre = move_atom`.
     radius : float
         The sphere's radius, A: `radius`, or `rcut` plus the length of
-        `centre` if that is larger. 0 = not set: such an entry pairs only
-        through :meth:`EventCache._pair`, which does not use it.
+        `centre` plus `RCUT_SLACK` if that is larger. 0 = not set: such an
+        entry pairs only through :meth:`EventCache._pair`, which does not use
+        it.
 
     """
 
@@ -889,7 +897,11 @@ class EventCache:
     rcut : float, optional
         `[AtomicEnvironment] rcut`, the radius of the atoms a reference event
         carries. An entry's sphere is never smaller than `rcut` plus its
-        centre's distance from the move atom. None: no such floor.
+        centre's distance from the move atom, plus `RCUT_SLACK`. None is
+        taken as 0, so the radius is still floored at that distance plus
+        `RCUT_SLACK`; with a midpoint centre that floor can put the sphere
+        past the atoms held around the move atom, and the event is then
+        refused (``not_stored_outside``), as intended.
 
     Raises
     ------
@@ -918,7 +930,7 @@ class EventCache:
         self.lookup_centre = config.lookup_centre
         self.rcut = 0.0 if rcut is None else float(rcut)
         # The atoms held around a move atom (:meth:`sphere`) lie within this of it
-        self.reach = max(self.radius, self.rcut)
+        self.reach = max(self.radius, self.rcut + RCUT_SLACK)
         if self.centre != "move_atom":
             self.reach *= 2
         self.orientation = config.orientation
@@ -972,7 +984,8 @@ class EventCache:
         """Return the atoms around a move atom, relative to it.
 
         With `centre = move_atom` these are the atoms within `radius` of the
-        move atom (within `rcut` if that is larger). With `centre = midpoint`
+        move atom (within `rcut` plus `RCUT_SLACK` if that is larger, so an
+        atom at exactly `rcut` is held). With `centre = midpoint`
         they are the atoms within twice that: an event's sphere is cut from
         them around its centre, and an event whose sphere would reach further
         is not stored (:meth:`_own`).
@@ -1087,8 +1100,9 @@ class EventCache:
         """Return a site's own sphere for an event, its field, centre and radius.
 
         The centre is :meth:`event_centre`. The radius is `radius`, raised to
-        `rcut` plus the centre's distance from the move atom when that is
-        larger, so no rcut atom is outside the sphere. None if the centre is
+        `rcut` plus the centre's distance from the move atom plus `RCUT_SLACK`
+        when that is larger, so no rcut atom is outside the sphere, one at
+        exactly `rcut` included. None if the centre is
         out of reach, or the sphere would reach past the atoms held around the
         site or across half the cell.
         """
@@ -1096,7 +1110,7 @@ class EventCache:
         if centre is None:
             return None
         offset = float(np.linalg.norm(centre))
-        radius = max(self.radius, self.rcut + offset)
+        radius = max(self.radius, self.rcut + offset + RCUT_SLACK)
         if radius + offset > self.reach or 2 * radius >= self.narrowest:
             return None
         sphere = self._cut(around, centre, radius)
@@ -2030,6 +2044,8 @@ class EventCache:
         neighbors: np.ndarray,
         final_displacements: np.ndarray,
         copy: Optional[int] = None,
+        saddle_displacements: Optional[np.ndarray] = None,
+        barrier: Optional[float] = None,
     ) -> Optional[Hit]:
         """Look up an event of `reference` at a site, before its refinement.
 
@@ -2052,16 +2068,35 @@ class EventCache:
             matching search takes precedence. A held search must match this
             site and copy. A released search uses the ordinary geometry and
             final-displacement checks.
+        saddle_displacements : Optional[np.ndarray]
+            The copy's saddle positions less the reference's mapped initial
+            positions, (len(neighbors), 3), or None. Only checked to be
+            finite: an entry pairs on the minimum and the final displacements
+            alone, so a hit would hide a copy whose saddle is NaN or inf.
+        barrier : Optional[float]
+            The reference row's barrier, eV, or None. Only checked to be
+            finite: a hit serves the entry's own barrier, so it would hide a
+            row whose barrier is NaN or inf. Such a lookup is refused and
+            counted ``lookup_refused_barrier_not_finite``, not as a miss.
 
         Returns
         -------
         Hit or None
-            None (a miss) also when a position or final displacement is not
-            finite, or the sphere is not `finite`.
+            None when the reference row's barrier is not finite (a refusal,
+            counted as above), or a miss, also when a position, final
+            displacement or saddle displacement is not finite, or the sphere
+            is not `finite`.
 
         """
+        if barrier is not None and not _finite(barrier):
+            # Refused, not missed: no entry serves a row whose barrier is broken
+            self.counts["lookup_refused_barrier_not_finite"] += 1
+            return None
         found = None
-        if sphere.finite and _finite(sphere.positions, final_displacements):
+        given: list[Any] = [sphere.positions, final_displacements]
+        if saddle_displacements is not None:
+            given.append(saddle_displacements)
+        if sphere.finite and _finite(*given):
             found = self._find(reference, sphere, neighbors, final_displacements, copy)
         if self.search and found is not None and found[0].source in REVERSE_SOURCES:
             searched = self._find(
@@ -2214,7 +2249,9 @@ class EventCache:
 
         ``"centre"``: the active volume is on and the search was not centred
         on its move atom. ``"not_finite"``: its minima, saddle or barrier hold
-        a NaN or inf (also counted by :meth:`store` for a value it is handed).
+        a NaN or inf, or so do the saddle displacements of the reference copy
+        it found or that row's barrier (also counted by :meth:`store` for a
+        value it is handed).
         ``"null"``: it moves no rcut atom of its site by more
         than `position_tol` between its two minima, so it is not an event (a
         refinement of such a row fails). ``"minimum"``: an atom of its initial minimum is
@@ -2237,7 +2274,7 @@ class EventCache:
             for entry in entries:
                 entry.site = None
 
-    def reverse_not_stored(self, reason: str) -> None:
+    def reverse_not_stored(self, reason: str, source: str = "reverse") -> None:
         """Count an executed event whose reverse is not stored, by ``reason``.
 
         Its backward reference row was not identified: ``"no_row"`` (the row is
@@ -2248,8 +2285,12 @@ class EventCache:
         cache hit, C, with `reverse_from_hits` off), ``"recycled"`` (recycled
         refinement, RT), ``"unrefined"`` (unrefined row, F), or ``"basin"``
         (the step explored a basin, whichever event it executed in the end).
+        A coordinate check that finds a NaN or inf in either system minimum,
+        the executed saddle, or the backward row's minima counts
+        ``"not_finite"`` under the eligible source (``"reverse"`` or
+        ``"reverse_hit"``).
         """
-        self.counts[f"reverse_not_stored_{reason}"] += 1
+        self.counts[f"{source}_not_stored_{reason}"] += 1
 
     def purge(self, references: Iterable[int]) -> int:
         """Remove the entries of purged reference rows; return how many went."""

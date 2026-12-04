@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
 from pykmc.config import EventCacheConfig
@@ -1066,6 +1067,65 @@ def test_an_atom_exactly_position_tol_from_its_partner_is_a_miss(
         assert (hit is not None) == served
 
 
+@pytest.mark.parametrize("geometry", ["axis", "ulp"])
+@FINITE_VARIANTS
+def test_an_rcut_atom_exactly_rcut_from_the_move_atom_is_stored_and_compared(
+    orientation: str, centre: str, lookup_centre: str, geometry: str
+) -> None:
+    """An atom the rcut neighbour list keeps at exactly `rcut` from the move atom is in the stored entry, so a site where it is another species misses.
+
+    `rcut` = `radius` = 2 A, the move atom hops 1 A (a midpoint centre
+    0.5 A out, a floored radius of 2.5 A) and one stationary Ni atom sits
+    2 A from it on the far side, so 2.5 A from the midpoint. The neighbour
+    list (`cKDTree.query_ball_point`, as `NeighborsList` builds it) keeps
+    it; the cache cut with a strict `<` at `rcut` (`move_atom`) or `rcut`
+    plus the offset (`midpoint`), left it out, and the same site with Cu
+    there was a hit. ``axis``: along x, as in the review. ``ulp``: along
+    (2, 3, 5), where the distance from the midpoint rounds one ulp above
+    the floor, so a `<=` cut would still leave it out. The Ni site is the
+    control (a hit). The same holds with `centre = midpoint`, `lookup_centre
+    = mapped`, both, and `orientation = any`.
+
+    Gap: no examples-ratchet cell puts an atom at exactly `rcut`.
+    """
+    rcut = 2.0
+    direction = np.array([1.0, 0, 0] if geometry == "axis" else [2.0, 3, 5])
+    direction /= np.linalg.norm(direction)
+    move = np.array([10.0, 10, 10])
+    positions = np.array([move, move - rcut * direction])
+    cell = np.eye(3) * 20.0
+    neighbors = np.asarray(
+        cKDTree(positions, boxsize=np.diag(cell)).query_ball_point(move, rcut)
+    )
+    assert neighbors.tolist() == [0, 1]  # both are rcut atoms
+    field = np.array([1.0 * direction, np.zeros(3)])
+    saddle = 0.5 * field
+    if geometry == "ulp" and centre == "midpoint":
+        assert np.linalg.norm(positions[1] - (move + 0.5 * direction)) > rcut + 0.5
+    cache = EventCache(
+        EventCacheConfig(
+            enabled=True,
+            radius=rcut,
+            orientation=orientation,
+            centre=centre,
+            lookup_centre=lookup_centre,
+        ),
+        saddle_disp_thr=0.001,
+        cell=cell,
+        pbc=np.array([True, True, True]),
+        rcut=rcut,
+    )
+    nickel = np.array(["Ni", "Ni"])
+    cache.store(7, cache.sphere(positions, nickel, 0), neighbors, field, saddle, 0.65)
+    assert cache.take_step_info()["stored"] == 1
+    for species, served in ((nickel, True), (np.array(["Ni", "Cu"]), False)):
+        site = cache.sphere(positions, species, 0)
+        hit = cache.lookup(7, site, neighbors, field)
+        assert (hit is not None) == served, f"{species.tolist()}: hit {served}"
+    (entry,) = cache.entries[7]
+    assert len(entry.species) == 2, "the rcut atom was left out of the entry"
+
+
 @pytest.mark.parametrize("orientation", ["same", "any"])
 def test_search_entry_serves_only_its_own_site_until_released(orientation: str) -> None:
     """An entry stored from a search is a hit at its own site and copy only, until `release`.
@@ -1588,3 +1648,81 @@ def test_reverse_entries_are_counted_under_their_own_names(from_hits: bool) -> N
     assert not any(key in info for key in WHEN_NONZERO)
     assert set(REVERSE_KEYS) <= set(info)
     assert all(info[key] == 0 for key in REVERSE_KEYS)
+
+
+@pytest.mark.parametrize("lookup_centre", ["stored", "mapped"])
+@pytest.mark.parametrize("centre", ["move_atom", "midpoint"])
+def test_an_atom_exactly_rcut_from_the_move_atom_is_in_the_stored_sphere(
+    centre: str, lookup_centre: str
+) -> None:
+    """An atom exactly `rcut` from the move atom is held, stored with the event, and a site with another species there misses.
+
+    The neighbour list keeps an atom at exactly `rcut`. The move atom's final
+    displacement of 1 A puts the midpoint centre 0.5 A from it, so the radius
+    is raised to `rcut` + 0.5 A = 2.5 A, exactly the centre's distance from
+    the second atom, 2 A the other way. A strict less-than at the raised
+    radius (and, with `centre = move_atom`, at `rcut` itself) left that atom
+    out, and the site with Cu in its place was a hit.
+
+    Gap: no examples-ratchet cell has an atom exactly `rcut` from a move atom,
+    and a ratchet cannot place one.
+    """
+    cache = EventCache(
+        EventCacheConfig(
+            enabled=True,
+            radius=2.0,
+            position_tol=0.02,
+            centre=centre,
+            lookup_centre=lookup_centre,
+        ),
+        saddle_disp_thr=0.001,
+        cell=np.eye(3) * 40.0,
+        pbc=np.array([False, False, False]),
+        rcut=2.0,
+    )
+    positions = np.array([[20.0, 20, 20], [18, 20, 20]])
+    field = np.array([[1.0, 0, 0], [0, 0, 0]])
+    neighbors = np.arange(2)
+    site = cache.sphere(positions, np.array(["Ni", "Ni"]), 0)
+    assert site.indices.tolist() == [0, 1]
+    cache.store(7, site, neighbors, field, 0.5 * field, barrier=0.65)
+    (entry,) = cache.entries[7]
+    assert entry.species.tolist() == ["Ni", "Ni"]
+    assert cache.lookup(7, site, neighbors, field) is not None
+    other = cache.sphere(positions, np.array(["Ni", "Cu"]), 0)
+    assert cache.lookup(7, other, neighbors, field) is None
+
+
+@pytest.mark.parametrize(
+    ("rcut", "hop"),
+    [(1.0, 3.0), (None, 2 * 1.9999999998)],
+    ids=["rcut 1, hop 3 A", "no rcut, offset 1.9999999998 A"],
+)
+def test_a_midpoint_event_whose_floored_sphere_reaches_past_the_held_atoms_is_refused(
+    rcut: float | None, hop: float
+) -> None:
+    """A midpoint event whose radius, raised by RCUT_SLACK, puts its sphere past the atoms held around the move atom is not stored (``not_stored_outside``).
+
+    `radius` = 2 A, so the atoms held reach 2 x 2 = 4 A. With `rcut` = 1 A
+    and a 3 A hop the centre is 1.5 A out and the radius rcut + offset +
+    RCUT_SLACK = 2.500000001 A: the sphere reaches 4.000000001 A. With no
+    rcut and the centre 1.9999999998 A out the radius is 2.0000000008 A and
+    the sphere reaches 4.0000000006 A. Before RCUT_SLACK both reached 4 A
+    or less and were stored; the refusal is intended (the slack keeps an
+    atom at exactly rcut in the sphere).
+
+    Gap: no examples-ratchet cell puts a midpoint sphere at the reach.
+    """
+    cache = EventCache(
+        EventCacheConfig(enabled=True, radius=2.0, centre="midpoint"),
+        saddle_disp_thr=0.001,
+        cell=np.eye(3) * 20.0,
+        pbc=np.array([True, True, True]),
+        rcut=rcut,
+    )
+    positions = np.array([[10.0, 10, 10], [10.0, 11.5, 10]])
+    field = np.array([[hop, 0, 0], [0, 0, 0]])
+    site = cache.sphere(positions, np.array(["Ni", "Ni"]), 0)
+    cache.store(7, site, np.arange(2), field, 0.5 * field, barrier=0.5)
+    info = cache.take_step_info()
+    assert (len(cache), info["stored"], info["not_stored_outside"]) == (0, 0, 1)
