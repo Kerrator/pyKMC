@@ -1255,6 +1255,27 @@ def test_without_reverse_the_step_counts_have_no_reverse_key(
     assert set(info) == DEFAULT_STEP_KEYS | extra
 
 
+def test_reverse_alone_does_not_store_the_reverse_of_a_hit() -> None:
+    """`reverse_from_hits` is off unless it is set: `reverse = True` alone stores no reverse of an executed cache hit.
+
+    Neither config passes `reverse_from_hits`, so a change of its default
+    fails here. The cache built with `reverse` alone has `reverse` on and
+    `reverse_from_hits` off, and its step counts hold the `reverse` keys
+    but no `reverse_hit` one.
+    """
+    assert EventCacheConfig().reverse_from_hits is False
+    config = EventCacheConfig(enabled=True, radius=6.0, reverse=True)
+    assert config.reverse_from_hits is False
+    _, cell, _, _ = _bcc_with_two_vacancies()
+    cache = EventCache(
+        config, saddle_disp_thr=0.001, cell=cell, pbc=np.array([True, True, True])
+    )
+    assert (cache.reverse, cache.reverse_from_hits) == (True, False)
+    info = cache.take_step_info()
+    assert set(REVERSE_KEYS) <= set(info)
+    assert not any(key in info for key in REVERSE_HIT_KEYS)
+
+
 @pytest.mark.parametrize("from_hits", [False, True], ids=["hits_off", "hits_on"])
 def test_reverse_entries_are_counted_under_their_own_names(from_hits: bool) -> None:
     """A reverse entry's store, refusals and hits are counted under `reverse_*` (`reverse_hit_*`), apart from the refined ones.
