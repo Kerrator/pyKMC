@@ -468,6 +468,46 @@
           "recycled_rows": 1
         }
       }
+    },
+    "Fe_bcc_1998at_divacancy+py_artn+event_cache+search+recycle_shell+audit": {
+      "about": "The x10v2 entry above with [EventRecycling] style = shell_displacement (shell_thr 0.005 A): a row is carried only while no atom of its rcut shell has moved more than shell_thr since it was refined. It must carry rows and serve cache hits after step 1, and every audited hit must be within 2.5 meV. It is the one entry on the shell rule.",
+      "base": "Fe_bcc_1998at_divacancy",
+      "set": {
+        "Control": {
+          "n_sessions": 5,
+          "recycle": "True"
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn",
+          "active_volume": "True",
+          "rmov": 7.7,
+          "rbuff": 6.3,
+          "py_artn_forces": "av"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True",
+          "search": "True"
+        },
+        "EventRecycling": {
+          "style": "shell_displacement"
+        }
+      },
+      "seeds": [
+        1,
+        2
+      ],
+      "require": {
+        "max": {
+          "cache_worst_audit_error": 0.0025
+        },
+        "min": {
+          "cache_audited": 1,
+          "cache_hits_after_step_1": 1,
+          "recycled_rows": 1
+        }
+      }
     }
   }
 }
