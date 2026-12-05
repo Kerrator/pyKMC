@@ -152,7 +152,7 @@ def submit_py_artn_refine(
     holds the others. With AV refinement forces, the worker builds the active
     volume for both pre-relaxation and refinement, and `[frozen_atoms]` go
     with it (``av_frozen``) so the refiner does not move those in the buffer;
-    `[ActiveVolume] py_artn_hold_buffer` holds the whole buffer (``av_hold_buffer``).
+    `[EventSearch] py_artn_hold_buffer` holds the whole buffer (``av_hold_buffer``).
     With full-system forces and the active volume enabled, it pre-relaxes within `rmov`.
 
     Parameters

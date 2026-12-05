@@ -185,7 +185,7 @@ class PyArtnStrategy(EventSearchStrategy):
     `Config.gpu_av_default`), the search runs on pARTn's active volume instead of the full
     system (the worker option ``av_radii``), and the request's `[frozen_atoms]`
     go with it (``av_frozen``) so the core does not move those in the buffer;
-    `[ActiveVolume] py_artn_hold_buffer` holds the whole buffer (``av_hold_buffer``).
+    `[EventSearch] py_artn_hold_buffer` holds the whole buffer (``av_hold_buffer``).
     The `[pARTn]` settings the core does not follow are logged once, at the
     first submit.
     """
