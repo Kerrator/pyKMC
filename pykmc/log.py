@@ -13,6 +13,20 @@ import re
 from .config import Config
 
 
+# Parameters left out of the parameter log while they hold this value: options
+# added later whose default must leave the log as it was before them.
+_LOGGED_ONLY_IF_SET = {("eventsearch", "py_artn_force_backend"): "lammps"}
+
+
+def _logged_items(section: str, model: Any) -> list[tuple[str, Any]]:
+    """Return a section's (key, value) pairs that the parameter log shows."""
+    return [
+        (key, value)
+        for key, value in model
+        if _LOGGED_ONLY_IF_SET.get((section, key), object()) != value
+    ]
+
+
 class LogManager:
     """Manage the configuration and usage of multiple standard Python loggers.
 
@@ -397,6 +411,9 @@ class LogKMC(LogManager):
     ) -> None:
         """Write simulation parameter to the logger.
 
+        A parameter in ``_LOGGED_ONLY_IF_SET`` is left out while it holds the
+        value listed there (``[EventSearch] py_artn_force_backend = lammps``).
+
         Parameters
         ----------
         logger_name : str
@@ -416,15 +433,15 @@ class LogKMC(LogManager):
         )
 
         max_key_len = 0
-        for _section, model in config:
+        for section, model in config:
             if model is not None:
-                for key, _value in model:
+                for key, _value in _logged_items(section, model):
                     max_key_len = max(max_key_len, len(str(key)))
 
         for section, model in config:
             self.info(logger_name, section)
             if model is not None:
-                for key, value in model:
+                for key, value in _logged_items(section, model):
                     self.info(
                         logger_name,
                         "{}{:<{}} : {}".format(" " * indent, key, max_key_len, value),

@@ -186,6 +186,8 @@ class PyArtnStrategy(EventSearchStrategy):
     system (the worker option ``av_radii``), and the request's `[frozen_atoms]`
     go with it (``av_frozen``) so the core does not move those in the buffer;
     `[EventSearch] py_artn_hold_buffer` holds the whole buffer (``av_hold_buffer``).
+    With `[EventSearch] py_artn_force_backend = rust` the worker option
+    ``force_backend`` sends the search to the Rust EAM evaluator.
     The `[pARTn]` settings the core does not follow are logged once, at the
     first submit.
     """
@@ -197,6 +199,8 @@ class PyArtnStrategy(EventSearchStrategy):
         self.config = config
         perp_limits(config.partn.nperp, config.partn.nperp_limitation)
         self.options = py_artn_options(config.partn)
+        if getattr(config.eventsearch, "py_artn_force_backend", "lammps") == "rust":
+            self.options["force_backend"] = "rust"
         if config.eventsearch.active_volume and config.py_artn_force_region == "av":
             av = config.eventsearch
             self.options["av_radii"] = (av.rmov, av.rbuff)

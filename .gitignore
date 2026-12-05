@@ -53,3 +53,8 @@ examples/**
 !examples/*/*.tersoff
 !examples/*/*.almtp
 !examples/*/expected_outputs/**
+
+# Optional Rust EAM library (PYKMC_BUILD_RUST_EAM=1) and Cargo output
+native/*/target/
+pykmc/libfixed_background_eam.*
+pykmc/fixed_background_eam.dll
