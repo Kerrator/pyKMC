@@ -811,10 +811,10 @@ def test_every_stored_record_passes_its_own_entry() -> None:
     """The dry check finds no stored seed record outside its own entry.
 
     Reads the committed baseline. The smoke set exits 0. --all exits 3,
-    missing coverage and no failure: the two legacy SIA entries have no
-    counters, the Fe 6746 cache-off record holds no refinements_run, and
-    stored records hold no pykmc.events for the audit comparison. EXPECTED TO
-    CHANGE on re-record: --all becomes 0 once those entries are re-recorded.
+    missing coverage and no failure: the Fe 6746 cache-off record holds no
+    refinements_run, and stored records hold no pykmc.events for the audit
+    comparison. EXPECTED TO CHANGE on re-record: --all becomes 0 once those
+    entries are re-recorded.
     The #101 Cu entry is skipped.
 
     Gap: --update never checked its records against the entry, and the floors
