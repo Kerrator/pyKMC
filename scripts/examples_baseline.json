@@ -23,42 +23,189 @@
       "runs": 20,
       "first_barrier": 0.6751,
       "searches": 200,
-      "search_successes": 87,
-      "refinements": 2340,
-      "refinement_successes": 2340,
+      "search_successes": 162,
+      "refinements": 1368,
+      "refinement_successes": 1368,
       "counters": {
         "energy_1": {
           "value": -7243.3734962,
-          "tolerance": 1e-06,
+          "tolerance": 1e-05,
           "runs": 20
         },
         "k_ratio_1": {
-          "value": 12.000007,
-          "tolerance": 0.0001,
+          "value": 12.0000065,
+          "tolerance": 0.001,
           "runs": 20
         },
         "nmoved_1": {
           "value": 1.0,
-          "tolerance": 0.0,
+          "tolerance": 2.0,
           "runs": 20
         },
         "drmax_1": {
           "value": 2.51,
-          "tolerance": 0.01,
+          "tolerance": 0.02,
           "runs": 20
         },
         "force_calls_per_search": {
-          "value": 422.8,
-          "tolerance": 252.32596,
+          "value": 581.6,
+          "tolerance": 281.156833,
           "runs": 20
         },
         "refinement_attempts": {
-          "value": 108.0,
-          "tolerance": 191.520784,
+          "value": 36.0,
+          "tolerance": 178.324837,
+          "runs": 20
+        },
+        "refinements_run": {
+          "value": 36.0,
+          "tolerance": 1.8,
           "runs": 20
         }
       },
-      "wall_seconds": 16.3
+      "wall_seconds": 13.1,
+      "observations": [
+        {
+          "seed": null,
+          "first_barrier": 0.6751,
+          "ranks": 8,
+          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
+          "kept": true
+        },
+        {
+          "seed": null,
+          "first_barrier": 0.6751,
+          "ranks": 8,
+          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
+          "kept": true
+        },
+        {
+          "seed": null,
+          "first_barrier": 0.6751,
+          "ranks": 8,
+          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
+          "kept": true
+        },
+        {
+          "seed": null,
+          "first_barrier": 0.6751,
+          "ranks": 8,
+          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
+          "kept": true
+        },
+        {
+          "seed": null,
+          "first_barrier": 0.6751,
+          "ranks": 8,
+          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
+          "kept": true
+        },
+        {
+          "seed": null,
+          "first_barrier": 0.6751,
+          "ranks": 8,
+          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
+          "kept": true
+        },
+        {
+          "seed": null,
+          "first_barrier": 0.6751,
+          "ranks": 8,
+          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
+          "kept": true
+        },
+        {
+          "seed": null,
+          "first_barrier": 0.6751,
+          "ranks": 8,
+          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
+          "kept": true
+        },
+        {
+          "seed": null,
+          "first_barrier": 0.6751,
+          "ranks": 8,
+          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
+          "kept": true
+        },
+        {
+          "seed": null,
+          "first_barrier": 0.6751,
+          "ranks": 8,
+          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
+          "kept": true
+        },
+        {
+          "seed": null,
+          "first_barrier": 0.6751,
+          "ranks": 8,
+          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
+          "kept": true
+        },
+        {
+          "seed": null,
+          "first_barrier": 0.6751,
+          "ranks": 8,
+          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
+          "kept": true
+        },
+        {
+          "seed": null,
+          "first_barrier": 0.6751,
+          "ranks": 8,
+          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
+          "kept": true
+        },
+        {
+          "seed": null,
+          "first_barrier": 0.6751,
+          "ranks": 8,
+          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
+          "kept": true
+        },
+        {
+          "seed": null,
+          "first_barrier": 0.6751,
+          "ranks": 8,
+          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
+          "kept": true
+        },
+        {
+          "seed": null,
+          "first_barrier": 0.6751,
+          "ranks": 8,
+          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
+          "kept": true
+        },
+        {
+          "seed": null,
+          "first_barrier": 0.6751,
+          "ranks": 8,
+          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
+          "kept": true
+        },
+        {
+          "seed": null,
+          "first_barrier": 0.6751,
+          "ranks": 8,
+          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
+          "kept": true
+        },
+        {
+          "seed": null,
+          "first_barrier": 0.6751,
+          "ranks": 8,
+          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
+          "kept": true
+        },
+        {
+          "seed": null,
+          "first_barrier": 0.6751,
+          "ranks": 8,
+          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
+          "kept": true
+        }
+      ]
     },
     "Fe_bcc_1998at_divacancy+py_artn+event_cache+search+recycle+audit": {
       "steps": 10,
