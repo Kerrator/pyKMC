@@ -580,6 +580,10 @@
   <details><summary>Description</summary>
   Accept the converged dimer centre as the saddle as SEAKMC does: no final rotation, no curvature test and no saddle order check. Use it to compare with SEAKMC; the default checks reject higher-order and unverified saddles.
   </details>
+- **`order_max_iterations`** : `int`, default = `40`
+  <details><summary>Description</summary>
+  Iterations (one force call each) the saddle order check may take to show that the converged saddle has no second negative curvature. A saddle whose check does not settle within them is rejected as `saddle_order_unverified`. The check stops once it settles, so a larger value costs calls only where needed. Large active volumes need more: the Fe interstitial loop settles in 39 to 98 iterations, and its inputs set 150. Ignored with `seakmc_acceptance`.
+  </details>
 - **`measured_curvature`** : `bool`, default = `False`
   <details><summary>Description</summary>
   Translate with the curvature measured before the last rotation of each step, as SEAKMC does, instead of the value fitted along the new direction. Use it to follow SEAKMC's search path.

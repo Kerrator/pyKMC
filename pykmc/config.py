@@ -410,6 +410,16 @@ class DimerConfig(BaseModel):
         "final rotation, no curvature test and no saddle order check. Use it to compare "
         "with SEAKMC; the default checks reject higher-order and unverified saddles.",
     )
+    order_max_iterations: int = Field(
+        default=40,
+        gt=0,
+        description="Iterations (one force call each) the saddle order check may take to "
+        "show that the converged saddle has no second negative curvature. A saddle whose "
+        "check does not settle within them is rejected as `saddle_order_unverified`. The "
+        "check stops once it settles, so a larger value costs calls only where needed. "
+        "Large active volumes need more: the Fe interstitial loop settles in 39 to 98 "
+        "iterations, and its inputs set 150. Ignored with `seakmc_acceptance`.",
+    )
     measured_curvature: bool = Field(
         default=False,
         description="Translate with the curvature measured before the last rotation of "
