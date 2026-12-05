@@ -64,6 +64,12 @@ the seed run is the first kept one in recording order. ``--strict`` adds
 a same-machine repeatability diagnostic: the seed is run a second time and
 the two runs are compared exactly, field by field. It supplies no verdict.
 
+A seeded dimer variant with ``record_saddles`` also checks its catalogued saddles
+and dimer searches against the recorded seed: the same reference events and
+number of searches; each barrier and saddle energy within ``BARRIER_TOLERANCE``;
+each saddle coordinate within ``SADDLE_TOLERANCE``; each search's force calls
+within ``SEARCH_CALLS_TOLERANCE`` (relative).
+
 A variant with ``[Frozen_Atoms] indices`` must leave those atoms where they
 are in ``initial_config.xyz``, in every frame of ``trajkmc.xyz``; this is a
 hard check, like a crash.
@@ -195,6 +201,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -209,6 +217,8 @@ DEFAULT_STEPS = 3
 DEFAULT_RUNS = 2  # runs (distinct seeds, if seeded) retained in a baseline entry
 COUNT_KEYS = ("searches", "search_successes", "refinements", "refinement_successes")
 BARRIER_TOLERANCE = 0.005  # eV
+SADDLE_TOLERANCE = 0.001  # A, largest coordinate difference of a catalogued saddle
+SEARCH_CALLS_TOLERANCE = 0.01  # relative, force calls of one dimer search
 SIGMAS = 3.0  # allowed drop of a success count, in standard deviations
 ERROR_MARKS = ("Traceback", "Reconstruction fails", "reconstuctions failed")
 # pyKMC stops when no search of the first step found an event: random, so retried.
@@ -425,7 +435,12 @@ def run_example(
     if code:
         problems.append(f"mpirun exited with code {code}")
 
-    result = read_outputs(folder)
+    record_saddles = variant.get("record_saddles", False)
+    result = read_outputs(folder, record_saddles=record_saddles)
+    if record_saddles and not result.get("catalogued_saddles"):
+        problems.append("no catalogued saddle coordinates to check")
+    if record_saddles and len(result["dimer_searches"]) != result["searches"]:
+        problems.append("missing dimer search records")
     if result["steps_done"] < steps:
         problems.append(f"stopped after step {result['steps_done']} of {steps}")
     for file in ("pykmc.log", "run.stderr"):
@@ -566,6 +581,9 @@ def record(result: dict, expected: dict | None = None) -> dict:
         **{key: result[key] for key in COUNT_KEYS},
         "force_calls": result["force_calls"],
     }
+    if "dimer_searches" in result:
+        shared["dimer_searches"] = result["dimer_searches"]
+        shared["catalogued_saddles"] = result["catalogued_saddles"]
     if result.get("cache"):
         cache = {
             key: value for key, value in result["cache"].items() if key != "over_line"
@@ -583,7 +601,87 @@ def record(result: dict, expected: dict | None = None) -> dict:
     return shared
 
 
-def read_outputs(folder: Path) -> dict:
+def catalogued_saddles(folder: Path) -> list[dict]:
+    """Return each catalogued reference event's barrier and saddle coordinates.
+
+    Read from ``reference_table.pickle``, ordered by ``idx_ref``; coordinates
+    are rounded to 1e-6 A, barriers to 1e-7 eV. Empty if the file is missing.
+    """
+    table = folder / "reference_table.pickle"
+    if not table.is_file():
+        return []
+    saddles = [
+        {
+            "idx_ref": int(event.idx_ref),
+            "barrier": round(float(event.energy_barrier), 7),
+            "saddle": np.round(
+                np.asarray(event.saddle_positions, dtype=float), 6
+            ).tolist(),
+        }
+        for event in pd.read_pickle(table).itertuples()
+    ]
+    return sorted(saddles, key=lambda item: item["idx_ref"])
+
+
+def saddle_problems(result: dict, expected: dict) -> list[str]:
+    """Compare a run's catalogued saddles and dimer searches with a recorded seed.
+
+    Reference events and the number of searches must be equal; barriers and
+    saddle energies within ``BARRIER_TOLERANCE``, coordinates within
+    ``SADDLE_TOLERANCE`` and each search's force calls within
+    ``SEARCH_CALLS_TOLERANCE`` (relative, at least one call).
+    """
+    problems = []
+    mine, theirs = result["catalogued_saddles"], expected["catalogued_saddles"]
+    ids, recorded = [s["idx_ref"] for s in mine], [s["idx_ref"] for s in theirs]
+    if ids != recorded:
+        problems.append(f"catalogued reference events {ids}, recorded {recorded}")
+    for a, b in zip(mine, theirs, strict=False):
+        if a["idx_ref"] != b["idx_ref"]:
+            continue
+        if abs(a["barrier"] - b["barrier"]) > BARRIER_TOLERANCE:
+            problems.append(
+                f"reference event {a['idx_ref']}: barrier {a['barrier']}, "
+                f"recorded {b['barrier']}"
+            )
+        x, y = np.asarray(a["saddle"]), np.asarray(b["saddle"])
+        if x.shape != y.shape:
+            problems.append(
+                f"reference event {a['idx_ref']}: saddle of {len(x)} atoms, "
+                f"recorded {len(y)}"
+            )
+        elif (moved := float(np.max(np.abs(x - y)))) > SADDLE_TOLERANCE + 5e-7:
+            problems.append(
+                f"reference event {a['idx_ref']}: saddle moved {moved:.2g} A "
+                f"(bound {SADDLE_TOLERANCE})"
+            )
+    mine, theirs = result["dimer_searches"], expected.get("dimer_searches", [])
+    if len(mine) != len(theirs):
+        problems.append(f"{len(mine)} dimer searches, recorded {len(theirs)}")
+    for number, (a, b) in enumerate(zip(mine, theirs, strict=False), 1):
+        calls, recorded_calls = a.get("force_calls"), b.get("force_calls")
+        if finite(calls, recorded_calls) and abs(calls - recorded_calls) > max(
+            1, SEARCH_CALLS_TOLERANCE * recorded_calls
+        ):
+            problems.append(
+                f"dimer search {number}: {calls} force calls, recorded {recorded_calls}"
+            )
+        energy, recorded_energy = a.get("e_saddle"), b.get("e_saddle")
+        if finite(energy, recorded_energy):
+            if abs(energy - recorded_energy) > BARRIER_TOLERANCE:
+                problems.append(
+                    f"dimer search {number}: saddle energy {energy}, "
+                    f"recorded {recorded_energy}"
+                )
+        elif (energy is None) != (recorded_energy is None):
+            problems.append(
+                f"dimer search {number}: saddle energy {energy}, "
+                f"recorded {recorded_energy}"
+            )
+    return problems
+
+
+def read_outputs(folder: Path, *, record_saddles: bool = False) -> dict:
     """Read the barriers, the step-1 state, the counts and the wall time of a run."""
     barriers: list[float] = []
     rows: list[str] = []
@@ -605,6 +703,7 @@ def read_outputs(folder: Path) -> dict:
 
     counts = dict.fromkeys(COUNT_KEYS, 0)
     force_calls = force_call_searches = 0
+    dimer_searches = []
     refinements_run = None
     cache: dict = {}
     info = folder / "pykmc.info"
@@ -707,11 +806,18 @@ def read_outputs(folder: Path) -> dict:
             if "force_calls" in record:
                 force_calls += record["force_calls"]
                 force_call_searches += 1
+                if record_saddles and record.get("backend") == "dimer":
+                    dimer_searches.append(
+                        {
+                            key: record.get(key)
+                            for key in ("seed", "e_saddle", "force_calls")
+                        }
+                    )
 
     counters = run_counters(
         first, force_calls, force_call_searches, counts, refinements_run, cache
     )
-    return {
+    result = {
         "steps_done": steps_done,
         "first_barrier": round(barriers[0], 4) if barriers else None,
         "barriers": [round(b, 4) for b in barriers],
@@ -722,6 +828,10 @@ def read_outputs(folder: Path) -> dict:
         "wall_seconds": round(wall, 1),
         "cache": cache,
     }
+    if record_saddles:
+        result["dimer_searches"] = dimer_searches
+        result["catalogued_saddles"] = catalogued_saddles(folder)
+    return result
 
 
 def run_counters(
@@ -1402,6 +1512,12 @@ def check_seeded(
     if same and not result["problems"]:
         more, missing = same_events(name, same, result, scratch, args)
         problems, gaps = problems + more, gaps + missing
+    if "catalogued_saddles" in result and not result["problems"]:
+        recorded = kept[seed].get("record", {})
+        if "catalogued_saddles" in recorded:
+            problems = problems + saddle_problems(result, recorded)
+        else:
+            gaps = gaps + ["catalogued saddles: the recorded seed has none"]
     report(name, problems, gaps, result, notes)
     args.missing += [f"{name}: {gap}" for gap in gaps]
     print(f"    {provenance(result, baseline, kept[seed], seed)}")

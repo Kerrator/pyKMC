@@ -80,8 +80,19 @@ Changes from SEAKMC:
   of the value measured before the rotation;
 - the push-off is a fixed distance along the mode, and both sides are
   relaxed with FIRE through the same callback;
-- SEAKMC's TransHorizon rule, rotation conjugate gradient (unreachable there),
-  step decay, angle check and preloaded starts are not ported.
+- The translation can use SEAKMC's optional step decay, negative-curvature
+  step sizes and positive-curvature perpendicular relaxation.
+- The optional translation horizon uses the perpendicular force on later
+  positive-curvature stretches above its energy threshold.
+
+Two switches restore SEAKMC's own behaviour where the list above departs from
+it. ``seakmc_acceptance`` keeps the converged centre as the saddle with no
+re-rotation, no curvature test and no saddle order check, as SEAKMC does; its
+barrier, displacement and endpoint tests are left to the caller.
+``measured_curvature`` makes each translation use the curvature measured before
+the step's last rotation instead of the fit; when the trial rotation ends the
+step, the centre's effective force also uses the mode before that rotation, as
+SEAKMC's does.
 
 Dynamic active volume (DAV, Liang and Xu 2023), on by default (``dav``): while
 the dimer climbs out of the basin, each rotation's new mode is multiplied atom
@@ -97,8 +108,8 @@ one. Weights compound from one rotation to the next. Only the mode is reweighted
 unchanged. This is SEAKMC's ``RescaleVN`` with its default settings. Changes
 from SEAKMC: the weights come from the movable atoms only, since the frozen
 atoms' zero mode would set the range; and DAV is off in the final rotation at
-the converged centre. SEAKMC's other weightings (``RAS``, ``SUM``), its step
-scale and its moving average are not ported.
+the converged centre. With ``dav_ras_ratio``, DAV also limits each atom's
+weight by its initial rank in the active volume (SEAKMC LOGVNRAS).
 
 Coordinates: the search keeps its own unwrapped positions and passes them to
 the callback as they are. Distances use the minimum image on the periodic axes
@@ -186,6 +197,8 @@ class DimerResult(NamedTuple):
         movable atom to draw the starting direction on, or nothing left of the
         direction once translation is removed), ``"zero_force"`` (the
         effective force gives no direction to move), ``"max_iterations"``,
+        ``"known_saddle"`` (the angle check found a previous saddle direction),
+        ``"displacement_limit"`` (the optional checkpoint norm limit),
         ``"positive_curvature"`` (the force converged where the lowest
         curvature is not negative), ``"higher_order_saddle"`` (a second
         curvature is negative too), ``"saddle_order_unverified"`` (the
@@ -251,6 +264,10 @@ class DimerResult(NamedTuple):
     delr_sad: Optional[float] = None
 
 
+class _AngleStop(Exception):
+    """An angle checkpoint stopped this search."""
+
+
 class _NonFiniteForce(Exception):
     """The callback returned a non-finite energy or force."""
 
@@ -271,12 +288,29 @@ def dimer_search(
     separation: float = 0.005,
     trial_step: float = 0.015,
     max_step: float = 0.05,
+    step_decay: Literal["fixed", "staircase", "exponential"] = "fixed",
+    decay_steps: int = 20,
+    decay_rate: float = 0.71,
+    min_trial_step: float = 0.003,
+    perpendicular_relaxation: float = 0.0,
+    trans_horizon: bool = False,
+    horizon_energy: float = 0.1,
+    seakmc_acceptance: bool = False,
+    measured_curvature: bool = False,
+    negative_curvature_step: Optional[float] = None,
     push_off: float = 0.1,
     max_translations: int = 1000,
     max_minimisation_steps: int = 5000,
     min_translations: int = 5,
     remove_translation: bool = False,
     dav: bool = True,
+    angle_check: bool = False,
+    angle_cut: float = 2.0,
+    angle_check_steps: int = 50,
+    known_saddles: tuple[np.ndarray, ...] = (),
+    angle_max_displacement: Optional[float] = None,
+    dav_ras_ratio: Optional[float] = None,
+    ras_ranks: Optional[np.ndarray] = None,
 ) -> DimerResult:
     """Find a saddle point and the two minima it connects.
 
@@ -319,6 +353,28 @@ def dimer_search(
         Trial translation step, Å (SEAKMC ``TrialStepsize``).
     max_step : float
         Translation step cap, Å (SEAKMC ``MaxStepsize``).
+    step_decay, decay_steps, decay_rate, min_trial_step
+        SEAKMC step schedule at nonnegative curvature. A nonfixed schedule
+        adds a trial-step floor (Å) after applying the decay, and scales the
+        maximum-step floor by the original maximum-to-trial ratio.
+    trans_horizon : bool
+        Use SEAKMC's translation horizon after the dimer leaves the initial basin.
+    horizon_energy : float
+        Minimum excess energy in eV at the final rotation image for the
+        translation horizon to activate.
+    seakmc_acceptance : bool
+        Accept the converged centre as SEAKMC does: no re-rotation, no
+        curvature test and no saddle order check. The saddle's mode and
+        curvature are those of the last translation step.
+    measured_curvature : bool
+        Translate with the curvature measured before the step's last rotation,
+        as SEAKMC does, instead of the value fitted along the new mode.
+    perpendicular_relaxation : float
+        Trial-point force coefficient (Å²/eV) for the optional translation
+        perpendicular to the mode at positive curvature. Zero disables it.
+    negative_curvature_step : Optional[float]
+        Maximum step (Å) at negative curvature, preserving the initial
+        maximum-to-trial ratio. Defaults to the original fixed step sizes.
     push_off : float
         3N distance along the mode from the saddle to each side's starting
         point for the minimisation, Å.
@@ -343,6 +399,27 @@ def dimer_search(
         Reweight the mode atom by atom while climbing out of the basin
         (SEAKMC's dynamic active volume; see the module docstring). Applied
         before ``remove_translation``.
+    angle_check : bool
+        Stop on a displacement pointing towards a previous saddle in this volume.
+    angle_cut : float
+        Strict angle threshold in degrees.
+    angle_check_steps : int
+        Check every force-query position at multiples of this translation count
+        once the convergence delay has elapsed.
+    known_saddles : tuple of np.ndarray
+        Previous signed saddle displacements from this minimum, in movable atom
+        order, one (N, 3) array per saddle. A buffer pass can supply a longer
+        or shorter active prefix.
+    angle_max_displacement : Optional[float]
+        Optional SEAKMC displacement-norm limit in Å, evaluated at the same
+        checkpoints, including when the list of known saddles is empty.
+    dav_ras_ratio : Optional[float]
+        If set in [0, 1], cap each DAV weight by SEAKMC's RAS sigmoid.
+        The value gives its midpoint from the outermost atom toward the centre.
+    ras_ranks : Optional[np.ndarray]
+        For an imported active volume, its zero-based SEAKMC ranks in movable
+        atom order. Otherwise the search ranks movable atoms around
+        ``central_atom`` with SEAKMC's default 0.3 Å spatial bins.
 
     Returns
     -------
@@ -378,7 +455,51 @@ def dimer_search(
         raise ValueError(f"unknown convergence measure {convergence!r}")
     if not 0 < trial_step < max_step:
         raise ValueError("need 0 < trial_step < max_step")
+    if step_decay not in ("fixed", "staircase", "exponential"):
+        raise ValueError("unknown translation step decay")
+    if decay_steps < 1 or int(decay_steps) != decay_steps or not 0 < decay_rate <= 1:
+        raise ValueError("need a positive integer decay_steps and 0 < decay_rate <= 1")
+    if not math.isfinite(min_trial_step) or min_trial_step <= 0:
+        raise ValueError("min_trial_step must be positive and finite")
+    if not math.isfinite(horizon_energy):
+        raise ValueError("horizon_energy must be finite")
+    if not math.isfinite(perpendicular_relaxation) or perpendicular_relaxation < 0:
+        raise ValueError("perpendicular_relaxation must be nonnegative and finite")
+    if negative_curvature_step is not None and not (
+        math.isfinite(negative_curvature_step) and negative_curvature_step > 0
+    ):
+        raise ValueError("negative_curvature_step must be positive and finite")
 
+    if angle_check:
+        if not 0.0 < angle_cut <= 180.0 or angle_check_steps < 1:
+            raise ValueError(
+                "angle_cut must be in (0, 180] and angle_check_steps positive"
+            )
+        known_saddles = tuple(np.asarray(v, dtype=float) for v in known_saddles)
+        if any(
+            v.ndim != 2 or v.shape[1] != 3 or not np.isfinite(v).all()
+            for v in known_saddles
+        ):
+            raise ValueError("known saddle displacements must be finite (N, 3) arrays")
+        if angle_max_displacement is not None and not angle_max_displacement > 0:
+            raise ValueError("angle_max_displacement must be positive")
+
+    def check_angle(k: int, point: np.ndarray) -> None:
+        if k >= min_translations and k > 0 and k % angle_check_steps == 0:
+            reason = _angle_stop_reason(
+                (point - x_start)[mask],
+                known_saddles,
+                angle_cut,
+                angle_max_displacement,
+            )
+            if reason is not None:
+                raise _AngleStop(reason)
+
+    ras_weights = None
+    if dav and dav_ras_ratio is not None:
+        ras_weights = _ras_weights(
+            x_start, cell, pbc, mask, central_atom, dav_ras_ratio, ras_ranks
+        )
     weight = mask[:, None].astype(float)
     calls = 0
 
@@ -445,33 +566,54 @@ def dimer_search(
     mode /= mode_norm
 
     def rotate(
-        x0: np.ndarray, f0: np.ndarray, mode: np.ndarray, climbing: bool = False
-    ) -> tuple[np.ndarray, float, bool]:
-        """Rotate the dimer at ``x0``; return the mode, its curvature, exact.
+        x0: np.ndarray,
+        f0: np.ndarray,
+        mode: np.ndarray,
+        climbing: bool = False,
+        measured: bool = False,
+    ) -> tuple[np.ndarray, float, bool, float, np.ndarray]:
+        """Return the mode, curvature, exactness, image energy and centre mode.
 
+        The centre mode is the one the centre's effective force uses.
         ``climbing``: the step meets DAV's conditions other than the curvature,
-        which is tested before each rotation.
+        which is tested before each rotation. ``measured``: after a rotation,
+        return the curvature measured before it; after the trial rotation, also
+        return the mode before it for the centre (SEAKMC's ROCURV and FE).
         """
         n_rotations = 0
         while True:
-            _, f1 = evaluate(x0 + separation * mode)
+            image = x0 + separation * mode
+            image_energy, f1 = evaluate(image)
             f_rot, curvature = _rotational_force(f0, f1, mode, separation)
             f_rot = untranslated(f_rot)
             f_rot_norm = float(np.linalg.norm(f_rot))
-            if f_rot_norm < _ROTATION_CONVERGED:
-                return mode, curvature, True
+            rotation_done = f_rot_norm < _ROTATION_CONVERGED
+            if angle_check:
+                check_angle(step + int(rotation_done), image)
+            if rotation_done:
+                return mode, curvature, True, image_energy, mode
 
             # Trial rotation by pi/4 in the plane of the mode and the
             # rotational force.
             direction = f_rot / f_rot_norm
             trial, trial_direction = _rotate(mode, direction, 0.25 * math.pi)
-            _, f1_trial = evaluate(x0 + separation * trial)
+            trial_image = x0 + separation * trial
+            trial_energy, f1_trial = evaluate(trial_image)
             f_rot_trial, curvature_trial = _rotational_force(
                 f0, f1_trial, trial, separation
             )
             f_rot_trial = untranslated(f_rot_trial)
-            if np.linalg.norm(f_rot_trial) < _ROTATION_CONVERGED:
-                return trial, curvature_trial, True
+            trial_converged = np.linalg.norm(f_rot_trial) < _ROTATION_CONVERGED
+            rotation_done = (
+                n_rotations + 1 >= _MAX_ROTATIONS or f_rot_norm < _ROTATION_THRESHOLD
+            )
+            if angle_check:
+                # Native NTSITR advances on the image that ends the rotation.
+                check_angle(step + int(trial_converged or rotation_done), trial_image)
+            if trial_converged:
+                if measured:
+                    return trial, curvature, True, trial_energy, mode
+                return trial, curvature_trial, True, trial_energy, trial
 
             # Rotate to the analytic angle (SEAKMC's fit of the rotational
             # force, written with atan2 so that angle is phi in (0, pi/2]).
@@ -482,7 +624,10 @@ def dimer_search(
             if climbing and curvature > 0:
                 # DAV; ``curvature`` is still the value measured before this
                 # rotation (SEAKMC's ROCURV).
-                mode = mode * _dav_weights(mode, mask)[:, None]
+                dav_weights = _dav_weights(mode, mask)
+                if ras_weights is not None:
+                    dav_weights = np.minimum(dav_weights, ras_weights)
+                mode = mode * dav_weights[:, None]
             mode = untranslated(mode * weight)
             mode /= np.linalg.norm(mode)
 
@@ -492,11 +637,12 @@ def dimer_search(
             b1 = -f_rot1
             a1 = curvature - curvature_trial + b1
             a0 = curvature - a1
+            before = curvature
             curvature = a0 + a1 * math.cos(2 * phi) + b1 * math.sin(2 * phi)
 
             n_rotations += 1
-            if n_rotations >= _MAX_ROTATIONS or f_rot_norm < _ROTATION_THRESHOLD:
-                return mode, curvature, False
+            if rotation_done:
+                return mode, before if measured else curvature, False, trial_energy, mode
 
     found: dict = {}
     try:
@@ -505,17 +651,24 @@ def dimer_search(
         search_dir = np.zeros_like(x0)  # conjugate direction
         line_curvature = 0.0  # from the last line search (SEAKMC's TRCURV)
         in_basin = True  # no step has used a negative curvature yet
+        horizon = False
         kicks = 0  # displacements off a stationary start
         saddle = None
+        curvature = None  # along the mode, from the last rotation
         for step in range(max_translations):
             if step > 0:
                 e0, f0 = evaluate(x0)
+            if angle_check:
+                check_angle(step, x0)
             if step >= min_translations and measure(f0) < force_tolerance:
-                mode, curvature, exact = rotate(x0, f0, mode)
+                if seakmc_acceptance and curvature is not None:
+                    saddle = x0
+                    break
+                mode, curvature, exact, _, _ = rotate(x0, f0, mode)
                 if not exact:
                     _, f1 = evaluate(x0 + separation * mode)
                     _, curvature = _rotational_force(f0, f1, mode, separation)
-                if curvature >= 0:
+                if curvature >= 0 and not seakmc_acceptance:
                     return result("positive_curvature")
                 saddle = x0
                 break
@@ -523,10 +676,26 @@ def dimer_search(
             climbing = (
                 dav and in_basin and line_curvature < 0 and step > _DAV_IGNORE_STEPS
             )
-            mode, curvature, _ = rotate(x0, f0, mode, climbing)
+            mode, curvature, _, image_energy, centre_mode = rotate(
+                x0, f0, mode, climbing, measured_curvature
+            )
             if curvature < 0:
                 in_basin = False
-            f_eff = _effective_force(f0, mode, curvature)
+            # Native projects the centre before updating TR_HOR, and the trial after.
+            f_eff = _translation_force(f0, centre_mode, curvature, horizon)
+            if trans_horizon:
+                horizon = _translation_horizon(
+                    in_basin,
+                    line_curvature,
+                    curvature,
+                    image_energy - e_start,
+                    horizon_energy,
+                )
+            # Native NTSITR advances when rotation finishes, before translation.
+            trial, maximum = _translation_steps(
+                step + 1, curvature, trial_step, max_step, step_decay, decay_steps,
+                decay_rate, min_trial_step, negative_curvature_step,
+            )
 
             # First half: Polak-Ribiere direction with Powell restart, then a
             # trial step.
@@ -546,19 +715,25 @@ def dimer_search(
                 if step != kicks or kicks == _MAX_KICKS:
                     return result("zero_force")
                 kicks += 1
-                x0 = x0 + trial_step * mode
+                x0 = x0 + trial * mode
                 continue
             unit_dir = search_dir / dir_norm
             f_last = f_eff
-            x_trial = x0 + trial_step * unit_dir
+            x_trial = x0 + trial * unit_dir
             _, f_trial = evaluate(x_trial)
-            f_eff_trial = _effective_force(f_trial, mode, curvature)
+            if angle_check:
+                check_angle(step + 1, x_trial)
+            f_eff_trial = _translation_force(f_trial, mode, curvature, horizon)
 
             # Second half: secant step along the direction, capped.
             proj0 = float(np.vdot(f_last, unit_dir))
             proj1 = float(np.vdot(f_eff_trial, unit_dir))
-            line_curvature = (proj0 - proj1) / trial_step
-            x0 = x_trial + _secant_step(proj0, proj1, trial_step, max_step) * unit_dir
+            line_curvature = (proj0 - proj1) / trial
+            x0 = x_trial + _secant_step(proj0, proj1, trial, maximum) * unit_dir
+            if perpendicular_relaxation and not horizon:
+                x0 = _relax_perpendicular(
+                    x0, f_trial, mode, curvature, perpendicular_relaxation, maximum
+                )
         if saddle is None:
             return result("max_iterations")
 
@@ -581,14 +756,18 @@ def dimer_search(
             _, f1 = evaluate(saddle + separation * v)
             return (f0 - f1) / separation
 
-        second = _second_curvature(
-            hessian_product, project, mode, curvature, rng.standard_normal(x0.shape)
-        )
+        order_failure = None
+        if not seakmc_acceptance:
+            second = _second_curvature(
+                hessian_product, project, mode, curvature, rng.standard_normal(x0.shape)
+            )
+            if second is None:
+                order_failure = "saddle_order_unverified"
+            elif second < -_ORDER_TOLERANCE:
+                order_failure = "higher_order_saddle"
         found["force_calls_saddle"] = calls
-        if second is None:
-            return result("saddle_order_unverified", **found)
-        if second < -_ORDER_TOLERANCE:
-            return result("higher_order_saddle", **found)
+        if order_failure is not None:
+            return result(order_failure, **found)
 
         minima = []
         for sign in (-1.0, 1.0):
@@ -606,6 +785,8 @@ def dimer_search(
                     force_calls_total=calls,
                 )
             minima.append((x_min, e_min))
+    except _AngleStop as stopped:
+        return result(str(stopped))
     except _NonFiniteForce:
         # After the saddle, keep it and count the minimisation's calls apart.
         return result("non_finite_force", **found, force_calls_total=calls)
@@ -699,6 +880,65 @@ def _second_curvature(
     return None
 
 
+def _angle_stop_reason(
+    displacement: np.ndarray,
+    known_saddles: tuple[np.ndarray, ...],
+    angle_cut: float,
+    max_displacement: Optional[float] = None,
+) -> Optional[str]:
+    """Compare signed, flattened displacement vectors as in SEAKMC's Check_Angle."""
+    if max_displacement is not None and np.linalg.norm(displacement) > max_displacement:
+        return "displacement_limit"
+    for known in known_saddles:
+        n = min(len(displacement), len(known))
+        a, b = displacement[:n], known[:n]
+        norm = np.linalg.norm(a) * np.linalg.norm(b)
+        if norm:
+            cosine = float(np.clip(np.vdot(a, b) / norm, -1.0, 1.0))
+            if math.degrees(math.acos(cosine)) < angle_cut:
+                return "known_saddle"
+    return None
+
+
+def _ras_weights(
+    positions: np.ndarray,
+    cell: np.ndarray,
+    pbc: np.ndarray,
+    movable: np.ndarray,
+    central_atom: int,
+    ratio: float,
+    ranks: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Return SEAKMC's fixed sigmoid of the active-volume atom ranks."""
+    if not 0.0 <= ratio <= 1.0:
+        raise ValueError("dav_ras_ratio must be between 0 and 1")
+    count = int(movable.sum())
+    if ranks is None:
+        offsets = _minimum_image(
+            positions[movable] - positions[central_atom], cell, pbc
+        )
+        x, y, z = np.rint(offsets.T / 0.3)
+        # Native df_av_sort uses D, X, Y, Z in ascending order.
+        order = np.lexsort((z, y, x, x * x + y * y + z * z))
+        ranks = np.empty(count, dtype=int)
+        ranks[order] = np.arange(count)
+    else:
+        ranks = np.asarray(ranks)
+        if not np.issubdtype(ranks.dtype, np.integer) or not np.array_equal(
+            np.sort(ranks), np.arange(count)
+        ):
+            raise ValueError(
+                "ras_ranks must be a permutation of the movable atom ranks"
+            )
+
+    weights = np.ones(len(positions))
+    span = count - 1
+    if span >= 40:  # SEAKMC MinSpan4RAS and XRange4RAS both default to 40.
+        centre = 1.0 + span * ratio
+        weights[movable] = 1.0 / (1.0 + np.exp(-(count - ranks - centre) / (span / 40)))
+    return weights
+
+
 def _dav_weights(mode: np.ndarray, movable: np.ndarray) -> np.ndarray:
     """Return each atom's DAV weight, (N,), from the mode on the movable atoms.
 
@@ -739,6 +979,63 @@ def _effective_force(
     if curvature < 0:
         return forces - 2.0 * parallel
     return -parallel
+
+
+def _translation_horizon(
+    in_basin: bool,
+    line_curvature: float,
+    curvature: float,
+    image_energy_delta: float,
+    horizon_energy: float,
+) -> bool:
+    """Return the next SEAKMC translation-horizon flag at the end of a rotation."""
+    return (
+        not in_basin
+        and line_curvature < -0.01
+        and curvature > 0.01
+        and image_energy_delta > horizon_energy
+    )
+
+
+def _translation_force(
+    forces: np.ndarray, mode: np.ndarray, curvature: float, horizon: bool
+) -> np.ndarray:
+    """Project the translation force with the horizon flag for this force evaluation."""
+    ordinary = _effective_force(forces, mode, curvature)
+    if horizon and curvature >= 0:
+        # At nonnegative curvature ordinary is minus the parallel component.
+        return forces + ordinary
+    return ordinary
+
+
+def _translation_steps(
+    step: int, curvature: float, trial: float, maximum: float, style: str,
+    period: int, rate: float, floor: float, negative_maximum: Optional[float],
+) -> tuple[float, float]:
+    """SEAKMC trial and maximum steps for the current (one-based) translation."""
+    if curvature < 0:
+        if negative_maximum is not None:
+            return negative_maximum / (maximum / trial), negative_maximum
+        return trial, maximum
+    if style == "fixed":
+        return trial, maximum
+    exponent = step // period if style == "staircase" else step / period
+    factor = rate ** exponent
+    return trial * factor + floor, maximum * factor + floor * (maximum / trial)
+
+
+def _relax_perpendicular(
+    position: np.ndarray, trial_forces: np.ndarray, mode: np.ndarray,
+    curvature: float, coefficient: float, maximum: float,
+) -> np.ndarray:
+    """Apply SEAKMC's positive-curvature correction after the secant step."""
+    if curvature <= 0:
+        return position
+    delta = coefficient * (trial_forces - mode * np.vdot(trial_forces, mode))
+    length = float(np.linalg.norm(delta))
+    if length > maximum:
+        delta *= maximum / length
+    return position + delta
 
 
 def _secant_step(

@@ -330,9 +330,60 @@ start_radius = 3.0
   (default 1e-3 eV/Å), and the curvature at the saddle is negative.
 - `separation`, `trial_step` and `max_step` : the dimer's half-length and its two translation step sizes, in Å
   (defaults 0.005, 0.015 and 0.05).
+- Use `step_decay = staircase` or `exponential` to reduce the translation steps at nonnegative
+  curvature. The staircase changes every `decay_steps` translations. The exponential schedule
+  changes at every translation. Each period multiplies the original steps by `decay_rate`.
+  Both schedules add `min_trial_step` to the decayed trial step and add a proportional
+  floor to the maximum step. The default schedule is `fixed`.
+- Set `perpendicular_relaxation = 0.04` for the MCM2011 loop's positive-curvature rule.
+  It adds the perpendicular trial-point force times this coefficient (Å²/eV) after
+  the secant step, limiting its total displacement to the current maximum step. Zero disables it.
+- Set `trans_horizon = True` to use SEAKMC's translation horizon on later positive-curvature
+  stretches. Once a translation has used negative rotational curvature, the horizon activates
+  when the previous line-search curvature is below −0.01 eV/Å², the current rotational
+  curvature exceeds 0.01 eV/Å², and the last rotation image exceeds the starting energy by
+  more than `horizon_energy` (default 0.1 eV). The centre uses the preceding horizon flag
+  and the trial point uses the new flag. While active at positive curvature, the dimer
+  translates along the part of the physical force perpendicular to its mode. The separate
+  `perpendicular_relaxation` correction resumes when the horizon turns off.
+- Set `seakmc_acceptance = True` to accept the converged centre as SEAKMC does. The final
+  rotation, the negative-curvature test and the saddle order check are skipped, so the saddle
+  keeps the direction and curvature of the last translation step and costs no extra force
+  calls. By default a centre whose second-lowest curvature does not settle within 40
+  iterations is rejected as `saddle_order_unverified`; on large active volumes, such as
+  the Fe loop, that can reject saddles SEAKMC keeps. Barrier, displacement and endpoint
+  tests still apply where the caller makes them.
+- Set `measured_curvature = True` to translate with the curvature measured before each
+  step's last rotation, as SEAKMC does, instead of the value fitted along the new direction.
+  Where the two differ in sign a different step rule applies, so set it, with
+  `seakmc_acceptance`, to follow SEAKMC's search path.
+- Use `negative_curvature_step = 0.025` for the Ackland loop's negative-curvature rule.
+  This sets the maximum step in Å and scales the trial step by the same factor.
+  Omit it for the original fixed negative-curvature step sizes.
 - `dav` : SEAKMC's dynamic active volume (Liang and Xu 2023), on by default. While the dimer climbs out of the
   basin, its direction is weighted atom by atom towards the atoms that move most. The weights come from the movable
   atoms only; DAV never adds or removes atoms and is separate from `active_volume` in `[Control]`.
+- Set `angle_check = True` to abandon repeated search directions in one active volume. Every
+  `angle_check_steps` translations (default 50, Fe loop 20), the search compares each sampled
+  displacement from the initial minimum to earlier saddle displacements. A signed angle strictly
+  below `angle_cut` (default 2 degrees) stops the search with `known_saddle`. Opposite directions
+  have an angle of 180 degrees. The initial convergence delay also applies.
+  Requests from one state with the same movable atoms run in seed-request order on one worker;
+  separate volumes can run concurrently. A different local push centre can share the same volume.
+  A new KMC search batch starts with empty history. A first-order saddle with two relaxed endpoints
+  enters the history before event-table filtering, including a disconnected endpoint pair.
+  Two candidates within 0.1 eV in barrier and 0.1 Å in every displacement component contribute one
+  history entry. These are SEAKMC's default within-volume tolerances. SEAKMC can apply additional
+  catalogue screening from its input. The ordinary pyKMC event table still evaluates every result.
+- Set `dav_ras_ratio = 0.3` to use the Fe-loop benchmark's LOGVNRAS weighting. Each movable
+  atom receives the smaller of its mode-amplitude weight and a sigmoid of its initial distance
+  rank. The ratio gives the midpoint from the outermost atom toward the centre. Leaving it
+  unset gives LOGN. The rank weight is one for fewer than 41 movable atoms.
+  For an atom-centred search, positions relative to the central atom are wrapped to the minimum
+  image, rounded to 0.3 Å bins and sorted by squared bin distance, then by x, y and z.
+  For an imported merged SEAKMC volume, pass its saved active-atom ranks to the dimer core.
+  SEAKMC forms the union of the constituent volumes and orders their atoms about the final
+  constituent defect in its traversal. This order applies to every starting direction.
 - `reuse_neighbor_list` : reuse LAMMPS neighbor lists between dimer force evaluations, on by default
   with the `eam/alloy`, `eam/fs`, `mtp`, `mtp/small` or `sw` pair style (and their KOKKOS `/kk` variants). Each
   search starts with a fresh list.

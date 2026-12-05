@@ -403,6 +403,31 @@
           "cache_hits_reverse_hit": 1
         }
       }
+    },
+    "Fe_bcc_1999at_monovacancy+dimer": {
+      "about": "Seeded Fe vacancy search with the dimer ported from SEAKMC. The movable radius (10.7 angstroms) and local start (3 angstroms) match the Fe vacancy paired benchmark. One KMC step records the hop, its barrier and the search force calls.",
+      "base": "Fe_bcc_1999at_monovacancy",
+      "set": {
+        "Control": {
+          "n_sessions": 3
+        },
+        "EventSearch": {
+          "style": "dimer",
+          "refine_style": "py_artn",
+          "nsearch": 2,
+          "active_volume": "True",
+          "rmov": 10.7,
+          "rbuff": 7.0
+        },
+        "Dimer": {
+          "start_radius": 3.0,
+          "dav": "True"
+        }
+      },
+      "seeds": [
+        1
+      ],
+      "record_saddles": true
     }
   }
 }

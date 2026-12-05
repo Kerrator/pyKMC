@@ -335,7 +335,8 @@ class DimerConfig(BaseModel):
         default=1e-3,
         gt=0,
         description="Convergence threshold (in eV/Angstrom) on that measure, for the "
-        "saddle and for both minima. A saddle also needs a negative curvature.",
+        "saddle and for both minima. A saddle also needs a negative curvature, unless "
+        "`seakmc_acceptance` is set.",
     )
     separation: float = Field(
         default=0.005,
@@ -352,12 +353,89 @@ class DimerConfig(BaseModel):
         gt=0,
         description="Largest translation step (in Angstrom).",
     )
+    step_decay: Literal["fixed", "staircase", "exponential"] = Field(
+        default="fixed",
+        description="SEAKMC DecayStyle for nonnegative curvature. Use 'fixed' for constant "
+        "steps, 'staircase' to decrease them every decay_steps, or 'exponential' "
+        "to decrease them at every translation.",
+    )
+    decay_steps: int = Field(default=20, gt=0, description="Translation steps per decay period.")
+    decay_rate: float = Field(
+        default=0.71, gt=0, le=1, description="Step-size multiplier per decay period.",
+    )
+    min_trial_step: float = Field(
+        default=0.003, gt=0, allow_inf_nan=False,
+        description="Trial-step floor (in Angstrom) added to the decaying trial step. "
+        "The maximum-step floor has the same maximum-to-trial ratio.",
+    )
+    perpendicular_relaxation: float = Field(
+        default=0.0, ge=0, allow_inf_nan=False,
+        description="SEAKMC PerpRelax4posDC. For positive curvature, multiply the "
+        "trial-point force perpendicular to the dimer by this coefficient (Angstrom²/eV) "
+        "and add that displacement after the secant step, capped in the full movable space.",
+    )
+    trans_horizon: bool = Field(
+        default=False,
+        description="Enable SEAKMC's translation horizon. After the dimer leaves its "
+        "initial basin, it can move along the force perpendicular to its mode when "
+        "rotational curvature becomes positive again.",
+    )
+    horizon_energy: float = Field(
+        default=0.1,
+        allow_inf_nan=False,
+        description="Minimum energy above the initial state (eV) at the final rotation "
+        "image for the translation horizon to activate.",
+    )
+    seakmc_acceptance: bool = Field(
+        default=False,
+        description="Accept the converged dimer centre as the saddle as SEAKMC does: no "
+        "final rotation, no curvature test and no saddle order check. Use it to compare "
+        "with SEAKMC; the default checks reject higher-order and unverified saddles.",
+    )
+    measured_curvature: bool = Field(
+        default=False,
+        description="Translate with the curvature measured before the last rotation of "
+        "each step, as SEAKMC does, instead of the value fitted along the new direction. "
+        "Use it to follow SEAKMC's search path.",
+    )
+    negative_curvature_step: Optional[float] = Field(
+        default=None, gt=0, allow_inf_nan=False,
+        description="SEAKMC Stepsize4negDC. At negative curvature use this maximum step "
+        "(in Angstrom) and scale the trial step in the original ratio. Omit to use the "
+        "original trial and maximum steps in this stage.",
+    )
     dav: bool = Field(
         default=True,
         description="Dynamic active volume (SEAKMC, Liang and Xu 2023): while the dimer climbs "
         "out of the basin, its direction is weighted atom by atom towards the atoms that move "
         "most. It never adds or removes atoms, and it is separate from "
         "`[Control] active_volume`.",
+    )
+    angle_check: bool = Field(
+        default=False,
+        description="Stop a dimer search whose displacement points towards a "
+        "saddle already found from the same state and movable atom set.",
+    )
+    angle_cut: float = Field(
+        default=2.0,
+        gt=0,
+        le=180,
+        description="Strict angular threshold in degrees for the dimer angle check.",
+    )
+    angle_check_steps: int = Field(
+        default=50,
+        ge=1,
+        description="Check the displacement on each multiple of this many translations "
+        "after the initial convergence delay. The Fe loop uses 20.",
+    )
+    dav_ras_ratio: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="With DAV enabled, also weight the direction by initial distance rank "
+        "in the active volume (SEAKMC LOGVNRAS). The value sets the midpoint of the "
+        "rank sigmoid, measured from the outermost atom toward the centre. Omit for "
+        "ordinary LOGN weighting. The Fe loop benchmark uses 0.3.",
     )
     reuse_neighbor_list: bool = Field(
         default=True,
