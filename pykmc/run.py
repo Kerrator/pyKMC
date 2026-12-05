@@ -5,6 +5,8 @@ from an input file, initializes the KMC simulation, and runs it.
 """
 
 import argparse
+import sys
+import traceback
 from mpi4py import MPI
 from .kmc import KMC
 from pykmc.factory import EngineManagerFactory
@@ -67,6 +69,9 @@ def main() -> None:
         except SystemExit:
             pass
         except BaseException:
+            # Abort ends this process before the re-raise can print anything
+            traceback.print_exc()
+            sys.stderr.flush()
             comm.Abort(1)
             raise
 
