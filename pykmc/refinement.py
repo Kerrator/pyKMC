@@ -377,8 +377,12 @@ class Refinement:
 
         if self.event_cache is not None and self.event_cache.search:
             for searched in self._searched.values():
-                for _ in range(sum(not s.used for s in searched)):
-                    self.event_cache.search_not_stored("unmatched")
+                for s in searched:
+                    if not s.used:
+                        # Matched only by copies whose saddle is not finite
+                        self.event_cache.search_not_stored(
+                            "not_finite" if s.not_finite else "unmatched"
+                        )
             self.event_cache.release()
 
         # Get results and update values :
@@ -534,6 +538,7 @@ class Refinement:
             if self._barrier_given()
             else total_energy + hit.barrier,
             refined="C",
+            cache_source=hit.source,
         )
 
     def _record_audit(
@@ -554,6 +559,7 @@ class Refinement:
             ctx["cached_barrier"],
             refined,
             source=ctx["hit_source"],
+            turned=ctx["hit_turned"],
         )
 
     def _take_searches(self) -> None:
@@ -589,7 +595,7 @@ class Refinement:
                 self.event_cache.search_not_stored("centre")
                 continue
             self._searched.setdefault(int(event.move_atom_index), []).append(
-                SimpleNamespace(event=event, used=False)
+                SimpleNamespace(event=event, used=False, not_finite=False)
             )
 
     def _store_searched(
@@ -607,8 +613,17 @@ class Refinement:
         A search is this copy when its move atom is `at_idx`, no component of
         its final displacements of the rcut atoms differs from the copy's by
         more than `COPY_ATOL`, and no rcut atom of its saddle is further than
-        the cache's `position_tol` from the copy's. It is then offered to the
-        cache once, with the search's own saddle and barrier, unless it moves
+        the cache's `position_tol` from the copy's. A search whose final
+        displacements are the copy's is not claimed when the copy's saddle
+        displacements hold a NaN or inf (a NaN compares False with every
+        tolerance, so the saddle check could not refuse it): it is left for a
+        later copy, and counted ``not_finite`` once at the step's end if none
+        claims it (:meth:`execute`). A
+        search that is this copy is refused (``not_finite``) when the
+        reference row's barrier is NaN or inf; one whose saddle is not the
+        copy's is left for a later row whatever this row's barrier, so a
+        broken row does not claim another row's search. It is then offered
+        to the cache once, with the search's own saddle and barrier, unless it moves
         no rcut atom by more than `position_tol` (not an event), an atom
         of its initial minimum is further than `position_tol` from the step's
         minimum (the search's barrier and saddle are measured from its own),
@@ -644,6 +659,10 @@ class Refinement:
             )[0]
             if np.any(np.abs(final - final_displacements) > COPY_ATOL):
                 continue
+            if not _finite(saddle_displacements):
+                # Not claimed: a later copy whose saddle is finite may be it.
+                searched.not_finite = True
+                continue
             saddle = ase.geometry.find_mic(
                 event.saddle_positions - event.min1_positions,
                 self.system.cell,
@@ -656,6 +675,9 @@ class Refinement:
             ):
                 continue
             searched.used = True
+            if not _finite(dfevent["energy_barrier"]):
+                self.event_cache.search_not_stored("not_finite")
+                continue
             if np.linalg.norm(final, axis=1).max() <= tolerance:
                 self.event_cache.search_not_stored("null")
                 continue
@@ -864,6 +886,8 @@ class Refinement:
                             neighbors,
                             new_positions_final - mapped_initial,
                             copy=copy,
+                            saddle_displacements=new_positions_saddle - mapped_initial,
+                            barrier=dfevent["energy_barrier"],
                         )
                     # TODO : same here, we should send the same information to the partn_refine function
                     # TODO : when AV, partn_refine needs the minimum positions to compute the initial energy with AV
@@ -942,6 +966,7 @@ class Refinement:
                         )
                         future_context[f]["cached_barrier"] = hit.barrier
                         future_context[f]["hit_source"] = hit.source
+                        future_context[f]["hit_turned"] = hit.turned
 
                 # => Restore the system to its initial state
                 self.system.update_positions(current_positions)

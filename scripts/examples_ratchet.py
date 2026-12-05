@@ -139,6 +139,9 @@ runs nothing, says so, and exits 0.
 retained run, warns when a non-core counter is (it is left out), and prints a
 notice when the new entry keeps fewer runs than the one it replaces.
 
+When a cached event fails endpoint validation, the summary gives the total and
+any failures the engine attributed to a particular entry source.
+
 With ``[EventCache] search`` too, the counts of the entries stored from event
 searches are read as well (``hits_search``, ``search_stored``,
 ``search_not_stored_*``), with the search hits, the search entries stored and
@@ -155,6 +158,8 @@ these keys, so its record is unchanged. The same holds for
 (``hits_reverse_hit``, ``reverse_hit_stored``, ...).
 ``reverse_not_stored_not_finite`` and ``reverse_hit_not_stored_not_finite``
 join only when a step wrote them (not zero), as the search one does.
+Older recordings grouped refused cache hits and recycled rows with unrefined
+rows. An exact comparison to such a recording uses their combined count.
 
 Usage, from anywhere in the repository::
 
@@ -264,6 +269,8 @@ REVERSE_KEYS = (
 )
 # Of those, pyKMC writes this only when not zero (as for the search entries)
 REVERSE_KEYS_WHEN_NONZERO = ("reverse_not_stored_not_finite",)
+# Older step records counted both of these under reverse_not_stored_unrefined.
+REVERSE_SPLIT_KEYS = ("reverse_not_stored_hit", "reverse_not_stored_recycled")
 # Written only with [EventCache] reverse_from_hits as well
 REVERSE_HIT_KEYS = (
     "hits_reverse_hit",
@@ -552,17 +559,26 @@ def platform_of(folder: Path, mpirun: str, ranks: int) -> str:
     )
 
 
-def record(result: dict) -> dict:
-    """Return what two runs of one seed must share to count as an exact repeat."""
+def record(result: dict, expected: dict | None = None) -> dict:
+    """Return a seed's exact-repeat record, using older refusal counts if expected."""
     shared = {
         "rows": result["rows"],
         **{key: result[key] for key in COUNT_KEYS},
         "force_calls": result["force_calls"],
     }
     if result.get("cache"):
-        shared["cache"] = {
+        cache = {
             key: value for key, value in result["cache"].items() if key != "over_line"
         }
+        expected_cache = expected.get("cache", {}) if expected is not None else {}
+        if (
+            "reverse_not_stored_unrefined" in expected_cache
+            and expected_cache.keys().isdisjoint(REVERSE_SPLIT_KEYS)
+            and all(key in cache for key in REVERSE_SPLIT_KEYS)
+        ):
+            for key in REVERSE_SPLIT_KEYS:
+                cache["reverse_not_stored_unrefined"] += cache.pop(key)
+        shared["cache"] = cache
         shared["refinements_run"] = result["counters"].get("refinements_run")
     return shared
 
@@ -614,6 +630,9 @@ def read_outputs(folder: Path) -> dict:
                 cache["over_line"] = []
             for key in CACHE_KEYS:
                 cache[key] += info_cache.get(key, 0)
+            for key, count in info_cache.items():
+                if key.startswith("failed_cached_") and count:
+                    cache[key] = cache.get(key, 0) + count
             if step["step"] > 1:
                 cache["hits_after_step_1"] += info_cache.get("hits", 0)
             if "turned_hits" in info_cache:  # written with orientation = any only
@@ -654,6 +673,9 @@ def read_outputs(folder: Path) -> dict:
                     if key in REVERSE_KEYS_WHEN_NONZERO and not info_cache.get(key):
                         continue
                     cache[key] = cache.get(key, 0) + info_cache.get(key, 0)
+                for key in REVERSE_SPLIT_KEYS:
+                    if key in info_cache:
+                        cache[key] = cache.get(key, 0) + info_cache[key]
                 cache.setdefault("reverse_hits_by_step", []).append(
                     info_cache["hits_reverse"]
                 )
@@ -1005,6 +1027,11 @@ def cache_summary(result: dict) -> str:
     """Describe a run's event cache counts."""
     cache = result["cache"]
     worst = cache["worst_audit_error"]
+    failures_by_source = ", ".join(
+        f"{key.removeprefix('failed_cached_')} {cache[key]}"
+        for key in sorted(cache)
+        if key.startswith("failed_cached_") and cache[key]
+    )
     text = (
         f", cache hits {cache['hits']} ({cache['hits_after_step_1']} after step 1"
         + (f", {cache['turned_hits']} turned" if "turned_hits" in cache else "")
@@ -1014,7 +1041,9 @@ def cache_summary(result: dict) -> str:
         f"largest {cache['largest_outside_displacement']} A), "
         f"not stored (outside/duplicate/full) {cache['not_stored_outside']}/"
         f"{cache['not_stored_duplicate']}/{cache['not_stored_full']}, "
-        f"failed cached {cache['failed_cached']}, purged {cache['purged']}"
+        f"failed cached {cache['failed_cached']}"
+        + (f" ({failures_by_source})" if failures_by_source else "")
+        + f", purged {cache['purged']}"
     )
     if "entries_without_turns" in cache:
         text += f", entries without turns {cache['entries_without_turns']} at most"
@@ -1053,17 +1082,24 @@ def cache_summary(result: dict) -> str:
                 f"{1000 * cache['worst_search_audit_error']:.4f} meV"
             )
     if "hits_reverse" in cache:
+        refused_rows = str(cache["reverse_not_stored_unrefined"])
+        row_kinds = "not refined nor a stored hit"
+        if all(key in cache for key in REVERSE_SPLIT_KEYS):
+            row_kinds = "unrefined/cache hit/recycled"
+            refused_rows += "/" + "/".join(
+                str(cache[key]) for key in REVERSE_SPLIT_KEYS
+            )
         text += (
             f"\n    reverse entries: hits {cache['hits_reverse']} (by step "
             f"{cache['reverse_hits_by_step']}), stored {cache['reverse_stored']} "
             f"({cache['reverse_stored_outer_dropped']} left out atoms beyond the "
             "radius), not stored (no backward row/no match/ambiguous/barrier/"
-            "not refined nor a stored hit/basin/outside/duplicate/full) "
+            f"{row_kinds}/basin/outside/duplicate/full) "
             f"{cache['reverse_not_stored_no_row']}/"
             f"{cache['reverse_not_stored_no_match']}/"
             f"{cache['reverse_not_stored_ambiguous']}/"
             f"{cache['reverse_not_stored_energy']}/"
-            f"{cache['reverse_not_stored_unrefined']}/"
+            f"{refused_rows}/"
             f"{cache['reverse_not_stored_basin']}/"
             f"{cache['reverse_not_stored_outside']}/"
             f"{cache['reverse_not_stored_duplicate']}/"
@@ -1414,7 +1450,8 @@ def provenance(result: dict, baseline: dict, item: dict, seed: str) -> str:
         if result["platform"] == baseline.get("platform")
         else f"platform {result['platform']}, recorded on {baseline.get('platform')}"
     )
-    repeat = record(result) == item["record"] if "record" in item else None
+    expected = item.get("record")
+    repeat = record(result, expected) == expected if expected is not None else None
     record_note = {
         True: "repeats the recorded record",
         False: "differs from the recorded record",

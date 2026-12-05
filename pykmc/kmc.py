@@ -807,13 +807,13 @@ class KMC:
         return refinement
 
     def add_active_events(
-        self, events: list[EventRefinementOutput]
+        self, events: EventRefinementOutput | list[EventRefinementOutput]
     ) -> ActiveEventTable:
         """Create a new ActiveEventTable, add active events and return it.
 
         Parameters
         ----------
-        events : list[RefinementsInfo]
+        events : EventRefinementOutput or list[EventRefinementOutput]
             List of events to be added.
 
         Returns
@@ -825,7 +825,14 @@ class KMC:
         # Extend the persistent active table (initialised once in `run()`).
         # Any rows surviving from the previous step are already present and
         # are not re-added because Refinement skipped them via existing_pairs.
+        first = len(self.active_table.table)
         self.active_table.add_events(events, self.reference_table)
+        if self.event_cache is not None:
+            added = [events] if isinstance(events, EventRefinementOutput) else events
+            sources = [event.cache_source for event in added]
+            if any(sources):
+                table = self.active_table.table
+                table.loc[table.index[first:], "cache_source"] = sources
         return self.active_table
 
     def _select_event(
@@ -885,14 +892,12 @@ class KMC:
             if result_reconstruction.is_ok():
                 break
             else:
-                num_ref_event = active_table.table.loc[idx_selected_event].at[
-                    "num_reference_event"
-                ]
-                if (
-                    self.event_cache is not None
-                    and active_table.table.loc[idx_selected_event].at["refined"] == "C"
-                ):
-                    self.event_cache.execution_failed(num_ref_event)
+                failed = active_table.table.loc[idx_selected_event]
+                num_ref_event = failed.at["num_reference_event"]
+                if self.event_cache is not None and failed.at["refined"] == "C":
+                    self.event_cache.execution_failed(
+                        num_ref_event, failed.get("cache_source")
+                    )
                 self.loggers.info(
                     "log",
                     "\t :=> Reconstruction fails (reference event {}) :  {}".format(
@@ -1014,8 +1019,8 @@ class KMC:
         starts from the cached one, so it carries the error of that hit.
 
         Nothing is stored, and the case is counted, when the executed row is
-        neither of those (``unrefined``); when the backward row is not
-        identified: the row or its backward row is gone (``no_row``), the
+        ineligible (``hit``, ``recycled``, or ``unrefined``); when the backward row
+        is not identified: the row or its backward row is gone (``no_row``), the
         backward row does not register at that atom or none of its copies leads
         back within `[PSR] matching_score_thr` (``no_match``), or more than one
         does (``ambiguous``); and when the reverse barrier is further from the
@@ -1023,6 +1028,11 @@ class KMC:
         event is not stored then either. A row that is its own `idx_backward`
         is tried like any other, so one that is not its own reverse gives
         ``energy`` or ``no_match``.
+
+        A NaN or inf coordinate in either minimum or the executed saddle is
+        refused before the move atom is chosen, and one in the backward row's
+        minima before its barrier is compared (``not_finite``, counted under
+        the source as the cache's own store counts it).
 
         Parameters
         ----------
@@ -1040,7 +1050,10 @@ class KMC:
         elif executed.at["refined"] == "C" and cache.reverse_from_hits:
             source = "reverse_hit"
         else:
-            cache.reverse_not_stored("unrefined")
+            reason = {"C": "hit", "RT": "recycled"}.get(
+                executed.at["refined"], "unrefined"
+            )
+            cache.reverse_not_stored(reason)
             return
         table = self.reference_table.table
         row = table[table["idx_ref"] == executed.at["num_reference_event"]]
@@ -1050,6 +1063,14 @@ class KMC:
             cache.reverse_not_stored("no_row")
             return
         backward = row.iloc[0]
+        if not (
+            np.isfinite(backward.at["initial_positions"]).all()
+            and np.isfinite(backward.at["final_positions"]).all()
+        ):
+            # Its minima are registered and transformed below; refused
+            # before the energy check, so the count says why
+            cache.reverse_not_stored("not_finite", source)
+            return
         barrier = executed.at["energy_barrier"] - (self.total_energy - initial_energy)
         if (
             abs(barrier - backward.at["energy_barrier"])
@@ -1061,6 +1082,12 @@ class KMC:
         # The saddle, full system: the row holds it on the rcut atoms and on
         # the atoms outside rcut that it displaces.
         positions, cell = self.system.positions, self.system.cell
+        # Refused here, as `store` would: the move atom and its rcut atoms
+        # cannot be found from a NaN or inf coordinate. Both whole minima are
+        # checked before the saddle overwrites any atom of the old one.
+        if not (np.isfinite(positions).all() and np.isfinite(initial_positions).all()):
+            cache.reverse_not_stored("not_finite", source)
+            return
         saddle = initial_positions.copy()
         saddle[executed.at["neighbors"]] = executed.at["saddle_positions"]
         outer_atoms = executed.get("outer_atoms")
@@ -1069,6 +1096,9 @@ class KMC:
                 initial_positions[outer_atoms]
                 + executed.at["outer_saddle_displacements"]
             )
+        if not np.isfinite(saddle).all():
+            cache.reverse_not_stored("not_finite", source)
+            return
         saddle_displacements, lengths = ase.geometry.find_mic(
             saddle - positions, cell, pbc=True
         )

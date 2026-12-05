@@ -2,9 +2,12 @@
 
 import itertools
 import warnings
+from types import SimpleNamespace
 
 import numpy as np
+import pandas as pd
 import pytest
+from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
 from pykmc.config import EventCacheConfig
@@ -17,6 +20,10 @@ from pykmc.event_cache import (
     EventCache,
     Sphere,
 )
+from pykmc.event_table import ActiveEventTable
+from pykmc.kmc import KMC
+from pykmc.refinement import Refinement
+from pykmc.result import Err, ErrorInfo, ErrorType, Ok
 
 A = 2.855  # bcc Fe lattice parameter, A
 CELLS = 8  # 8 x 8 x 8 cubic cells: 1024 sites, 22.84 A, two vacancies 11.42 A apart
@@ -92,6 +99,61 @@ def test_failed_cached_event_is_purged_and_counted() -> None:
     assert lookup(movers[1], hop) is None
     info = cache.take_step_info()
     assert (info["failed_cached"], info["purged"], info["entries"]) == (1, 1, 0)
+    assert not any(key.startswith("failed_cached_") for key in info)
+
+
+@pytest.mark.parametrize("source", ["refined", "search", "reverse", "reverse_hit"])
+def test_failed_cached_row_counts_the_entry_that_served_it(
+    config_Cu, monkeypatch, source
+) -> None:
+    """Failure counts the selected hit's source and purges every entry of its reference.
+
+    Gap: the examples ratchet has no failed cached event. Two copies at one
+    atom and reference are served by different entries; the first lookup
+    fails validation after the second lookup has already succeeded.
+    """
+    positions, _, movers, _ = _bcc_with_two_vacancies()
+    cache, (site, _), (field, _), saddle = _reverse_cache(search=True)
+    config_Cu.eventcache = EventCacheConfig(
+        enabled=True, radius=6.0, search=True, reverse=True, reverse_from_hits=True
+    )
+    sim = KMC(config_Cu)
+    sim.event_cache = cache
+    sim.loggers = SimpleNamespace(info=lambda *args: None)
+    sim.active_table = ActiveEventTable(config_Cu)
+    sim.reference_table = SimpleNamespace(
+        table=pd.DataFrame({"idx_ref": [7], "event_id": ["vacancy"], "k_pref": [1.0]})
+    )
+    refinement = Refinement(config_Cu, None, None, None, None, None, event_cache=cache)
+    sibling = "search" if source == "refined" else "refined"
+    events = []
+    for origin, direction, barrier in [(source, 1, 0.65), (sibling, -1, 0.70)]:
+        final = direction * field
+        cache.store(7, site, site.indices, final, direction * saddle, barrier, origin)
+        hit = cache.lookup(7, site, site.indices, final)
+        assert hit is not None and hit.source == origin
+        event = refinement._hit_output(movers[0], hit, positions, 0.0)
+        event.num_reference_event = 7
+        event.dE_forward = hit.barrier
+        events.append(event)
+    active = sim.add_active_events(events)
+    monkeypatch.setattr(sim, "_select_event", lambda table: (0, 1.0, 1.0))
+
+    def validate(idx, table):
+        barrier = table.table.at[idx, "energy_barrier"]
+        if barrier == 0.65:
+            return Err(
+                ErrorInfo(ErrorType.RECONSTRUCTION_INVALID_MIN2, "wrong minimum")
+            )
+        return Ok(barrier)
+
+    monkeypatch.setattr(sim, "_reconstruction_active_event", validate)
+    result, _, _, idx, refs, topologies = sim.reconstruction(active)
+    assert (result.ok_value(), idx, refs, topologies) == (0.70, 0, [7], ["vacancy"])
+    info = cache.take_step_info()
+    assert (info["failed_cached"], info["purged"], info["entries"]) == (1, 2, 0)
+    by_source = {k: v for k, v in info.items() if k.startswith("failed_cached_")}
+    assert by_source == {f"failed_cached_{source}": 1}
 
 
 def test_any_orientation_serves_turned_copies_where_the_surroundings_turn_too() -> None:
@@ -378,6 +440,47 @@ def _cache_with(stored: tuple) -> EventCache:
     )
     cache.store(7, sphere, sphere.indices, field, saddle, barrier=0.65)
     return cache
+
+
+@pytest.mark.parametrize("source", ["refined", "search", "reverse", "reverse_hit"])
+def test_audits_identify_the_source_and_turn_of_each_hit(source: str) -> None:
+    """Two hits with the same audit triple retain their individual match orientations.
+
+    Gap: the examples ratchet checks the number of turns and worst error separately.
+    """
+    positions, species, field, saddle = _entry("cross")
+    cache = EventCache(
+        EventCacheConfig(
+            enabled=True,
+            orientation="any",
+            audit=True,
+            search=True,
+            reverse=True,
+            reverse_from_hits=True,
+        ),
+        saddle_disp_thr=0.001,
+        cell=np.eye(3) * 40.0,
+        pbc=np.zeros(3, dtype=bool),
+    )
+    atoms = np.arange(len(positions))
+    site = Sphere(atoms, positions, species)
+    cache.store(7, site, atoms, field, saddle, barrier=0.65, source=source)
+    cache.release()
+    for turn, refined in ((np.eye(3), 0.653), (QUARTER, None), (QUARTER, 0.653)):
+        hit = cache.lookup(
+            7, Sphere(atoms, positions @ turn, species), atoms, field @ turn
+        )
+        assert hit is not None
+        cache.record_audit(
+            0, 7, hit.barrier, refined, source=hit.source, turned=hit.turned
+        )
+
+    info = cache.take_step_info()
+    triple = [0, 7, 0.003]
+    assert info["audit_errors"] == [triple, triple]
+    assert info["audit_records"] == [[*triple, source, False], [*triple, source, True]]
+    assert (info["turned_hits"], info["audited"], info["audit_failed"]) == (2, 2, 1)
+    assert "audit_records" not in cache.take_step_info()
 
 
 @pytest.mark.parametrize(
@@ -964,6 +1067,65 @@ def test_an_atom_exactly_position_tol_from_its_partner_is_a_miss(
         assert (hit is not None) == served
 
 
+@pytest.mark.parametrize("geometry", ["axis", "ulp"])
+@FINITE_VARIANTS
+def test_an_rcut_atom_exactly_rcut_from_the_move_atom_is_stored_and_compared(
+    orientation: str, centre: str, lookup_centre: str, geometry: str
+) -> None:
+    """An atom the rcut neighbour list keeps at exactly `rcut` from the move atom is in the stored entry, so a site where it is another species misses.
+
+    `rcut` = `radius` = 2 A, the move atom hops 1 A (a midpoint centre
+    0.5 A out, a floored radius of 2.5 A) and one stationary Ni atom sits
+    2 A from it on the far side, so 2.5 A from the midpoint. The neighbour
+    list (`cKDTree.query_ball_point`, as `NeighborsList` builds it) keeps
+    it; the cache cut with a strict `<` at `rcut` (`move_atom`) or `rcut`
+    plus the offset (`midpoint`), left it out, and the same site with Cu
+    there was a hit. ``axis``: along x, as in the review. ``ulp``: along
+    (2, 3, 5), where the distance from the midpoint rounds one ulp above
+    the floor, so a `<=` cut would still leave it out. The Ni site is the
+    control (a hit). The same holds with `centre = midpoint`, `lookup_centre
+    = mapped`, both, and `orientation = any`.
+
+    Gap: no examples-ratchet cell puts an atom at exactly `rcut`.
+    """
+    rcut = 2.0
+    direction = np.array([1.0, 0, 0] if geometry == "axis" else [2.0, 3, 5])
+    direction /= np.linalg.norm(direction)
+    move = np.array([10.0, 10, 10])
+    positions = np.array([move, move - rcut * direction])
+    cell = np.eye(3) * 20.0
+    neighbors = np.asarray(
+        cKDTree(positions, boxsize=np.diag(cell)).query_ball_point(move, rcut)
+    )
+    assert neighbors.tolist() == [0, 1]  # both are rcut atoms
+    field = np.array([1.0 * direction, np.zeros(3)])
+    saddle = 0.5 * field
+    if geometry == "ulp" and centre == "midpoint":
+        assert np.linalg.norm(positions[1] - (move + 0.5 * direction)) > rcut + 0.5
+    cache = EventCache(
+        EventCacheConfig(
+            enabled=True,
+            radius=rcut,
+            orientation=orientation,
+            centre=centre,
+            lookup_centre=lookup_centre,
+        ),
+        saddle_disp_thr=0.001,
+        cell=cell,
+        pbc=np.array([True, True, True]),
+        rcut=rcut,
+    )
+    nickel = np.array(["Ni", "Ni"])
+    cache.store(7, cache.sphere(positions, nickel, 0), neighbors, field, saddle, 0.65)
+    assert cache.take_step_info()["stored"] == 1
+    for species, served in ((nickel, True), (np.array(["Ni", "Cu"]), False)):
+        site = cache.sphere(positions, species, 0)
+        hit = cache.lookup(7, site, neighbors, field)
+        assert (hit is not None) == served, f"{species.tolist()}: hit {served}"
+    (entry,) = cache.entries[7]
+    assert len(entry.species) == 2, "the rcut atom was left out of the entry"
+
+
 @pytest.mark.parametrize("orientation", ["same", "any"])
 def test_search_entry_serves_only_its_own_site_until_released(orientation: str) -> None:
     """An entry stored from a search is a hit at its own site and copy only, until `release`.
@@ -1188,26 +1350,9 @@ def test_a_reverse_entry_does_not_refuse_a_later_search_as_a_duplicate(
 ) -> None:
     """A search offered at a site where a reverse entry pairs is stored, not counted a duplicate.
 
-    A reverse entry is held at no site (``site`` None), so it pairs with
-    every site and copy, and a search of the same event at its site used to
-    be refused as ``search_not_stored_duplicate``, so the search's barrier
-    was never kept. Stored, it serves its site and copy before the reverse
-    entry only while held, in the step that searched it; after ``release()``
-    the reverse entry, first in the row, serves again (the sibling test
-    below). The released search is not inert: the duplicate check passes
-    over only reverse entries, so it refuses a later search of the same
-    event (the three-step test below). While held, a search pairs only at
-    its own site and copy, so other searches of the same event held in the
-    same step (another site, or another copy) are stored and also serve
-    their own site and copy before the reverse; this test does not cover
-    that. Rows:
-
-    - the reverse entry, then a second reverse and a refined event at the
-      site, against a row that holds only the reverse: duplicates (only a
-      search passes the reverse entry by);
-    - a search of copy 0 at its site: stored;
-    - once released, a second search of copy 0: a duplicate of the released
-      search.
+    A second reverse and a refinement are duplicates of the reverse entry.
+    A search is stored alongside it. Once released, that search counts as
+    a duplicate of later searches of the same event.
 
     Gap: no examples-ratchet variant runs `search` and `reverse` together.
     """
@@ -1239,17 +1384,9 @@ def test_a_held_search_serves_its_site_and_copy_before_a_reverse_entry(
 ) -> None:
     """While a search entry is held, a lookup at its site and copy takes it over a reverse entry stored before it.
 
-    Rows, the reverse entry first in its row:
-
-    - before the search: the reverse barrier serves the site;
-    - the search held, at its site and copy: the search's barrier;
-    - another copy at that site, and the lattice-translated site: the
-      reverse barrier (the held search serves neither);
-    - once released: the reverse barrier again, the first entry that pairs
-      (the preference holds only while the search is held, in the step that
-      searched it).
-
-    With `search` off, the same lookups serve the first entry that pairs.
+    The reverse serves until a search is stored. The held search serves its
+    own site and copy. Once released, it also serves a matching copy at a
+    translated site. With search switched off, the reverse continues to serve.
 
     Gap: no examples-ratchet variant runs `search` and `reverse` together.
     """
@@ -1269,10 +1406,10 @@ def test_a_held_search_serves_its_site_and_copy_before_a_reverse_entry(
     assert barrier(0, copy=1) == barrier(0, copy=None) == (0.70, source)
     assert barrier(1) == (0.70, source)
     cache.release()
-    assert barrier(0) == (0.70, source)
+    assert barrier(0) == barrier(1, copy=1) == (0.65, "search")
     info = cache.take_step_info()
-    assert (info["hits"], info["misses"]) == (6, 0)
-    assert (info["hits_search"], info[f"hits_{source}"]) == (1, 5)
+    assert (info["hits"], info["misses"]) == (7, 0)
+    assert (info["hits_search"], info[f"hits_{source}"]) == (3, 4)
 
     off, spheres, fields, saddle = _reverse_cache(orientation, search=False)
     first = spheres[0]
@@ -1284,25 +1421,14 @@ def test_a_held_search_serves_its_site_and_copy_before_a_reverse_entry(
 
 @pytest.mark.parametrize("orientation", ["same", "any"])
 @pytest.mark.parametrize("source", ["reverse", "reverse_hit"])
-def test_a_released_search_refuses_a_later_search_and_the_reverse_keeps_serving(
+def test_a_released_search_serves_before_a_reverse_and_refuses_duplicate_searches(
     source: str, orientation: str
 ) -> None:
-    """After `release`, a search stored past a reverse entry refuses a later search of the same event, and the reverse barrier serves.
+    """A released search keeps serving its barrier when later searches are duplicates.
 
-    Three steps, the reverse entry first in its row:
-
-    - step 1: the reverse entry is stored;
-    - step 2: a search of copy 0 at the first site is stored past it, then
-      released;
-    - step 3: a second search of the same event, at the first site and at
-      the lattice-translated site, is refused as
-      ``search_not_stored_duplicate`` (the released search pairs with both),
-      and a lookup at either site serves the reverse barrier.
-
-    This pins only the after-release case: in step 2, a second search held
-    at another site or with another copy would not be a duplicate and would
-    serve its own site and copy before the reverse too. The released search
-    keeps its slot (``entries`` 2).
+    A reverse is stored in step one. A search of the same event is stored
+    in step two, then released. In step three both sites use that search
+    and a new search at either site costs no extra entry.
 
     Gap: no examples-ratchet variant runs `search` and `reverse` together.
     """
@@ -1336,12 +1462,12 @@ def test_a_released_search_refuses_a_later_search_and_the_reverse_keeps_serving(
     store(0, 0.64, "search", 0)
     store(1, 0.63, "search", 0)
     assert [e.source for e in cache.entries[7]] == [source, "search"]
-    assert barrier(0) == barrier(1) == (0.70, source)
+    assert barrier(0) == barrier(1) == (0.65, "search")
     cache.release()
     info = cache.take_step_info()
     assert (info["search_stored"], info["search_not_stored_duplicate"]) == (1, 2)
     assert (info[f"{source}_stored"], info["entries"]) == (1, 2)
-    assert (info["hits"], info[f"hits_{source}"], info["hits_search"]) == (2, 2, 0)
+    assert (info["hits"], info[f"hits_{source}"], info["hits_search"]) == (2, 0, 2)
     assert info["misses"] == 0
 
 
@@ -1480,7 +1606,16 @@ def test_reverse_entries_are_counted_under_their_own_names(from_hits: bool) -> N
         cache.record_audit(movers[0], reference, 0.70, 0.703, source=source)
         entry = cache.entries[reference][0]
         assert (entry.source, entry.site, entry.copy) == (source, None, None)
-    reasons = ("no_row", "no_match", "ambiguous", "energy", "unrefined", "basin")
+    reasons = (
+        "no_row",
+        "no_match",
+        "ambiguous",
+        "energy",
+        "hit",
+        "recycled",
+        "unrefined",
+        "basin",
+    )
     for reason in reasons:
         cache.reverse_not_stored(reason)
     info = cache.take_step_info()
@@ -1513,3 +1648,81 @@ def test_reverse_entries_are_counted_under_their_own_names(from_hits: bool) -> N
     assert not any(key in info for key in WHEN_NONZERO)
     assert set(REVERSE_KEYS) <= set(info)
     assert all(info[key] == 0 for key in REVERSE_KEYS)
+
+
+@pytest.mark.parametrize("lookup_centre", ["stored", "mapped"])
+@pytest.mark.parametrize("centre", ["move_atom", "midpoint"])
+def test_an_atom_exactly_rcut_from_the_move_atom_is_in_the_stored_sphere(
+    centre: str, lookup_centre: str
+) -> None:
+    """An atom exactly `rcut` from the move atom is held, stored with the event, and a site with another species there misses.
+
+    The neighbour list keeps an atom at exactly `rcut`. The move atom's final
+    displacement of 1 A puts the midpoint centre 0.5 A from it, so the radius
+    is raised to `rcut` + 0.5 A = 2.5 A, exactly the centre's distance from
+    the second atom, 2 A the other way. A strict less-than at the raised
+    radius (and, with `centre = move_atom`, at `rcut` itself) left that atom
+    out, and the site with Cu in its place was a hit.
+
+    Gap: no examples-ratchet cell has an atom exactly `rcut` from a move atom,
+    and a ratchet cannot place one.
+    """
+    cache = EventCache(
+        EventCacheConfig(
+            enabled=True,
+            radius=2.0,
+            position_tol=0.02,
+            centre=centre,
+            lookup_centre=lookup_centre,
+        ),
+        saddle_disp_thr=0.001,
+        cell=np.eye(3) * 40.0,
+        pbc=np.array([False, False, False]),
+        rcut=2.0,
+    )
+    positions = np.array([[20.0, 20, 20], [18, 20, 20]])
+    field = np.array([[1.0, 0, 0], [0, 0, 0]])
+    neighbors = np.arange(2)
+    site = cache.sphere(positions, np.array(["Ni", "Ni"]), 0)
+    assert site.indices.tolist() == [0, 1]
+    cache.store(7, site, neighbors, field, 0.5 * field, barrier=0.65)
+    (entry,) = cache.entries[7]
+    assert entry.species.tolist() == ["Ni", "Ni"]
+    assert cache.lookup(7, site, neighbors, field) is not None
+    other = cache.sphere(positions, np.array(["Ni", "Cu"]), 0)
+    assert cache.lookup(7, other, neighbors, field) is None
+
+
+@pytest.mark.parametrize(
+    ("rcut", "hop"),
+    [(1.0, 3.0), (None, 2 * 1.9999999998)],
+    ids=["rcut 1, hop 3 A", "no rcut, offset 1.9999999998 A"],
+)
+def test_a_midpoint_event_whose_floored_sphere_reaches_past_the_held_atoms_is_refused(
+    rcut: float | None, hop: float
+) -> None:
+    """A midpoint event whose radius, raised by RCUT_SLACK, puts its sphere past the atoms held around the move atom is not stored (``not_stored_outside``).
+
+    `radius` = 2 A, so the atoms held reach 2 x 2 = 4 A. With `rcut` = 1 A
+    and a 3 A hop the centre is 1.5 A out and the radius rcut + offset +
+    RCUT_SLACK = 2.500000001 A: the sphere reaches 4.000000001 A. With no
+    rcut and the centre 1.9999999998 A out the radius is 2.0000000008 A and
+    the sphere reaches 4.0000000006 A. Before RCUT_SLACK both reached 4 A
+    or less and were stored; the refusal is intended (the slack keeps an
+    atom at exactly rcut in the sphere).
+
+    Gap: no examples-ratchet cell puts a midpoint sphere at the reach.
+    """
+    cache = EventCache(
+        EventCacheConfig(enabled=True, radius=2.0, centre="midpoint"),
+        saddle_disp_thr=0.001,
+        cell=np.eye(3) * 20.0,
+        pbc=np.array([True, True, True]),
+        rcut=rcut,
+    )
+    positions = np.array([[10.0, 10, 10], [10.0, 11.5, 10]])
+    field = np.array([[hop, 0, 0], [0, 0, 0]])
+    site = cache.sphere(positions, np.array(["Ni", "Ni"]), 0)
+    cache.store(7, site, np.arange(2), field, 0.5 * field, barrier=0.5)
+    info = cache.take_step_info()
+    assert (len(cache), info["stored"], info["not_stored_outside"]) == (0, 0, 1)

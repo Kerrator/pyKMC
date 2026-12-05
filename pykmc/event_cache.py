@@ -29,7 +29,8 @@ Positions are always compared relative to the move atom, so a hit is a
 translation that brings the two move atoms together. The centre only decides
 which atoms are compared. An entry keeps its centre relative to its move atom
 and the radius of its sphere: `radius`, raised to `rcut` plus the centre's
-distance from the move atom when that is larger, so no rcut atom is outside.
+distance from the move atom (plus `RCUT_SLACK`) when that is larger, so no
+rcut atom is outside, one at exactly `rcut` included.
 
 A lookup takes the site's sphere in one of two ways (`lookup_centre`).
 `stored`: around each entry's own centre, with the entry's radius, so the two
@@ -81,8 +82,9 @@ once, as no turn can beat it. Every step depends on the geometry only, so
 the pick does too; a value within rounding of half a grid step can still
 round either way.
 
-A lookup with a position or final displacement that is not finite (NaN or
-inf) is a miss, and such an event is not stored.
+A non-finite position, final displacement or supplied saddle displacement
+makes a lookup miss. A non-finite reference row barrier counts as
+`lookup_refused_barrier_not_finite`. Neither case serves a cached event.
 
 The saddle displacements of a hit are the stored ones turned by it. An entry
 with no two atoms out of line with the centre has no seeds and gets no turns;
@@ -95,7 +97,7 @@ from collections import Counter
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from functools import cached_property
-from typing import Iterable, Optional
+from typing import Any, Iterable, NamedTuple, Optional
 
 import numpy as np
 from scipy.optimize import linprog
@@ -146,6 +148,9 @@ MINIMAX_TURN = 0.05
 FLOOR_STEPS = 3
 FLOOR_WEIGHTS = (1.0, 1e2, 1e4)
 FLOOR_SLACK = 1e-12
+# The spheres reach RCUT_SLACK (A) past `rcut`: the neighbour list keeps an
+# atom at exactly `rcut`, and its distance here may round a little above it.
+RCUT_SLACK = 1e-9
 # The grids the pick rounds to: errors and the saddle in A, the turn bare.
 ERROR_GRID = 1e-4
 KEY_GRID = 1e-4
@@ -672,9 +677,15 @@ SEARCH_KEYS = (
 # ones can be counted only with `reverse` (`reverse_from_hits`).
 WHEN_NONZERO = (
     "not_stored_not_finite",
+    # lookups refused because the reference row's barrier is NaN or inf
+    "lookup_refused_barrier_not_finite",
     "search_not_stored_not_finite",
     "reverse_not_stored_not_finite",
     "reverse_hit_not_stored_not_finite",
+    "failed_cached_refined",
+    "failed_cached_search",
+    "failed_cached_reverse",
+    "failed_cached_reverse_hit",
 )
 
 # Per-step counts written only with `[EventCache] reverse`
@@ -689,6 +700,8 @@ REVERSE_KEYS = (
     "reverse_not_stored_no_match",
     "reverse_not_stored_ambiguous",
     "reverse_not_stored_energy",
+    "reverse_not_stored_hit",
+    "reverse_not_stored_recycled",
     "reverse_not_stored_unrefined",
     "reverse_not_stored_basin",
 )
@@ -704,22 +717,8 @@ REVERSE_HIT_KEYS = (
     "reverse_hit_not_stored_duplicate",
     "reverse_hit_not_stored_full",
 )
-# Entry sources whose barrier is not a search's or refinement's at the site.
-# Such an entry does not refuse a search as a duplicate, and a lookup at a
-# search's site, for the search's own `copy`, takes the search over it while
-# that search is held, in the step that searched it. After release() the
-# first entry that pairs serves again, a reverse entry stored first included.
-# The released search still counts: the duplicate check passes over only these
-# sources, so a later search of the same event (at its site, or at another
-# site that pairs) is refused as a duplicate and the reverse barrier keeps
-# serving. While held, a search pairs only at its own site and `copy`, so a
-# second search of the same event at another site, or at the same site with
-# another `copy`, is stored too and, while held, serves its own site and copy
-# before the reverse: several searches of one event can beat the reverse in
-# one step (`Refinement` stores then looks up for every copy of every atom,
-# and calls release() once after that loop). The released search keeps a
-# `max_entries` slot until its row is purged
-# (:meth:`EventCache.store`, :meth:`EventCache.lookup`)
+# These barriers are inferred from an executed event. A matching search
+# can be stored alongside them and supplies the barrier whenever it pairs.
 REVERSE_SOURCES = ("reverse", "reverse_hit")
 
 
@@ -822,8 +821,9 @@ class Entry:
         `centre = move_atom`.
     radius : float
         The sphere's radius, A: `radius`, or `rcut` plus the length of
-        `centre` if that is larger. 0 = not set: such an entry pairs only
-        through :meth:`EventCache._pair`, which does not use it.
+        `centre` plus `RCUT_SLACK` if that is larger. 0 = not set: such an
+        entry pairs only through :meth:`EventCache._pair`, which does not use
+        it.
 
     """
 
@@ -858,6 +858,8 @@ class Hit:
         Their displacement from the current minimum to the saddle, (k, 3).
     source : str
         The source of the entry that gave the hit (:class:`Entry`).
+    turned : bool
+        Whether lookup applied a turn to the stored saddle displacements.
 
     """
 
@@ -865,6 +867,17 @@ class Hit:
     atoms: np.ndarray
     displacements: np.ndarray
     source: str = "refined"
+    turned: bool = False
+
+
+class AuditError(NamedTuple):
+    """The barrier error (eV) and winning match for one successful audit."""
+
+    atom: int
+    reference: int
+    error: float
+    source: str
+    turned: bool
 
 
 class EventCache:
@@ -884,7 +897,11 @@ class EventCache:
     rcut : float, optional
         `[AtomicEnvironment] rcut`, the radius of the atoms a reference event
         carries. An entry's sphere is never smaller than `rcut` plus its
-        centre's distance from the move atom. None: no such floor.
+        centre's distance from the move atom, plus `RCUT_SLACK`. None is
+        taken as 0, so the radius is still floored at that distance plus
+        `RCUT_SLACK`; with a midpoint centre that floor can put the sphere
+        past the atoms held around the move atom, and the event is then
+        refused (``not_stored_outside``), as intended.
 
     Raises
     ------
@@ -913,7 +930,7 @@ class EventCache:
         self.lookup_centre = config.lookup_centre
         self.rcut = 0.0 if rcut is None else float(rcut)
         # The atoms held around a move atom (:meth:`sphere`) lie within this of it
-        self.reach = max(self.radius, self.rcut)
+        self.reach = max(self.radius, self.rcut + RCUT_SLACK)
         if self.centre != "move_atom":
             self.reach *= 2
         self.orientation = config.orientation
@@ -950,7 +967,7 @@ class EventCache:
         # Per reference row, the entries that get no turns (`orientation = any`)
         self.without_turns: Counter = Counter()
         self.counts: Counter = Counter()
-        self.audit_errors: list[tuple[int, int, float, str]] = []
+        self.audit_errors: list[AuditError] = []
         # With `search`: the step's successful event searches
         # (`EventSearchOutput`), set by the step and taken by its refinement
         self.searched: list = []
@@ -967,7 +984,8 @@ class EventCache:
         """Return the atoms around a move atom, relative to it.
 
         With `centre = move_atom` these are the atoms within `radius` of the
-        move atom (within `rcut` if that is larger). With `centre = midpoint`
+        move atom (within `rcut` plus `RCUT_SLACK` if that is larger, so an
+        atom at exactly `rcut` is held). With `centre = midpoint`
         they are the atoms within twice that: an event's sphere is cut from
         them around its centre, and an event whose sphere would reach further
         is not stored (:meth:`_own`).
@@ -1082,8 +1100,9 @@ class EventCache:
         """Return a site's own sphere for an event, its field, centre and radius.
 
         The centre is :meth:`event_centre`. The radius is `radius`, raised to
-        `rcut` plus the centre's distance from the move atom when that is
-        larger, so no rcut atom is outside the sphere. None if the centre is
+        `rcut` plus the centre's distance from the move atom plus `RCUT_SLACK`
+        when that is larger, so no rcut atom is outside the sphere, one at
+        exactly `rcut` included. None if the centre is
         out of reach, or the sphere would reach past the atoms held around the
         site or across half the cell.
         """
@@ -1091,7 +1110,7 @@ class EventCache:
         if centre is None:
             return None
         offset = float(np.linalg.norm(centre))
-        radius = max(self.radius, self.rcut + offset)
+        radius = max(self.radius, self.rcut + offset + RCUT_SLACK)
         if radius + offset > self.reach or 2 * radius >= self.narrowest:
             return None
         sphere = self._cut(around, centre, radius)
@@ -1967,7 +1986,7 @@ class EventCache:
         final_displacements: np.ndarray,
         copy: Optional[int] = None,
         skip: tuple[str, ...] = (),
-        held: bool = False,
+        search_only: bool = False,
         own: Optional[tuple] = None,
     ) -> Optional[tuple[Entry, Sphere, np.ndarray, Optional[np.ndarray]]]:
         """Return the first entry that pairs with the site, its sphere, pairing and turn.
@@ -1985,13 +2004,13 @@ class EventCache:
         differ by less than `COPY_ATOL` on the site, so the copy's index
         decides, not the final displacements.
 
-        Entries whose `source` is in `skip` are passed over; with `held`, so
-        is every entry not held at `around`.
+        `skip` excludes the listed sources. `search_only` considers only
+        entries stored from a search.
         """
         memo: dict = {} if own is None else {"own": own}
         site_key = None
         for entry in self.entries.get(reference, []):
-            if entry.source in skip or (held and entry.site is not around):
+            if entry.source in skip or (search_only and entry.source != "search"):
                 continue
             if entry.site is not None and (
                 entry.site is not around or entry.copy != copy
@@ -2025,6 +2044,8 @@ class EventCache:
         neighbors: np.ndarray,
         final_displacements: np.ndarray,
         copy: Optional[int] = None,
+        saddle_displacements: Optional[np.ndarray] = None,
+        barrier: Optional[float] = None,
     ) -> Optional[Hit]:
         """Look up an event of `reference` at a site, before its refinement.
 
@@ -2043,31 +2064,48 @@ class EventCache:
             The symmetric copy of the reference event looked up (its index in
             the row's `sym_matrix`), or None. An entry held at its site
             (:meth:`release`) serves only the same `copy` (None only None).
-            When the first entry that pairs is a reverse one
-            (`REVERSE_SOURCES`) and a search entry held at `sphere` for this
-            `copy` pairs too, the search entry serves: its barrier is the one
-            searched at this site in this step. The preference lasts only
-            while the search is held; after :meth:`release`, the first entry
-            that pairs serves again (the reverse one, if stored first), and
-            the released search refuses a later search of the same event as
-            a duplicate (:meth:`store`). A held search pairs only at its own
-            site and `copy`, so searches of the same event at other sites,
-            or at this site with another `copy`, held in the same step, each
-            serve their own site and copy before the reverse entry.
+            If the first match is a reverse entry and search is enabled, a
+            matching search takes precedence. A held search must match this
+            site and copy. A released search uses the ordinary geometry and
+            final-displacement checks.
+        saddle_displacements : Optional[np.ndarray]
+            The copy's saddle positions less the reference's mapped initial
+            positions, (len(neighbors), 3), or None. Only checked to be
+            finite: an entry pairs on the minimum and the final displacements
+            alone, so a hit would hide a copy whose saddle is NaN or inf.
+        barrier : Optional[float]
+            The reference row's barrier, eV, or None. Only checked to be
+            finite: a hit serves the entry's own barrier, so it would hide a
+            row whose barrier is NaN or inf. Such a lookup is refused and
+            counted ``lookup_refused_barrier_not_finite``, not as a miss.
 
         Returns
         -------
         Hit or None
-            None (a miss) also when a position or final displacement is not
-            finite, or the sphere is not `finite`.
+            None when the reference row's barrier is not finite (a refusal,
+            counted as above), or a miss, also when a position, final
+            displacement or saddle displacement is not finite, or the sphere
+            is not `finite`.
 
         """
+        if barrier is not None and not _finite(barrier):
+            # Refused, not missed: no entry serves a row whose barrier is broken
+            self.counts["lookup_refused_barrier_not_finite"] += 1
+            return None
         found = None
-        if sphere.finite and _finite(sphere.positions, final_displacements):
+        given: list[Any] = [sphere.positions, final_displacements]
+        if saddle_displacements is not None:
+            given.append(saddle_displacements)
+        if sphere.finite and _finite(*given):
             found = self._find(reference, sphere, neighbors, final_displacements, copy)
         if self.search and found is not None and found[0].source in REVERSE_SOURCES:
             searched = self._find(
-                reference, sphere, neighbors, final_displacements, copy, held=True
+                reference,
+                sphere,
+                neighbors,
+                final_displacements,
+                copy,
+                search_only=True,
             )
             if searched is not None:
                 found = searched
@@ -2090,6 +2128,7 @@ class EventCache:
             atoms=cut.indices[partners[kept]],
             displacements=displacements,
             source=entry.source,
+            turned=turn is not None,
         )
 
     def store(
@@ -2125,24 +2164,10 @@ class EventCache:
         finite: ``search_not_stored_not_finite``, ``reverse_not_stored_not_finite``
         or ``reverse_hit_not_stored_not_finite``, in the step's counts when not
         zero). A search's entry is held at ``sphere`` until :meth:`release`.
-        A reverse entry (``source`` ``"reverse"`` or ``"reverse_hit"``) is not
-        a duplicate of a search offered later: its barrier was not searched or
-        refined at the site, so the search is stored (unless the cache is at
-        `max_entries`: ``search_not_stored_full``, and the reverse entry
-        serves) and, while held, serves its site and copy in that step
-        (:meth:`lookup`). After :meth:`release` the first entry that pairs
-        serves again, so a reverse entry stored before the search serves. The
-        released search is not inert: only reverse entries are passed over
-        here, so a later search of the same event, at its site or at another
-        that pairs, is refused as ``search_not_stored_duplicate`` and the
-        reverse barrier keeps serving. While held, a search pairs only at its
-        own site and `copy`, so a search of the same event at another site,
-        or at this site with another `copy`, is not its duplicate: it is
-        stored and, while held, serves its own site and copy before the
-        reverse. `Refinement` stores then looks up for every copy of every
-        atom and calls :meth:`release` once after that loop, so several
-        searches of one event can beat a reverse entry in the same step. The
-        released search keeps a `max_entries` slot until its row is purged.
+        A search can be stored alongside a matching reverse entry if there
+        is room. While held, it serves its own site and copy. After release
+        it serves wherever it pairs, ahead of the reverse entry, and later
+        searches that pair with it count as duplicates.
 
         Parameters
         ----------
@@ -2224,7 +2249,9 @@ class EventCache:
 
         ``"centre"``: the active volume is on and the search was not centred
         on its move atom. ``"not_finite"``: its minima, saddle or barrier hold
-        a NaN or inf (also counted by :meth:`store` for a value it is handed).
+        a NaN or inf, or so do the saddle displacements of the reference copy
+        it found or that row's barrier (also counted by :meth:`store` for a
+        value it is handed).
         ``"null"``: it moves no rcut atom of its site by more
         than `position_tol` between its two minima, so it is not an event (a
         refinement of such a row fails). ``"minimum"``: an atom of its initial minimum is
@@ -2247,19 +2274,23 @@ class EventCache:
             for entry in entries:
                 entry.site = None
 
-    def reverse_not_stored(self, reason: str) -> None:
+    def reverse_not_stored(self, reason: str, source: str = "reverse") -> None:
         """Count an executed event whose reverse is not stored, by ``reason``.
 
         Its backward reference row was not identified: ``"no_row"`` (the row is
         not in the table), ``"no_match"`` (it does not lead back from the new
         minimum) or ``"ambiguous"`` (more than one of its copies does). Or:
         ``"energy"`` (the reverse barrier is further from the row's than
-        `refined_energy_thr`, so a hit would be refused), ``"unrefined"`` (the
-        event was not refined in this step; with `reverse_from_hits`, nor was
-        it a cache hit), ``"basin"`` (the step explored a basin, whichever
-        event it executed in the end).
+        `refined_energy_thr`, so a hit would be refused), ``"hit"`` (executed
+        cache hit, C, with `reverse_from_hits` off), ``"recycled"`` (recycled
+        refinement, RT), ``"unrefined"`` (unrefined row, F), or ``"basin"``
+        (the step explored a basin, whichever event it executed in the end).
+        A coordinate check that finds a NaN or inf in either system minimum,
+        the executed saddle, or the backward row's minima counts
+        ``"not_finite"`` under the eligible source (``"reverse"`` or
+        ``"reverse_hit"``).
         """
-        self.counts[f"reverse_not_stored_{reason}"] += 1
+        self.counts[f"{source}_not_stored_{reason}"] += 1
 
     def purge(self, references: Iterable[int]) -> int:
         """Remove the entries of purged reference rows; return how many went."""
@@ -2270,13 +2301,17 @@ class EventCache:
         self.counts["purged"] += removed
         return removed
 
-    def execution_failed(self, reference: int) -> None:
+    def execution_failed(self, reference: int, source: str | None = None) -> None:
         """Count a cached event that failed endpoint validation; drop its entries.
 
+        A row carrying its lookup source also increments `failed_cached_<source>`.
+        An older row without source information contributes only to the total.
         The entries of its reference row go at once: the row is purged after
         the selection loop, and no entry may outlive it.
         """
         self.counts["failed_cached"] += 1
+        if isinstance(source, str):
+            self.counts[f"failed_cached_{source}"] += 1
         self.purge([reference])
 
     def record_audit(
@@ -2286,22 +2321,29 @@ class EventCache:
         cached: float,
         refined: Optional[float],
         source: str = "refined",
+        turned: bool = False,
     ) -> None:
         """Record an audited hit: its cached barrier and the fresh refinement's.
 
         ``refined`` is None when the audit refinement did not converge.
-        ``source`` is the hit's (:class:`Hit`).
+        ``source`` and ``turned`` describe the winning :class:`Hit`.
         """
         if refined is None:
             self.counts["audit_failed"] += 1
             return
         self.counts["audited"] += 1
         self.audit_errors.append(
-            (int(atom), int(reference), float(abs(cached - refined)), source)
+            AuditError(
+                int(atom), int(reference), float(abs(cached - refined)), source, turned
+            )
         )
 
     def take_step_info(self) -> dict:
-        """Return this step's counts, and reset them."""
+        """Return this step's counts and audit results, and reset them.
+
+        With audit enabled and `orientation = any`, each successful audit also
+        appears in `audit_records` as [atom, reference, error in eV, source, turned].
+        """
         info = {
             key: int(self.counts[key])
             for key in (
@@ -2327,17 +2369,24 @@ class EventCache:
             info["entries_without_turns"] = sum(self.without_turns.values())
         for key in WHEN_NONZERO:
             if key not in SEARCH_KEYS and self.counts[key]:
-                # Events refused for a NaN or inf position, displacement or barrier
                 info[key] = int(self.counts[key])
         info["entries"] = len(self)
         info["largest_outside_displacement"] = round(self.largest_outside, 6)
         self.largest_outside = 0.0
         if self.audit_errors:
-            info["worst_audit_error"] = max(e for _, _, e, _ in self.audit_errors)
+            info["worst_audit_error"] = max(row.error for row in self.audit_errors)
             # [atom, reference event, |cached - refined| eV], one per audited hit
             info["audit_errors"] = [
-                [a, r, round(e, 7)] for a, r, e, _ in self.audit_errors
+                [row.atom, row.reference, round(row.error, 7)]
+                for row in self.audit_errors
             ]
+            if self.audit and self.orientation == "any":
+                info["audit_records"] = [
+                    [*triple, row.source, row.turned]
+                    for triple, row in zip(
+                        info["audit_errors"], self.audit_errors, strict=True
+                    )
+                ]
         if self.search:
             # `hits` and the audit lists above cover every source; these are
             # the search entries' share.
@@ -2352,7 +2401,7 @@ class EventCache:
                 if key in SEARCH_KEYS and self.counts[key]:
                     # Searches refused for a NaN or inf value
                     info[key] = int(self.counts[key])
-            errors = [e for _, _, e, source in self.audit_errors if source == "search"]
+            errors = [row.error for row in self.audit_errors if row.source == "search"]
             if errors:
                 info["worst_search_audit_error"] = max(errors)
                 info["search_audit_errors"] = [round(e, 7) for e in errors]
@@ -2360,14 +2409,14 @@ class EventCache:
             # `hits` and the audit lists above cover every source; these are
             # the reverse entries' share.
             info.update({key: int(self.counts[key]) for key in REVERSE_KEYS})
-            errors = [e for _, _, e, source in self.audit_errors if source == "reverse"]
+            errors = [row.error for row in self.audit_errors if row.source == "reverse"]
             if errors:
                 info["worst_reverse_audit_error"] = max(errors)
                 info["reverse_audit_errors"] = [round(e, 7) for e in errors]
         if self.reverse_from_hits:
             info.update({key: int(self.counts[key]) for key in REVERSE_HIT_KEYS})
             errors = [
-                e for _, _, e, source in self.audit_errors if source == "reverse_hit"
+                row.error for row in self.audit_errors if row.source == "reverse_hit"
             ]
             if errors:
                 info["worst_reverse_hit_audit_error"] = max(errors)
