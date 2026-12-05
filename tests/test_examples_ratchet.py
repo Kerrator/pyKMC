@@ -94,6 +94,7 @@ def _args(strict=False, runs=2):
         runs=runs,
         missing=[],
         seeded_runs={},
+        pin=None,
     )
 
 
@@ -337,7 +338,7 @@ def test_neither_exact_nor_the_fingerprint_chooses_the_seed_or_the_verdict(
     """
     energy = {1: -27064.6, 2: -27064.6109716}
 
-    def fake_run(name, steps, folder, mpirun, timeout, seed=None):
+    def fake_run(name, steps, folder, mpirun, timeout, seed=None, cpus=None):
         return _run(seed=seed, energy_1=energy[seed])
 
     monkeypatch.setattr(ratchet, "run_example", fake_run)
@@ -395,7 +396,7 @@ def test_seeded_update_runs_at_least_n_distinct_seeds(
     # Seeds 1 and 2 give each counter its N=2 pool; seed 3 the pool's first value.
     first_rows = {row[0]: row for row in reversed(N2_POOLS)}
 
-    def fake_run(name, steps, folder, mpirun, timeout, seed=None):
+    def fake_run(name, steps, folder, mpirun, timeout, seed=None, cpus=None):
         index = seed - 1 if seed in (1, 2) else 0
         return _run(seed=seed, **{n: row[1][index] for n, row in first_rows.items()})
 
@@ -433,7 +434,7 @@ def test_an_entry_keeping_fewer_than_n_runs_is_not_written(
     """
     barrier = dict(enumerate(barriers, start=1))
 
-    def fake_run(name, steps, folder, mpirun, timeout, seed=None):
+    def fake_run(name, steps, folder, mpirun, timeout, seed=None, cpus=None):
         return _run(seed=seed, barrier=barrier[seed], **CORE)
 
     monkeypatch.setattr(ratchet, "run_example", fake_run)
@@ -926,7 +927,7 @@ def _barrier_runs(monkeypatch: pytest.MonkeyPatch, barriers: dict) -> None:
     order = iter(barriers.get(None, []))
     calls = {}
 
-    def fake_run(name, steps, folder, mpirun, timeout, seed=None):
+    def fake_run(name, steps, folder, mpirun, timeout, seed=None, cpus=None):
         if seed is None:
             barrier = next(order, None)
         else:
@@ -1048,7 +1049,7 @@ def _scripted_runs(monkeypatch: pytest.MonkeyPatch, script: dict) -> None:
     """
     left = {key: list(outcomes) for key, outcomes in script.items()}
 
-    def fake_run(name, steps, folder, mpirun, timeout, seed=None):
+    def fake_run(name, steps, folder, mpirun, timeout, seed=None, cpus=None):
         if not left.get(seed):
             pytest.fail(f"a run not in the script was made: seed {seed}")
         outcome = left[seed].pop(0)
