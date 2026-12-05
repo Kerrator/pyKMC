@@ -1,0 +1,56 @@
+# Every push to SK_artn_gpu_stack is merged into SK_Yihang (the GPU stack with
+# the event cache). The merged branch must pass the lint gate before it is
+# pushed. On a merge conflict or a lint failure nothing is pushed and this job
+# fails; merge SK_artn_gpu_stack into SK_Yihang by hand.
+
+name: sync SK_Yihang
+
+on:
+  push:
+    branches:
+      - SK_artn_gpu_stack
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-sk-yihang
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: SK_Yihang
+          fetch-depth: 0
+
+      - name: Merge the pushed stack commit into SK_Yihang
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git merge --no-ff --no-edit \
+              -m "Merge SK_artn_gpu_stack ${GITHUB_SHA::8} into SK_Yihang" "$GITHUB_SHA"; then
+            git merge --abort
+            echo "::error::SK_artn_gpu_stack ${GITHUB_SHA::8} does not merge cleanly into SK_Yihang. Merge it by hand."
+            exit 1
+          fi
+
+      - name: Format check
+        uses: astral-sh/ruff-action@v3
+        with:
+          version: "0.15.4"
+          args: "format --check"
+
+      - name: Bug-class lint rules
+        uses: astral-sh/ruff-action@v3
+        with:
+          version: "0.15.4"
+          args: "check --select E4,E7,E9,F,B,Q"
+
+      - name: Lint ratchet
+        run: python3 scripts/lint_ratchet.py
+
+      - name: Push SK_Yihang
+        run: git push origin HEAD:SK_Yihang
