@@ -425,7 +425,7 @@ class Refinement:
                 res.ok_value().neighbors = np.asarray(ctx["neighbors"], dtype=int)
                 # Where those atoms are now: the shell-displacement recycling rule
                 # measures how far they have moved since.
-                res.ok_value().shell_positions = ctx["shell_positions"]
+                res.ok_value().shell_positions = ctx.get("shell_positions")
                 # Now check if energy barrier consistent with generic one
                 # TODO partn should not return different things depending on AV or not. We get the total energy at the saddle point or dE, but not both.
                 # TODO and to be consistent, you should modify res.ok_value().E_saddle.
