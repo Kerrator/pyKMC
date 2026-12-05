@@ -20,9 +20,18 @@ rcut = 6.5
 style = partn
 nsearch = 10
 
-[pARTn] 
+[pARTn]
+# Search settings measured for this vacancy cell only.
+# With the defaults about 1 search in 6 returned the vacancy hop, and some runs found none at step 1
+# and executed a 4.2 eV event; with this block about 2 in 3 do (0 of 80 runs without the hop), at
+# about 1.6 times the force calls per search. The block pushes the first and second neighbours too,
+# asks for a clearly negative curvature, and allows three retries when the curvature turns positive.
+push_dist_thr = 4.0
+push_step_size = 0.3
+eigval_thr = -0.5
+nnewchance = 3
 
-[RateConstant] 
+[RateConstant]
 style = constant
 k0 = 10.0
 T = 300.0
