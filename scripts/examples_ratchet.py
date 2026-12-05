@@ -1103,17 +1103,27 @@ def measure_tolerances(results: list[dict]) -> dict:
         values = [r["counters"][name] for r in results if name in r["counters"]]
         if not values or len(values) < len(results):
             continue
-        centre = statistics.median(values)
+        centre = round(statistics.median(values), 7)
         if rule == "spread":
             spread = max(abs(v - centre) for v in values)
         else:
             spread = SIGMAS * statistics.stdev(values) if len(values) > 1 else 0.0
         measured[name] = {
-            "value": round(centre, 7),
-            "tolerance": round(max(spread, precision), 6),
+            "value": centre,
+            "tolerance": round_up(max(spread, precision)),
             "runs": len(values),
         }
     return measured
+
+
+def round_up(tolerance: float) -> float:
+    """Round a tolerance up to 1e-6, so every pooled run stays inside it.
+
+    Rounding to nearest stored 7.6e-05 for a spread of 7.61e-05, and the
+    entry then failed one of its own recorded runs. The 1e-6 slack keeps a
+    value already on the grid (3e-05, held as 3.0000000000000004e-05) there.
+    """
+    return math.ceil(tolerance * 1e6 - 1e-6) / 1e6
 
 
 def summary(result: dict) -> str:
