@@ -335,7 +335,8 @@ class DimerConfig(BaseModel):
         default=1e-3,
         gt=0,
         description="Convergence threshold (in eV/Angstrom) on that measure, for the "
-        "saddle and for both minima. A saddle also needs a negative curvature.",
+        "saddle and for both minima. A saddle also needs a negative curvature, unless "
+        "`seakmc_acceptance` is set.",
     )
     separation: float = Field(
         default=0.005,
@@ -384,6 +385,18 @@ class DimerConfig(BaseModel):
         allow_inf_nan=False,
         description="Minimum energy above the initial state (eV) at the final rotation "
         "image for the translation horizon to activate.",
+    )
+    seakmc_acceptance: bool = Field(
+        default=False,
+        description="Accept the converged dimer centre as the saddle as SEAKMC does: no "
+        "final rotation, no curvature test and no saddle order check. Use it to compare "
+        "with SEAKMC; the default checks reject higher-order and unverified saddles.",
+    )
+    measured_curvature: bool = Field(
+        default=False,
+        description="Translate with the curvature measured before the last rotation of "
+        "each step, as SEAKMC does, instead of the value fitted along the new direction. "
+        "Use it to follow SEAKMC's search path.",
     )
     negative_curvature_step: Optional[float] = Field(
         default=None, gt=0, allow_inf_nan=False,

@@ -85,6 +85,15 @@ Changes from SEAKMC:
 - The optional translation horizon uses the perpendicular force on later
   positive-curvature stretches above its energy threshold.
 
+Two switches restore SEAKMC's own behaviour where the list above departs from
+it. ``seakmc_acceptance`` keeps the converged centre as the saddle with no
+re-rotation, no curvature test and no saddle order check, as SEAKMC does; its
+barrier, displacement and endpoint tests are left to the caller.
+``measured_curvature`` makes each translation use the curvature measured before
+the step's last rotation instead of the fit; when the trial rotation ends the
+step, the centre's effective force also uses the mode before that rotation, as
+SEAKMC's does.
+
 Dynamic active volume (DAV, Liang and Xu 2023), on by default (``dav``): while
 the dimer climbs out of the basin, each rotation's new mode is multiplied atom
 by atom by a weight between 0 and 1 and renormalised, so the mode gathers on
@@ -286,6 +295,8 @@ def dimer_search(
     perpendicular_relaxation: float = 0.0,
     trans_horizon: bool = False,
     horizon_energy: float = 0.1,
+    seakmc_acceptance: bool = False,
+    measured_curvature: bool = False,
     negative_curvature_step: Optional[float] = None,
     push_off: float = 0.1,
     max_translations: int = 1000,
@@ -351,6 +362,13 @@ def dimer_search(
     horizon_energy : float
         Minimum excess energy in eV at the final rotation image for the
         translation horizon to activate.
+    seakmc_acceptance : bool
+        Accept the converged centre as SEAKMC does: no re-rotation, no
+        curvature test and no saddle order check. The saddle's mode and
+        curvature are those of the last translation step.
+    measured_curvature : bool
+        Translate with the curvature measured before the step's last rotation,
+        as SEAKMC does, instead of the value fitted along the new mode.
     perpendicular_relaxation : float
         Trial-point force coefficient (Å²/eV) for the optional translation
         perpendicular to the mode at positive curvature. Zero disables it.
@@ -548,12 +566,19 @@ def dimer_search(
     mode /= mode_norm
 
     def rotate(
-        x0: np.ndarray, f0: np.ndarray, mode: np.ndarray, climbing: bool = False
-    ) -> tuple[np.ndarray, float, bool, float]:
-        """Return the mode, its curvature, whether exact, and the last image energy.
+        x0: np.ndarray,
+        f0: np.ndarray,
+        mode: np.ndarray,
+        climbing: bool = False,
+        measured: bool = False,
+    ) -> tuple[np.ndarray, float, bool, float, np.ndarray]:
+        """Return the mode, curvature, exactness, image energy and centre mode.
 
+        The centre mode is the one the centre's effective force uses.
         ``climbing``: the step meets DAV's conditions other than the curvature,
-        which is tested before each rotation.
+        which is tested before each rotation. ``measured``: after a rotation,
+        return the curvature measured before it; after the trial rotation, also
+        return the mode before it for the centre (SEAKMC's ROCURV and FE).
         """
         n_rotations = 0
         while True:
@@ -566,7 +591,7 @@ def dimer_search(
             if angle_check:
                 check_angle(step + int(rotation_done), image)
             if rotation_done:
-                return mode, curvature, True, image_energy
+                return mode, curvature, True, image_energy, mode
 
             # Trial rotation by pi/4 in the plane of the mode and the
             # rotational force.
@@ -586,7 +611,9 @@ def dimer_search(
                 # Native NTSITR advances on the image that ends the rotation.
                 check_angle(step + int(trial_converged or rotation_done), trial_image)
             if trial_converged:
-                return trial, curvature_trial, True, trial_energy
+                if measured:
+                    return trial, curvature, True, trial_energy, mode
+                return trial, curvature_trial, True, trial_energy, trial
 
             # Rotate to the analytic angle (SEAKMC's fit of the rotational
             # force, written with atan2 so that angle is phi in (0, pi/2]).
@@ -610,11 +637,12 @@ def dimer_search(
             b1 = -f_rot1
             a1 = curvature - curvature_trial + b1
             a0 = curvature - a1
+            before = curvature
             curvature = a0 + a1 * math.cos(2 * phi) + b1 * math.sin(2 * phi)
 
             n_rotations += 1
             if rotation_done:
-                return mode, curvature, False, trial_energy
+                return mode, before if measured else curvature, False, trial_energy, mode
 
     found: dict = {}
     try:
@@ -626,17 +654,21 @@ def dimer_search(
         horizon = False
         kicks = 0  # displacements off a stationary start
         saddle = None
+        curvature = None  # along the mode, from the last rotation
         for step in range(max_translations):
             if step > 0:
                 e0, f0 = evaluate(x0)
             if angle_check:
                 check_angle(step, x0)
             if step >= min_translations and measure(f0) < force_tolerance:
-                mode, curvature, exact, _ = rotate(x0, f0, mode)
+                if seakmc_acceptance and curvature is not None:
+                    saddle = x0
+                    break
+                mode, curvature, exact, _, _ = rotate(x0, f0, mode)
                 if not exact:
                     _, f1 = evaluate(x0 + separation * mode)
                     _, curvature = _rotational_force(f0, f1, mode, separation)
-                if curvature >= 0:
+                if curvature >= 0 and not seakmc_acceptance:
                     return result("positive_curvature")
                 saddle = x0
                 break
@@ -644,11 +676,13 @@ def dimer_search(
             climbing = (
                 dav and in_basin and line_curvature < 0 and step > _DAV_IGNORE_STEPS
             )
-            mode, curvature, _, image_energy = rotate(x0, f0, mode, climbing)
+            mode, curvature, _, image_energy, centre_mode = rotate(
+                x0, f0, mode, climbing, measured_curvature
+            )
             if curvature < 0:
                 in_basin = False
             # Native projects the centre before updating TR_HOR, and the trial after.
-            f_eff = _translation_force(f0, mode, curvature, horizon)
+            f_eff = _translation_force(f0, centre_mode, curvature, horizon)
             if trans_horizon:
                 horizon = _translation_horizon(
                     in_basin,
@@ -722,14 +756,18 @@ def dimer_search(
             _, f1 = evaluate(saddle + separation * v)
             return (f0 - f1) / separation
 
-        second = _second_curvature(
-            hessian_product, project, mode, curvature, rng.standard_normal(x0.shape)
-        )
+        order_failure = None
+        if not seakmc_acceptance:
+            second = _second_curvature(
+                hessian_product, project, mode, curvature, rng.standard_normal(x0.shape)
+            )
+            if second is None:
+                order_failure = "saddle_order_unverified"
+            elif second < -_ORDER_TOLERANCE:
+                order_failure = "higher_order_saddle"
         found["force_calls_saddle"] = calls
-        if second is None:
-            return result("saddle_order_unverified", **found)
-        if second < -_ORDER_TOLERANCE:
-            return result("higher_order_saddle", **found)
+        if order_failure is not None:
+            return result(order_failure, **found)
 
         minima = []
         for sign in (-1.0, 1.0):

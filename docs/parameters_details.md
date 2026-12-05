@@ -526,7 +526,7 @@
   </details>
 - **`force_tolerance`** : `float`, default = `0.001`
   <details><summary>Description</summary>
-  Convergence threshold (in eV/Angstrom) on that measure, for the saddle and for both minima. A saddle also needs a negative curvature.
+  Convergence threshold (in eV/Angstrom) on that measure, for the saddle and for both minima. A saddle also needs a negative curvature, unless `seakmc_acceptance` is set.
   </details>
 - **`separation`** : `float`, default = `0.005`
   <details><summary>Description</summary>
@@ -567,6 +567,14 @@
 - **`horizon_energy`** : `float`, default = `0.1`
   <details><summary>Description</summary>
   Minimum energy above the initial state (eV) at the final rotation image for the translation horizon to activate.
+  </details>
+- **`seakmc_acceptance`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  Accept the converged dimer centre as the saddle as SEAKMC does: no final rotation, no curvature test and no saddle order check. Use it to compare with SEAKMC; the default checks reject higher-order and unverified saddles.
+  </details>
+- **`measured_curvature`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  Translate with the curvature measured before the last rotation of each step, as SEAKMC does, instead of the value fitted along the new direction. Use it to follow SEAKMC's search path.
   </details>
 - **`negative_curvature_step`** : `float`, optional
   <details><summary>Description</summary>

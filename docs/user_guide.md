@@ -346,6 +346,17 @@ start_radius = 3.0
   and the trial point uses the new flag. While active at positive curvature, the dimer
   translates along the part of the physical force perpendicular to its mode. The separate
   `perpendicular_relaxation` correction resumes when the horizon turns off.
+- Set `seakmc_acceptance = True` to accept the converged centre as SEAKMC does. The final
+  rotation, the negative-curvature test and the saddle order check are skipped, so the saddle
+  keeps the direction and curvature of the last translation step and costs no extra force
+  calls. By default a centre whose second-lowest curvature does not settle within 40
+  iterations is rejected as `saddle_order_unverified`; on large active volumes, such as
+  the Fe loop, that can reject saddles SEAKMC keeps. Barrier, displacement and endpoint
+  tests still apply where the caller makes them.
+- Set `measured_curvature = True` to translate with the curvature measured before each
+  step's last rotation, as SEAKMC does, instead of the value fitted along the new direction.
+  Where the two differ in sign a different step rule applies, so set it, with
+  `seakmc_acceptance`, to follow SEAKMC's search path.
 - Use `negative_curvature_step = 0.025` for the Ackland loop's negative-curvature rule.
   This sets the maximum step in Å and scales the trial step by the same factor.
   Omit it for the original fixed negative-curvature step sizes.
