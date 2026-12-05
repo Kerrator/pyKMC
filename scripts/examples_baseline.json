@@ -328,6 +328,274 @@
         }
       }
     },
+    "Fe_bcc_1998at_divacancy+py_artn+event_cache+search+recycle_shell+audit": {
+      "steps": 10,
+      "runs": 2,
+      "first_barrier": 0.644,
+      "searches": 200,
+      "search_successes": 156,
+      "refinements": 1209,
+      "refinement_successes": 1209,
+      "counters": {
+        "energy_1": {
+          "value": -8013.9473694,
+          "tolerance": 5.4e-05,
+          "runs": 2
+        },
+        "k_ratio_1": {
+          "value": 15.9231855,
+          "tolerance": 0.013351,
+          "runs": 2
+        },
+        "nmoved_1": {
+          "value": 11.0,
+          "tolerance": 2.0,
+          "runs": 2
+        },
+        "drmax_1": {
+          "value": 1.16,
+          "tolerance": 0.02,
+          "runs": 2
+        },
+        "force_calls_per_search": {
+          "value": 429.965,
+          "tolerance": 33.919913,
+          "runs": 2
+        },
+        "refinement_attempts": {
+          "value": 604.5,
+          "tolerance": 464.569156,
+          "runs": 2
+        },
+        "refinements_run": {
+          "value": 99.5,
+          "tolerance": 222.738637,
+          "runs": 2
+        },
+        "cache_hits": {
+          "value": 61.0,
+          "tolerance": 131.521862,
+          "runs": 2
+        },
+        "cache_misses": {
+          "value": 99.5,
+          "tolerance": 222.738637,
+          "runs": 2
+        },
+        "recycled_rows": {
+          "value": 15.0,
+          "tolerance": 46.669048,
+          "runs": 2
+        },
+        "cache_worst_audit_error": {
+          "value": 0.0002156,
+          "tolerance": 0.0002,
+          "runs": 2
+        }
+      },
+      "wall_seconds": 25.5,
+      "observations": [
+        {
+          "seed": 1,
+          "first_barrier": 0.644,
+          "ranks": 6,
+          "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 6 ranks",
+          "kept": true
+        },
+        {
+          "seed": 2,
+          "first_barrier": 0.6439,
+          "ranks": 6,
+          "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 6 ranks",
+          "kept": true
+        }
+      ],
+      "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 6 ranks",
+      "seeds": {
+        "1": {
+          "exact": true,
+          "first_barrier": 0.644,
+          "record": {
+            "rows": [
+              "1 5.365310e-11 5.365310e-11 -8013.9474227 0.6439856 0 8.771373e-04 1.397853e-02 1.16 2.14 11",
+              "2 1.570386e-13 5.381014e-11 -8014.4963746 0.0924838 2 2.614432e+00 5.247572e+00 1.17 2.14 11",
+              "3 4.116397e-12 5.792654e-11 -8013.9475594 0.6437917 0 8.796080e-04 1.403162e-02 1.16 2.14 11",
+              "4 1.605843e-13 5.808712e-11 -8014.4963746 0.0918973 2 2.636769e+00 5.255609e+00 1.16 2.14 11",
+              "5 5.007497e-11 1.081621e-10 -8013.9475594 0.6437945 0 8.795733e-04 1.403162e-02 1.16 2.14 11",
+              "6 8.396439e-14 1.082461e-10 -8014.4954310 0.0926704 2 2.607366e+00 5.255608e+00 1.16 2.14 11",
+              "7 5.595035e-11 1.641964e-10 -8013.9461192 0.6447898 0 8.669654e-04 1.381988e-02 1.16 2.14 11",
+              "8 1.816455e-13 1.643781e-10 -8014.4954310 0.0924168 2 2.616974e+00 5.218498e+00 1.16 2.14 11",
+              "9 2.053111e-12 1.664312e-10 -8013.9471807 0.6436875 0 8.809396e-04 1.381988e-02 1.16 2.14 11",
+              "10 3.952203e-14 1.664707e-10 -8014.4961399 0.0918041 2 2.640337e+00 5.270563e+00 1.16 2.14 11"
+            ],
+            "searches": 90,
+            "search_successes": 73,
+            "refinements": 714,
+            "refinement_successes": 714,
+            "force_calls": 37977,
+            "recycled_rows": 4,
+            "cache": {
+              "hits": 92,
+              "misses": 152,
+              "stored": 152,
+              "stored_outer_dropped": 0,
+              "not_stored_outside": 0,
+              "not_stored_duplicate": 0,
+              "not_stored_full": 0,
+              "failed_cached": 0,
+              "purged": 0,
+              "audited": 92,
+              "audit_failed": 0,
+              "hits_after_step_1": 92,
+              "worst_audit_error": 1.796157039279933e-05,
+              "entries": 154,
+              "largest_outside_displacement": 0.0,
+              "hits_search": 2,
+              "search_stored": 2,
+              "search_stored_outer_dropped": 0,
+              "search_not_stored_outside": 0,
+              "search_not_stored_duplicate": 3,
+              "search_not_stored_full": 0,
+              "search_not_stored_centre": 64,
+              "search_not_stored_null": 0,
+              "search_not_stored_minimum": 0,
+              "search_not_stored_energy": 0,
+              "search_not_stored_unmatched": 4,
+              "search_hits_by_step": [
+                0,
+                2,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "search_stored_by_step": [
+                0,
+                2,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "refinements_run_by_step": [
+                48,
+                0,
+                48,
+                2,
+                0,
+                2,
+                48,
+                2,
+                0,
+                2
+              ],
+              "worst_search_audit_error": 1.198715835926123e-05
+            },
+            "refinements_run": 152
+          },
+          "kept": true
+        },
+        "2": {
+          "exact": true,
+          "first_barrier": 0.6439,
+          "record": {
+            "rows": [
+              "1 1.363991e-11 1.363991e-11 -8013.9473160 0.6438712 0 8.785949e-04 1.397830e-02 1.16 2.14 11",
+              "2 5.617997e-14 1.369609e-11 -8014.4960363 0.0920855 4 2.629581e+00 5.256281e+00 1.16 2.14 11",
+              "3 1.222815e-11 2.592424e-11 -8013.9474890 0.6439874 0 8.771149e-04 1.397830e-02 1.17 2.14 11",
+              "4 2.238101e-13 2.614805e-11 -8014.4962002 0.0921051 4 2.628833e+00 5.254537e+00 1.16 2.14 11",
+              "5 3.153663e-12 2.930171e-11 -8013.9475345 0.6440080 0 8.768529e-04 1.399012e-02 1.16 2.14 11",
+              "6 1.851467e-13 2.948686e-11 -8014.4963249 0.0923613 4 2.619082e+00 5.248761e+00 1.16 2.14 11",
+              "7 2.272390e-10 2.567259e-10 -8013.9475345 0.6442339 0 8.739847e-04 1.403337e-02 1.16 2.14 11",
+              "8 2.215381e-13 2.569474e-10 -8014.4963249 0.0923613 4 2.619082e+00 5.248832e+00 1.16 2.14 11",
+              "9 1.745949e-12 2.586934e-10 -8013.9479551 0.6435250 0 8.830179e-04 1.403337e-02 1.16 2.14 11",
+              "10 9.088209e-14 2.587843e-10 -8014.4965218 0.0922518 4 2.623245e+00 5.260004e+00 1.16 2.14 11"
+            ],
+            "searches": 110,
+            "search_successes": 83,
+            "refinements": 495,
+            "refinement_successes": 495,
+            "force_calls": 48176,
+            "recycled_rows": 26,
+            "cache": {
+              "hits": 30,
+              "misses": 47,
+              "stored": 47,
+              "stored_outer_dropped": 0,
+              "not_stored_outside": 0,
+              "not_stored_duplicate": 0,
+              "not_stored_full": 0,
+              "failed_cached": 0,
+              "purged": 0,
+              "audited": 30,
+              "audit_failed": 0,
+              "hits_after_step_1": 29,
+              "worst_audit_error": 0.0004131359874008922,
+              "entries": 50,
+              "largest_outside_displacement": 0.0,
+              "hits_search": 4,
+              "search_stored": 3,
+              "search_stored_outer_dropped": 0,
+              "search_not_stored_outside": 0,
+              "search_not_stored_duplicate": 8,
+              "search_not_stored_full": 0,
+              "search_not_stored_centre": 69,
+              "search_not_stored_null": 0,
+              "search_not_stored_minimum": 0,
+              "search_not_stored_energy": 0,
+              "search_not_stored_unmatched": 3,
+              "search_hits_by_step": [
+                1,
+                2,
+                1,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "search_stored_by_step": [
+                1,
+                2,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "refinements_run_by_step": [
+                15,
+                0,
+                0,
+                2,
+                11,
+                2,
+                15,
+                0,
+                0,
+                2
+              ],
+              "worst_search_audit_error": 1.3035151823714841e-05
+            },
+            "refinements_run": 47
+          },
+          "kept": true
+        }
+      }
+    },
     "Fe_bcc_1999at_monovacancy": {
       "steps": 3,
       "runs": 22,
