@@ -89,6 +89,14 @@ makes a lookup miss. A non-finite reference row barrier counts as
 The saddle displacements of a hit are the stored ones turned by it. An entry
 with no two atoms out of line with the centre has no seeds and gets no turns;
 the step record counts those entries (`entries_without_turns`).
+
+With `[frozen_atoms]`, a lookup is given the step's frozen atoms. A hit moves
+exactly the site atoms its saddle displacements are mapped onto; when one of
+them is frozen, the lookup is refused and counted
+(`lookup_refused_frozen`), and the event is refined, which never moves a
+frozen atom. Frozen atoms the hit leaves at the minimum do not refuse it:
+like any other difference between two sites, a frozen atom at one site and a
+free one at the other changes the barrier only as far as the audit shows.
 """
 
 from __future__ import annotations
@@ -679,6 +687,8 @@ WHEN_NONZERO = (
     "not_stored_not_finite",
     # lookups refused because the reference row's barrier is NaN or inf
     "lookup_refused_barrier_not_finite",
+    # lookups refused because the hit would move a `[frozen_atoms]` atom
+    "lookup_refused_frozen",
     "search_not_stored_not_finite",
     "reverse_not_stored_not_finite",
     "reverse_hit_not_stored_not_finite",
@@ -2046,6 +2056,7 @@ class EventCache:
         copy: Optional[int] = None,
         saddle_displacements: Optional[np.ndarray] = None,
         barrier: Optional[float] = None,
+        frozen: Optional[np.ndarray] = None,
     ) -> Optional[Hit]:
         """Look up an event of `reference` at a site, before its refinement.
 
@@ -2078,14 +2089,18 @@ class EventCache:
             finite: a hit serves the entry's own barrier, so it would hide a
             row whose barrier is NaN or inf. Such a lookup is refused and
             counted ``lookup_refused_barrier_not_finite``, not as a miss.
+        frozen : Optional[np.ndarray]
+            Full-system indices of the step's `[frozen_atoms]`, or None. A hit
+            that would move one of them is refused and counted
+            ``lookup_refused_frozen``, not as a hit or a miss.
 
         Returns
         -------
         Hit or None
-            None when the reference row's barrier is not finite (a refusal,
-            counted as above), or a miss, also when a position, final
-            displacement or saddle displacement is not finite, or the sphere
-            is not `finite`.
+            None when the reference row's barrier is not finite or the hit
+            would move a frozen atom (refusals, counted as above), or a miss,
+            also when a position, final displacement or saddle displacement
+            is not finite, or the sphere is not `finite`.
 
         """
         if barrier is not None and not _finite(barrier):
@@ -2112,20 +2127,25 @@ class EventCache:
         if found is None:
             self.counts["misses"] += 1
             return None
-        self.counts["hits"] += 1
         entry, cut, pairing, turn = found
-        if entry.source != "refined":
-            self.counts[f"hits_{entry.source}"] += 1
         # -1: an atom near the sphere's surface with no partner (`_pair_edge`)
         partners = pairing[entry.saddle_atoms]
         kept = partners >= 0
+        atoms = cut.indices[partners[kept]]
+        if frozen is not None and np.any(np.isin(atoms, frozen)):
+            # Refused, not missed: the hit would move a frozen atom
+            self.counts["lookup_refused_frozen"] += 1
+            return None
+        self.counts["hits"] += 1
+        if entry.source != "refined":
+            self.counts[f"hits_{entry.source}"] += 1
         displacements = entry.saddle_displacements[kept].copy()
         if turn is not None:
             self.counts["turned_hits"] += 1
             displacements = displacements @ turn
         return Hit(
             barrier=entry.barrier,
-            atoms=cut.indices[partners[kept]],
+            atoms=atoms,
             displacements=displacements,
             source=entry.source,
             turned=turn is not None,
