@@ -515,7 +515,7 @@
   Dimer parameters, used when `[EventSearch] style = dimer`.
   
   The dimer moves the atoms within `rmov` of the central atom when
-  `[Control] active_volume = True`, and every atom otherwise; atoms in
+  `[EventSearch] active_volume = True`, and every atom otherwise; atoms in
   `[frozen_atoms]` never move. The refiner chosen by `refine_style` reads
   the `[pARTn]` section.
 </details>
@@ -590,7 +590,7 @@
   </details>
 - **`dav`** : `bool`, default = `True`
   <details><summary>Description</summary>
-  Dynamic active volume (SEAKMC, Liang and Xu 2023): while the dimer climbs out of the basin, its direction is weighted atom by atom towards the atoms that move most. It never adds or removes atoms, and it is separate from `[Control] active_volume`.
+  Dynamic active volume (SEAKMC, Liang and Xu 2023): while the dimer climbs out of the basin, its direction is weighted atom by atom towards the atoms that move most. It never adds or removes atoms, and it is separate from `[EventSearch] active_volume`.
   </details>
 - **`angle_check`** : `bool`, default = `False`
   <details><summary>Description</summary>

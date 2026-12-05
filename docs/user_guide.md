@@ -310,7 +310,7 @@ parameters. See [Refinement with Python ARTn](#refinement-with-python-artn).
 Each search starts from a random direction, drawn from a seed. With `seed` set in `[Control]`, the run draws
 the same seeds in the same order whatever the number of LAMMPS instances.
 
-The atoms a dimer search may move follow the active volume setting: with `active_volume = True` in `[Control]`,
+The atoms a dimer search may move follow the active volume setting: with `[EventSearch] active_volume = True`,
 the atoms within `rmov` of the central atom move; otherwise every atom moves. Atoms in `[frozen_atoms]` never move.
 The dimer keeps the whole system's coordinates, with the other atoms held fixed. By default its force
 calculation also uses the full cell. On a large cell with every atom movable, the dimer can follow the
@@ -362,7 +362,7 @@ start_radius = 3.0
   Omit it for the original fixed negative-curvature step sizes.
 - `dav` : SEAKMC's dynamic active volume (Liang and Xu 2023), on by default. While the dimer climbs out of the
   basin, its direction is weighted atom by atom towards the atoms that move most. The weights come from the movable
-  atoms only; DAV never adds or removes atoms and is separate from `active_volume` in `[Control]`.
+  atoms only; DAV never adds or removes atoms and is separate from `[EventSearch] active_volume`.
 - Set `angle_check = True` to abandon repeated search directions in one active volume. Every
   `angle_check_steps` translations (default 50, Fe loop 20), the search compares each sampled
   displacement from the initial minimum to earlier saddle displacements. A signed angle strictly
