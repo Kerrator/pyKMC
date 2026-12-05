@@ -18,6 +18,7 @@ from .py_artn import RefineResult
 from .eventsearch.strategies.py_artn import py_artn_refine_options
 from .eventsearch.strategies.dimer import _then, movable_atom_indices
 from .event_cache import COPY_ATOL, EventCache, Hit, Sphere, _finite
+from .event_cache_record import EventCacheRecorder
 from types import SimpleNamespace
 from typing import Any, Optional
 from . import constants
@@ -286,6 +287,9 @@ class Refinement:
     event_cache : Optional[EventCache]
         The run's event cache, if `[EventCache] enabled`. It is asked before
         each refinement is submitted, and stores each refined event.
+    recorder : Optional[EventCacheRecorder]
+        The run's record, if `[EventCache] record`: it keeps what the cache
+        would be given at each refinement, and changes nothing.
 
     """
 
@@ -299,6 +303,7 @@ class Refinement:
         manager: Manager,
         refine_seeds: Optional[np.random.Generator] = None,
         event_cache: Optional[EventCache] = None,
+        recorder: Optional[EventCacheRecorder] = None,
     ) -> None:
         self.config = config
         self.loggers = loggers
@@ -308,6 +313,7 @@ class Refinement:
         self.manager = manager
         self.refine_seeds = refine_seeds
         self.event_cache = event_cache
+        self.recorder = recorder
         self.results = None
         # Refinements submitted to the engine, audits of cache hits excluded
         self.n_run = 0
@@ -434,22 +440,26 @@ class Refinement:
                     abs(refined_barrier - ctx["reference_energy_barrier"]),
                     self.config.eventsearch.refined_energy_thr,
                 )
-                if (
-                    res.is_ok()
-                    and self.event_cache is not None
-                    and res.ok_value().refined == "T"
-                ):
+                stored = res.is_ok() and res.ok_value().refined == "T"
+                saddle_displacements = None
+                if stored and (self.event_cache is not None or "record" in ctx):
+                    saddle_displacements = geometry.minimum_image(
+                        full_saddle - self.system.positions,
+                        self.system.cell,
+                        self.system.pbc,
+                    )[0]
+                if stored and self.event_cache is not None:
                     self.event_cache.store(
                         int(ctx["num_reference_event"]),
                         self._sphere(central_atom, self.system.positions),
                         ctx["neighbors"],
                         ctx["final_displacements"],
-                        geometry.minimum_image(
-                            full_saddle - self.system.positions,
-                            self.system.cell,
-                            self.system.pbc,
-                        )[0],
+                        saddle_displacements,
                         refined_barrier,
+                    )
+                if "record" in ctx:
+                    self.recorder.result(
+                        ctx["record"], refined_barrier, stored, saddle_displacements
                     )
                 if not res.is_ok():
                     self.loggers.info(
@@ -785,7 +795,7 @@ class Refinement:
             ##=> Get Saddle positions to refine
 
             output_psr = result_psr.ok_value()
-            if self.event_cache is not None:
+            if self.event_cache is not None or self.recorder is not None:
                 # The reference's initial positions mapped onto the site: the
                 # final positions less these tell symmetric copies apart.
                 mapped_initial = geometry.transform_positions(
@@ -852,6 +862,7 @@ class Refinement:
                     new_positions=new_positions_saddle, atom_idx=neighbors
                 )
                 hit = None
+                record = None
                 if dfevent.at["k"] < k_thr:  # We dont refine, we use generic date
                     # create a fake future to store the result
                     f = concurrent.futures.Future()
@@ -888,6 +899,18 @@ class Refinement:
                             copy=copy,
                             saddle_displacements=new_positions_saddle - mapped_initial,
                             barrier=dfevent["energy_barrier"],
+                        )
+                    if self.recorder is not None:
+                        record = self.recorder.lookup(
+                            at_idx,
+                            current_positions,
+                            self.system.types,
+                            int(dfevent["idx_ref"]),
+                            copy,
+                            dfevent["energy_barrier"],
+                            neighbors,
+                            new_positions_final - mapped_initial,
+                            new_positions_saddle - mapped_initial,
                         )
                     # TODO : same here, we should send the same information to the partn_refine function
                     # TODO : when AV, partn_refine needs the minimum positions to compute the initial energy with AV
@@ -956,6 +979,8 @@ class Refinement:
                     "reference_energy_barrier": dfevent["energy_barrier"],
                     "neighbors": neighbors.copy(),
                 }
+                if record is not None:
+                    future_context[f]["record"] = record
                 if self.event_cache is not None:
                     future_context[f]["final_displacements"] = (
                         new_positions_final - mapped_initial

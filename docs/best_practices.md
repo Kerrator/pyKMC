@@ -23,6 +23,7 @@ the examples as starting points.
 | `[pARTn]` | defaults for fcc Ni; for bcc Fe the block [below](#partn-settings-for-bcc-fe) | Ni, Fe |
 | `[Control] basin` | `False` unless the system flickers and you have checked the basin run | Fe and NiCr examples |
 | `[Control] recycle` | `False` by default; see [below](#event-recycling) | Ni, Fe |
+| `[EventCache] radius`, `position_tol` | pick them for your system with the benchmark [below](#picking-the-event-cache-radius) | not yet measured |
 
 ## Parallel size
 
@@ -156,6 +157,61 @@ The gain above was measured only for bulk vacancies that stay farther apart than
 active volume on.
 Without an active volume, and when two defects approach each other, recycled runs lost events in the benchmarks.
 `distance_thr` was not calibrated; do not lower it below the default.
+
+## Picking the event cache radius
+
+The event cache (`[EventCache] enabled = True`) stores each refined event with the atoms within `radius` of it, and
+serves it again at another site whose atoms pair with those within `position_tol`.
+An event whose saddle moves an atom outside the sphere by more than `position_tol` is not stored, so too small a
+radius saves nothing; too wide a tolerance can serve a barrier that is wrong for the site.
+The radius an event needs depends on the defect, the potential, `rcut` and, with the active volume on, `rmov`, so
+pick it on your own system.
+One run without the cache gives every setting.
+
+1. Record a short run with the cache off. Add to the input:
+
+    ```ini
+    [EventCache]
+    record = True
+    ```
+
+    The run is unchanged. It writes the folder `event_cache_record`, one file per step.
+
+2. Replay the record:
+
+    ```bash
+    python scripts/event_cache_replay.py event_cache_record
+    ```
+
+    The script runs the real cache over the record, in the order a cache-on run would, for `radius` from `rcut` to
+    the largest radius the cell allows (below half its narrowest periodic width) in 1 Å steps and `position_tol`
+    0.01, 0.02, 0.05 and 0.1 Å.
+    `--radii` and `--tols` choose others; `--json` writes every count of every step.
+    Each refinement in the record is the audit of the cache hit that would have replaced it.
+
+3. Read the table, one row per setting:
+
+    | Column | Meaning |
+    |---|---|
+    | `stored`, `outside`, `outside%` | refined events stored; refused because the saddle moves an atom outside the sphere by more than `position_tol`; the share refused |
+    | `hits`, `run`, `saved%` | refinements a cache-on run would skip and still run, and the share skipped |
+    | `worst meV` | the largest difference between a hit's barrier and the fresh refinement at its site |
+    | `entries`, `lookup ms` | events stored at the end, and the mean time of a lookup |
+
+    Below the table come the smallest radius that stores half, 90 % and all of the refined events, and the
+    recommendation after each step: among the settings whose worst error is under half the 2.5 meV line (`--line`),
+    the one that runs the fewest refinements.
+    Use it once it says `settled`; while it says `NOT SETTLED`, record more steps.
+    It recommends nothing when the refinement's own noise, the worst error at the largest radius and the smallest
+    tolerance, is already over half the line, and it says when the cell's width or the `rcut` floor decides the
+    radius.
+
+The replay assumes that a cache-on run follows the same trajectory as the recorded one.
+A hit's barrier differs from the fresh refinement by its error, which can change the event selected or its time,
+and the steps after such a change are not the record's.
+
+A cache-on run writes one line to `pykmc.log` when more than 20 % of its refined events so far were refused for an
+atom outside the sphere: a sign to run this benchmark.
 
 ## Basin acceleration
 

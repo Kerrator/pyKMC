@@ -155,6 +155,9 @@ RCUT_SLACK = 1e-9
 ERROR_GRID = 1e-4
 KEY_GRID = 1e-4
 TURN_GRID = 1e-6
+# The run's log says so once when more than this share of the refined events
+# so far were refused for an atom outside the sphere (`EventCache.outside_share`).
+OUTSIDE_WARNING = 0.2
 
 
 def _grid(values: np.ndarray, step: float) -> np.ndarray:
@@ -973,6 +976,9 @@ class EventCache:
         self.searched: list = []
         # Largest saddle displacement of an atom outside the sphere, this step
         self.largest_outside = 0.0
+        # Refined events stored and refused for an atom outside, over the run's
+        # steps so far (`take_step_info`)
+        self.run_counts: Counter = Counter()
 
     def __len__(self) -> int:
         """Return the number of stored entries."""
@@ -2338,6 +2344,17 @@ class EventCache:
             )
         )
 
+    def outside_share(self) -> float:
+        """Return the share of the run's refined events refused for an atom outside.
+
+        Over the steps whose counts :meth:`take_step_info` has returned:
+        ``not_stored_outside`` / (``stored`` + ``not_stored_outside``), of the
+        refined events only (0 before any).
+        """
+        refused = self.run_counts["not_stored_outside"]
+        offered = self.run_counts["stored"] + refused
+        return refused / offered if offered else 0.0
+
     def take_step_info(self) -> dict:
         """Return this step's counts and audit results, and reset them.
 
@@ -2372,6 +2389,8 @@ class EventCache:
                 info[key] = int(self.counts[key])
         info["entries"] = len(self)
         info["largest_outside_displacement"] = round(self.largest_outside, 6)
+        for key in ("stored", "not_stored_outside"):
+            self.run_counts[key] += info[key]
         self.largest_outside = 0.0
         if self.audit_errors:
             info["worst_audit_error"] = max(row.error for row in self.audit_errors)

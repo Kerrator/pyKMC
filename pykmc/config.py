@@ -1090,6 +1090,24 @@ class EventCacheConfig(BaseModel):
         "difference of the two minima, so the error of the hit goes into it. No "
         "effect without `reverse`.",
     )
+    record: bool = Field(
+        default=False,
+        description="Write what the cache would be given at each refinement of the "
+        "run (the atoms around the site out to the largest radius the cell "
+        "allows, the final and saddle displacements, the barriers, the reference "
+        "row and the copy) to the folder `event_cache_record`, one file per step. "
+        "`scripts/event_cache_replay.py` replays the record through the cache for "
+        "a grid of `radius` and `position_tol` and recommends a setting. Needs "
+        "`enabled = False`: the record is the run without the cache. Recording "
+        "changes nothing in the run.",
+    )
+
+    @model_validator(mode="after")
+    def check_record_without_cache(self) -> "EventCacheConfig":
+        """Refuse `record` with the cache on: a hit would leave its refinement out."""
+        if self.record and self.enabled:
+            raise ValueError("[EventCache] record = True needs enabled = False")
+        return self
 
     @model_validator(mode="after")
     def check_orientation_and_centre(self) -> "EventCacheConfig":

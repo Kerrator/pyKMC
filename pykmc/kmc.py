@@ -53,7 +53,8 @@ import copy
 from .basins.detection import DetectorThreshold
 from .basins import BasinsGenericEvents
 from .event_recycling import DistanceRecycling, Recycling
-from .event_cache import EventCache
+from .event_cache import OUTSIDE_WARNING, EventCache
+from .event_cache_record import EventCacheRecorder
 from .bias import Bias
 
 
@@ -116,6 +117,10 @@ class KMC:
         self.bias: Bias | None = None
         # Built in run() once the cell is known, if [EventCache] enabled.
         self.event_cache: EventCache | None = None
+        # Built in run() too, if [EventCache] record.
+        self.recorder: EventCacheRecorder | None = None
+        # Whether the log has said that many events were refused for the radius
+        self._outside_warned = False
         # The recycler decides what to carry over between KMC steps at
         # end-of-step; with no recycler the active table is cleared each
         # step (same observable behavior as prior releases).
@@ -173,6 +178,15 @@ class KMC:
                 self.system.cell,
                 self.system.pbc,
                 self.config.atomicenvironment.rcut,
+            )
+        if self.config.eventcache.record:
+            self.recorder = EventCacheRecorder(
+                self.config.eventcache,
+                self.config.reconstruction.saddle_disp_thr,
+                self.system.cell,
+                self.system.pbc,
+                self.config.atomicenvironment.rcut,
+                len(self.system.positions),
             )
         # Set new positions to all sessions/engine :
         self.manager.broadcast("set_positions", positions=self.system.positions)
@@ -327,6 +341,9 @@ class KMC:
                 self.visited_environments = self.visited_environments.difference(
                     set(err_ae)
                 )
+            if self.recorder is not None:
+                self.recorder.purge(removed_refs)
+                self.recorder.write(step)
             sorted_selected_event, events_info = events_info.output_msg(
                 idx_selected_event
             )
@@ -486,20 +503,23 @@ class KMC:
             )
             refinements_info = self.get_info_refinements(refinement.results)
             refinements_info.n_run = refinement.n_run
+            event_cache_info = (
+                self.event_cache.take_step_info()
+                if self.event_cache is not None
+                else None
+            )
             kmc_loop_info = KMCLoopInfo(
                 step=step,
                 atomic_environment_info=atomic_environment_info,
                 reference_event_searches_info=reference_event_searches_info,
                 valid_event_info=is_valid_events_info,
                 refinements_info=refinements_info,
-                event_cache_info=(
-                    self.event_cache.take_step_info()
-                    if self.event_cache is not None
-                    else None
-                ),
+                event_cache_info=event_cache_info,
                 reference_event_searches=event_search_records,
             )
             self.loggers.info("info", kmc_loop_info.output_msg())
+            if event_cache_info is not None:
+                self._warn_outside()
 
             elapsed_real = time.time() - start_real
 
@@ -799,12 +819,35 @@ class KMC:
             self.manager,
             refine_seeds=self.refine_seeds,
             event_cache=self.event_cache,
+            recorder=self.recorder,
         )
         # refinement.execute(df_reference_events, self.potential_energy)
         refinement.execute(
             df_reference_events, self.total_energy, existing_pairs=existing_pairs
         )
         return refinement
+
+    def _warn_outside(self) -> None:
+        """Log once when many refined events were refused for an atom outside the sphere.
+
+        The line is written the first time the share of the run's refined
+        events so far that the cache refused for an atom outside the sphere
+        (:meth:`EventCache.outside_share`) is over `OUTSIDE_WARNING`.
+        """
+        share = self.event_cache.outside_share()
+        if self._outside_warned or share <= OUTSIDE_WARNING:
+            return
+        self._outside_warned = True
+        self.loggers.info(
+            "log",
+            "\t :=> Event cache: {:.0f} % of the refined events so far were not "
+            "stored, because the saddle moves an atom outside the {} A sphere by "
+            "more than position_tol. A larger [EventCache] radius may store them: "
+            "to pick radius and position_tol for this system, see 'Picking the "
+            "event cache radius' in docs/best_practices.md.".format(
+                100 * share, self.config.eventcache.radius
+            ),
+        )
 
     def add_active_events(
         self, events: EventRefinementOutput | list[EventRefinementOutput]
