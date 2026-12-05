@@ -642,7 +642,13 @@ def dimer_search(
 
             n_rotations += 1
             if rotation_done:
-                return mode, before if measured else curvature, False, trial_energy, mode
+                return (
+                    mode,
+                    before if measured else curvature,
+                    False,
+                    trial_energy,
+                    mode,
+                )
 
     found: dict = {}
     try:
@@ -693,8 +699,15 @@ def dimer_search(
                 )
             # Native NTSITR advances when rotation finishes, before translation.
             trial, maximum = _translation_steps(
-                step + 1, curvature, trial_step, max_step, step_decay, decay_steps,
-                decay_rate, min_trial_step, negative_curvature_step,
+                step + 1,
+                curvature,
+                trial_step,
+                max_step,
+                step_decay,
+                decay_steps,
+                decay_rate,
+                min_trial_step,
+                negative_curvature_step,
             )
 
             # First half: Polak-Ribiere direction with Powell restart, then a
@@ -1009,8 +1022,15 @@ def _translation_force(
 
 
 def _translation_steps(
-    step: int, curvature: float, trial: float, maximum: float, style: str,
-    period: int, rate: float, floor: float, negative_maximum: Optional[float],
+    step: int,
+    curvature: float,
+    trial: float,
+    maximum: float,
+    style: str,
+    period: int,
+    rate: float,
+    floor: float,
+    negative_maximum: Optional[float],
 ) -> tuple[float, float]:
     """SEAKMC trial and maximum steps for the current (one-based) translation."""
     if curvature < 0:
@@ -1020,13 +1040,17 @@ def _translation_steps(
     if style == "fixed":
         return trial, maximum
     exponent = step // period if style == "staircase" else step / period
-    factor = rate ** exponent
+    factor = rate**exponent
     return trial * factor + floor, maximum * factor + floor * (maximum / trial)
 
 
 def _relax_perpendicular(
-    position: np.ndarray, trial_forces: np.ndarray, mode: np.ndarray,
-    curvature: float, coefficient: float, maximum: float,
+    position: np.ndarray,
+    trial_forces: np.ndarray,
+    mode: np.ndarray,
+    curvature: float,
+    coefficient: float,
+    maximum: float,
 ) -> np.ndarray:
     """Apply SEAKMC's positive-curvature correction after the secant step."""
     if curvature <= 0:
