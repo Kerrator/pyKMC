@@ -106,6 +106,11 @@ Vacancy-SIA recombination test, run with an active volume (`rmov = 9`, `rbuff = 
 The input ships with `basin = False`: with the default settings the run completes but flickers between a few
 states, and with `basin = True` (`[Basin] energy_thr = 0.6`) the basin exploration is currently very slow.
 
+- `./Fe_bcc_1998at_divacancy` : 
+2 vacancies 13.0 A apart in bcc iron, with the FeP_mm `eam/fs` potential (the x10v2 cell of the November 2026
+bcc Fe benchmark against SEAKMC). While the vacancies stay apart, recycling (`recycle = True`) carries refined events
+from one step to the next.
+
 # Copper systems : 
 
 - `./Cu_fcc_2047at_monovacancy` : 
