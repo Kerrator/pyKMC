@@ -4474,6 +4474,82 @@
         }
       }
     },
+    "Fe_bcc_6746at_bivacancies+py_artn+rust": {
+      "steps": 3,
+      "runs": 1,
+      "first_barrier": 0.5703,
+      "searches": 1300,
+      "search_successes": 594,
+      "refinements": 560,
+      "refinement_successes": 560,
+      "counters": {
+        "energy_1": {
+          "value": -27064.6109508,
+          "tolerance": 1e-05,
+          "runs": 1
+        },
+        "k_ratio_1": {
+          "value": 17.552747,
+          "tolerance": 0.001,
+          "runs": 1
+        },
+        "nmoved_1": {
+          "value": 12,
+          "tolerance": 2.0,
+          "runs": 1
+        },
+        "drmax_1": {
+          "value": 1.07,
+          "tolerance": 0.02,
+          "runs": 1
+        },
+        "force_calls_per_search": {
+          "value": 720.21,
+          "tolerance": 3.0,
+          "runs": 1
+        },
+        "refinement_attempts": {
+          "value": 560,
+          "tolerance": 28.0,
+          "runs": 1
+        },
+        "refinements_run": {
+          "value": 65,
+          "tolerance": 3.25,
+          "runs": 1
+        }
+      },
+      "wall_seconds": 1505.2,
+      "observations": [
+        {
+          "seed": 1,
+          "first_barrier": 0.5703,
+          "ranks": 6,
+          "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 6 ranks",
+          "kept": true
+        }
+      ],
+      "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 6 ranks",
+      "seeds": {
+        "1": {
+          "exact": true,
+          "first_barrier": 0.5703,
+          "record": {
+            "rows": [
+              "1 8.967129e-06 8.967129e-06 -27064.6109508 0.5702941 0 2.627109e-09 4.611298e-08 1.07 2.14 12",
+              "2 1.265846e-13 8.967129e-06 -27065.1721125 0.0091225 1 7.026646e+00 7.051668e+00 1.07 2.14 12",
+              "3 7.447565e-06 1.641469e-05 -27064.6109507 0.5702921 0 2.627306e-09 4.612505e-08 1.07 2.14 12"
+            ],
+            "searches": 1300,
+            "search_successes": 594,
+            "refinements": 560,
+            "refinement_successes": 560,
+            "force_calls": 936267
+          },
+          "kept": true
+        }
+      }
+    },
     "Ni_fcc_2047at_monovacancy": {
       "steps": 3,
       "runs": 21,
