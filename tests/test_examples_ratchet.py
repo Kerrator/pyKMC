@@ -593,12 +593,12 @@ def test_update_says_when_it_shrinks_a_larger_pool(
 def test_naming_only_a_skipped_entry_runs_nothing_and_exits_0(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
-    """Naming only the #101 Cu entry runs nothing, says so, and exits 0.
+    """Naming only a SKIPPED entry runs nothing, says so, and exits 0.
 
     Gap: the skip left an empty run list that looked like a pass.
     """
-    argv = ["examples_ratchet.py", "Cu_fcc_2047at_monovacancy"]
-    monkeypatch.setattr(ratchet.sys, "argv", argv)
+    monkeypatch.setattr(ratchet, "SKIPPED", {"ex": "a reason"})
+    monkeypatch.setattr(ratchet.sys, "argv", ["examples_ratchet.py", "ex"])
     monkeypatch.setattr(ratchet, "run_example", lambda *a, **k: pytest.fail("ran"))
 
     assert ratchet.main() == 0
@@ -816,7 +816,6 @@ def test_every_stored_record_passes_its_own_entry() -> None:
     refinements_run, and stored records hold no pykmc.events for the audit
     comparison. EXPECTED TO CHANGE on re-record: --all becomes 0 once those
     entries are re-recorded.
-    The #101 Cu entry is skipped.
 
     Gap: --update never checked its records against the entry, and the floors
     changed after they were recorded.
@@ -825,7 +824,6 @@ def test_every_stored_record_passes_its_own_entry() -> None:
     smoke = ratchet.skip_listed(data["smoke"])
     every = ratchet.skip_listed(sorted(data["examples"]))
 
-    assert "Cu_fcc_2047at_monovacancy" not in every
     assert ratchet.dry_check(smoke, data["examples"]) == 0
     assert ratchet.dry_check(every, data["examples"]) == 3, "changes on re-record"
 

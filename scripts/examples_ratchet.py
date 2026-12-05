@@ -340,12 +340,7 @@ EVENT_BOUNDS = {
     "drtot": (0.01, 0.01),
 }
 # Entries skipped everywhere, with the reason printed instead of a verdict.
-SKIPPED = {
-    "Cu_fcc_2047at_monovacancy": (
-        "skipped everywhere until Kerrator/ai-workflow-engineering#101 is fixed: "
-        "the unseeded Cu vacancy sometimes selects another saddle"
-    ),
-}
+SKIPPED: dict[str, str] = {}
 
 # Runs pyKMC from this checkout, whatever pykmc is installed in the environment.
 BOOTSTRAP = """

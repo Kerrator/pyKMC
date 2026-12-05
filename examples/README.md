@@ -52,7 +52,7 @@ as that input asks for (`n_sessions` + 1: 8 for the shipped inputs, 6 for the va
 run with `scripts/examples_baseline.json`:
 
 ```bash
-python scripts/examples_ratchet.py              # every entry but the large set (the Cu vacancy is skipped, see below)
+python scripts/examples_ratchet.py              # every entry but the large set
 python scripts/examples_ratchet.py --smoke      # one entry per code path, lighter verdict (below)
 python scripts/examples_ratchet.py --large      # the three Fe 6,746-atom bivacancy entries
 python scripts/examples_ratchet.py --all        # every baseline entry, variants included
@@ -69,8 +69,7 @@ example is run a second time before the failure counts. A counter the entry hold
 failure. Missing coverage (exit status 3, never a pass) is an entry lacking a core counter, a seeded entry with no kept
 seed, an audit on/off comparison that cannot be made, and, in `--dry-check` only, a stored record that cannot give a
 value; `--dry-check` of an unseeded entry with counters has no stored run to compare and exits 0. A non-core counter an
-older entry lacks is only a note. The audit variant's event comparison takes the hop from the selected event in `pykmc.events`: in a basin step that is the event selected before the basin, while `pykmc.out` records the basin exit (no variant turns the basin on). `Cu_fcc_2047at_monovacancy` is skipped
-everywhere until Kerrator/ai-workflow-engineering#101 is fixed. After an intended change, `--update` rewrites the
+older entry lacks is only a note. The audit variant's event comparison takes the hop from the selected event in `pykmc.events`: in a basin step that is the event selected before the basin, while `pykmc.out` records the basin exit (no variant turns the basin on). After an intended change, `--update` rewrites the
 baseline from at least two retained runs: for a seeded variant, at least two distinct seeds, the declared seeds first
 (a variant declaring three seeds keeps all three). A seeded check runs the first kept seed in that order.
 If the two runs of an N=2 update disagree on the first barrier, `--update` makes exactly one extra run (the next unused seed for a
