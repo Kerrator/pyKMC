@@ -359,11 +359,11 @@ def _restore_skew_catalogue_ties(
     cell: np.ndarray,
     periodic: np.ndarray,
 ) -> None:
-    """Restore the catalogue image in place where two skew-cell images tie."""
-    # Below half the shortest lattice translation the nearest image is unique.
-    basis, reciprocal, _, _, transform = _reduced_lattice(
+    """Make near-tied skew-cell images exactly shortest, in place; ASE wins ties."""
+    basis, reciprocal, neighbours, neighbours_norm2, transform = _reduced_lattice(
         cell.tobytes(), tuple(periodic.tolist())
     )
+    # Below half the shortest lattice translation the nearest image is unique.
     inradius = np.linalg.norm(basis, axis=1).min() / 2
     scale = max(np.abs(cell).max(), np.abs(offsets).max(initial=0))
     margin = 16 * np.finfo(float).eps * scale
@@ -371,37 +371,35 @@ def _restore_skew_catalogue_ties(
     if not candidates.size:
         return
 
-    legacy, old_lengths = ase.geometry.find_mic(offsets[candidates], cell, periodic)
-    current = images[candidates]
-    # Exclude identical images and clearly different lengths. A tilted vacuum
-    # vector can make ASE choose an image many cells away from the shortest.
-    close = (np.linalg.norm(legacy - current, axis=1) >= inradius) & (
-        np.abs(old_lengths - lengths[candidates]) <= margin
-    )
-    if not close.any():
+    # |v - n|^2 - |v|^2 near zero for a neighbour n: an exact tie, or a near
+    # tie that rounding may have sent to the longer image. minimum_image's
+    # choice there depends on the LAPACK build, and ASE's on its own rounding.
+    change = neighbours_norm2 - 2.0 * (images[candidates] @ neighbours.T)
+    slack = 4 * margin * np.sqrt(neighbours_norm2.max())
+    indices = candidates[(change <= slack).any(axis=1)]
+    if not indices.size:
         return
 
-    indices = candidates[close]
-    vectors = offsets[indices]
-    old_shifts = np.rint((vectors - legacy[close]) @ reciprocal).astype(int)
-    new_shifts = np.rint((vectors - current[close]) @ reciprocal).astype(int)
-
-    # Both routines round their returned coordinates. Evaluate the two squared
-    # distances from the original floats exactly so a one-ULP difference in
-    # the input cannot move a catalogue atom to the other side of the cell.
-    exact_cell = transform.astype(object) @ np.array(
+    # Decide those from the original floats in exact arithmetic.
+    legacy, _ = ase.geometry.find_mic(offsets[indices], cell, periodic)
+    exact_basis = transform.astype(object) @ np.array(
         [[Fraction(x) for x in row] for row in cell[periodic]]
     )
-    for index, old_shift, new_shift in zip(
-        indices, old_shifts, new_shifts, strict=True
-    ):
-        if np.array_equal(old_shift, new_shift):
-            continue
+    steps = np.rint(neighbours @ reciprocal).astype(int).astype(object) @ exact_basis
+    steps_norm2 = np.einsum("ij,ij->i", steps, steps)
+    shifts = np.rint((offsets[indices] - images[indices]) @ reciprocal).astype(int)
+    old_shifts = np.rint((offsets[indices] - legacy) @ reciprocal).astype(int)
+    for index, shift, old_shift in zip(indices, shifts, old_shifts, strict=True):
         vector = np.array([Fraction(x) for x in offsets[index]])
-        old = vector - old_shift.astype(object) @ exact_cell
-        new = vector - new_shift.astype(object) @ exact_cell
-        if old @ old == new @ new:
-            images[index] = old
+        image = vector - shift.astype(object) @ exact_basis
+        while True:
+            exact_change = steps_norm2 - 2 * (steps @ image)
+            best = np.argmin(exact_change)
+            if exact_change[best] >= 0:
+                break
+            image = image - steps[best]
+        old = vector - old_shift.astype(object) @ exact_basis
+        images[index] = old if old @ old == image @ image else image
 
 
 def minimum_image_distance(
