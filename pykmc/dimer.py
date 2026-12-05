@@ -159,8 +159,6 @@ _MAX_KICKS = 3
 # Saddle order check at the converged centre.
 # A second curvature below minus this is a second unstable direction, eV/Å².
 _ORDER_TOLERANCE = 1e-2
-# Hessian-vector products (one force call each) before the check gives up.
-_ORDER_MAX_ITERATIONS = 40
 # The lowest Ritz value counts as converged once successive values agree to
 # this fraction of its size, or to _ORDER_CONVERGED * _ORDER_TOLERANCE.
 _ORDER_CONVERGED = 1e-2
@@ -202,7 +200,7 @@ class DimerResult(NamedTuple):
         ``"positive_curvature"`` (the force converged where the lowest
         curvature is not negative), ``"higher_order_saddle"`` (a second
         curvature is negative too), ``"saddle_order_unverified"`` (the
-        second curvature did not settle within the check's iterations),
+        second curvature did not settle within ``order_max_iterations``),
         ``"minimisation_not_converged"`` or ``"non_finite_force"``. A start
         with no effective force is stepped along the mode before
         ``"zero_force"`` is given.
@@ -296,6 +294,7 @@ def dimer_search(
     trans_horizon: bool = False,
     horizon_energy: float = 0.1,
     seakmc_acceptance: bool = False,
+    order_max_iterations: int = 40,
     measured_curvature: bool = False,
     negative_curvature_step: Optional[float] = None,
     push_off: float = 0.1,
@@ -366,6 +365,11 @@ def dimer_search(
         Accept the converged centre as SEAKMC does: no re-rotation, no
         curvature test and no saddle order check. The saddle's mode and
         curvature are those of the last translation step.
+    order_max_iterations : int
+        Hessian-vector products (one force call each) the saddle order check
+        may take before it gives up and the search fails with
+        ``"saddle_order_unverified"``. The check stops once it settles, so a
+        larger value costs calls only on saddles that need them.
     measured_curvature : bool
         Translate with the curvature measured before the step's last rotation,
         as SEAKMC does, instead of the value fitted along the new mode.
@@ -772,7 +776,12 @@ def dimer_search(
         order_failure = None
         if not seakmc_acceptance:
             second = _second_curvature(
-                hessian_product, project, mode, curvature, rng.standard_normal(x0.shape)
+                hessian_product,
+                project,
+                mode,
+                curvature,
+                rng.standard_normal(x0.shape),
+                order_max_iterations,
             )
             if second is None:
                 order_failure = "saddle_order_unverified"
@@ -839,12 +848,13 @@ def _second_curvature(
     mode: np.ndarray,
     curvature: float,
     start: np.ndarray,
+    max_iterations: int,
 ) -> Optional[float]:
     """Return the second curvature at a saddle, or None if it is not established.
 
     Lanczos with full reorthogonalisation on the Hessian restricted to the
     allowed directions orthogonal to the unstable ``mode`` (``project``), one
-    ``hessian_product`` per iteration. Its lowest eigenvalue lies between the
+    ``hessian_product`` per iteration, for at most ``max_iterations``. Its lowest eigenvalue lies between the
     Hessian's lowest and second-lowest (Cauchy interlacing), so once the
     lowest Ritz value has converged at or above ``-_ORDER_TOLERANCE`` there is
     no second unstable direction; that Ritz value is returned. Ritz values on
@@ -859,7 +869,7 @@ def _second_curvature(
     if norm == 0.0:
         return math.inf  # no direction is left beside the mode
     lowest = math.inf
-    for _ in range(_ORDER_MAX_ITERATIONS):
+    for _ in range(max_iterations):
         basis.append(q / norm)
         products.append(hessian_product(basis[-1]))
         q = project(products[-1])

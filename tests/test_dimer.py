@@ -566,7 +566,9 @@ def test_first_order_saddle_on_the_same_surface_is_kept(seed: int) -> None:
     assert result.curvature == pytest.approx(-1.0, abs=5e-3)
 
 
-def _matrix_curvature(eigenvalues: list, rotation_seed: int = 0) -> float:
+def _matrix_curvature(
+    eigenvalues: list, rotation_seed: int = 0, max_iterations: int = 40
+) -> float:
     """Run the order check on an explicit Hessian; its first eigenvector is the mode."""
     n = len(eigenvalues)
     basis, _ = np.linalg.qr(np.random.default_rng(rotation_seed).normal(size=(n, n)))
@@ -581,7 +583,9 @@ def _matrix_curvature(eigenvalues: list, rotation_seed: int = 0) -> float:
         return v - mode * np.vdot(mode, v)
 
     start = np.random.default_rng(1).normal(size=shape)
-    return dimer._second_curvature(product, project, mode, eigenvalues[0], start)
+    return dimer._second_curvature(
+        product, project, mode, eigenvalues[0], start, max_iterations
+    )
 
 
 @pytest.mark.parametrize(
@@ -615,11 +619,10 @@ def test_second_unstable_direction_is_found(eigenvalues: list) -> None:
     assert eigenvalues[1] - 1e-9 <= second < -dimer._ORDER_TOLERANCE
 
 
-def test_unsettled_order_check_fails_with_a_reason(monkeypatch) -> None:  # noqa: ANN001
+def test_unsettled_order_check_fails_with_a_reason() -> None:
     """Out of iterations, the check cannot establish the order: the search fails."""
-    monkeypatch.setattr(dimer, "_ORDER_MAX_ITERATIONS", 1)
-    assert _matrix_curvature([-1.0, 0.5, 2.0, 3.0, 5.0, 8.0]) is None
-    result = valley_search(valley_start())
+    assert _matrix_curvature([-1.0, 0.5, 2.0, 3.0, 5.0, 8.0], max_iterations=1) is None
+    result = valley_search(valley_start(), order_max_iterations=1)
     assert result.reason == "saddle_order_unverified"
     assert result.e_saddle == pytest.approx(VALLEY_BARRIER, abs=1e-5)
     assert result.min1_positions is None

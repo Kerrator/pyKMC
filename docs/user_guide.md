@@ -349,10 +349,14 @@ start_radius = 3.0
 - Set `seakmc_acceptance = True` to accept the converged centre as SEAKMC does. The final
   rotation, the negative-curvature test and the saddle order check are skipped, so the saddle
   keeps the direction and curvature of the last translation step and costs no extra force
-  calls. By default a centre whose second-lowest curvature does not settle within 40
-  iterations is rejected as `saddle_order_unverified`; on large active volumes, such as
-  the Fe loop, that can reject saddles SEAKMC keeps. Barrier, displacement and endpoint
-  tests still apply where the caller makes them.
+  calls. Barrier, displacement and endpoint tests still apply where the caller makes them.
+- Set `order_max_iterations` to give the saddle order check more iterations (one force
+  call each). A centre whose second-lowest curvature does not settle within them is
+  rejected as `saddle_order_unverified`. The default, 40, is too few on large active
+  volumes: on the Fe interstitial loop the check settles in 39 to 98 iterations, so loop
+  inputs set `order_max_iterations = 150`. The check stops once it settles, so the larger
+  value costs calls only on saddles that need them, and it keeps the guarantee that every
+  accepted saddle is first-order, which `seakmc_acceptance` gives up.
 - Set `measured_curvature = True` to translate with the curvature measured before each
   step's last rotation, as SEAKMC does, instead of the value fitted along the new direction.
   Where the two differ in sign a different step rule applies, so set it, with
