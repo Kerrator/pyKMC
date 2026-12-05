@@ -1093,13 +1093,13 @@ class EventCacheConfig(BaseModel):
     record: bool = Field(
         default=False,
         description="Write what the cache would be given at each refinement of the "
-        "run (the atoms around the site out to the largest radius the cell "
-        "allows, the final and saddle displacements, the barriers, the reference "
-        "row and the copy) to the folder `event_cache_record`, one file per step. "
-        "`scripts/event_cache_replay.py` replays the record through the cache for "
-        "a grid of `radius` and `position_tol` and recommends a setting. Needs "
-        "`enabled = False`: the record is the run without the cache. Recording "
-        "changes nothing in the run.",
+        "run (the system at the step's minimum, the final and saddle "
+        "displacements, the barriers, the reference row and the copy) to the "
+        "folder `event_cache_record`, one file per step; the folder must not hold "
+        "a record already. `scripts/event_cache_replay.py` replays the record "
+        "through the cache for a grid of `radius` and `position_tol` and "
+        "recommends a setting. Needs `enabled = False`: the record is the run "
+        "without the cache. Recording changes nothing in the run.",
     )
 
     @model_validator(mode="after")
@@ -1113,7 +1113,7 @@ class EventCacheConfig(BaseModel):
     def check_orientation_and_centre(self) -> "EventCacheConfig":
         """Refuse `orientation = any` with a midpoint or mapped centre, as `EventCache` does."""
         if (
-            self.enabled
+            (self.enabled or self.record)
             and self.orientation == "any"
             and (self.centre != "move_atom" or self.lookup_centre != "stored")
         ):
@@ -1606,11 +1606,15 @@ class Config(BaseModel):
                 "the KOKKOS search instance: set [Lammps] min_style = cg with -sf kk "
                 "in search_cmdargs, or [EventSearch] py_artn_forces = full"
             )
-        if self.eventcache.enabled and self.frozen_atoms is not None:
+        if (
+            self.eventcache.enabled or self.eventcache.record
+        ) and self.frozen_atoms is not None:
             # A refinement never moves a frozen atom, and the cache does not
-            # know which atoms are frozen: a hit could move one.
+            # know which atoms are frozen: a hit could move one. A record
+            # would pick settings for a cache that cannot run.
             raise ValueError(
-                "[EventCache] enabled = True does not support [frozen_atoms] yet"
+                "[EventCache] enabled = True or record = True does not support "
+                "[frozen_atoms] yet"
             )
         if self.eventcache.enabled and self.eventcache.search:
             # A stored search stands for the refinement of its own site, so

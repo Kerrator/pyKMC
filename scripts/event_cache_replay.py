@@ -5,22 +5,25 @@ folder ``event_cache_record``, one file per step (``pykmc.event_cache_record``).
 For each setting of the grid this script builds the real ``EventCache`` and
 gives it the record in the order a cache-on run would: per step, the lookup
 before every refinement, then the store after every refinement that missed,
-then the purge of the reference rows whose events failed. Each refinement in
-the record is the audit of the hit that would have replaced it. Entries come
-from refined events only (``search`` and ``reverse`` off); ``centre``,
-``lookup_centre``, ``orientation`` and ``max_entries`` are the recorded run's.
+then the purge of the reference rows whose events failed. The atoms around
+each site come from the step's positions through ``EventCache.sphere``, as in a
+cache-on run. Each refinement in the record is the audit of the hit that would
+have replaced it. Entries come from refined events only (``search``,
+``reverse`` and ``reverse_from_hits`` off); ``centre``, ``lookup_centre``,
+``orientation`` and ``max_entries`` are the recorded run's.
 
-The default grid: ``radius`` from ``[AtomicEnvironment] rcut`` (the floor of an
-entry's radius) through every whole angstrom to the largest radius the cell
-allows (below half its narrowest periodic width); ``position_tol`` 0.01, 0.02,
-0.05 and 0.1 A.
+The default grid: ``radius`` at ``[AtomicEnvironment] rcut`` (the floor of an
+entry's radius), at every whole angstrom above it, and at the largest radius
+the cell allows (below half its narrowest periodic width); ``position_tol``
+0.01, 0.02, 0.05 and 0.1 A.
 
 Per setting it prints the refined events stored and those refused for an atom
 outside the sphere (``outside``, and ``outside %``: the share the run's warning
 reads), the hits (refinements a cache-on run skips), the refinements it still
 runs (``run``) and the share saved, the worst error of a hit against the
-recorded refinement (``worst meV``), the entries stored at the end and the mean
-lookup time. Per tolerance, the smallest radius that stores half, 90 % and all
+recorded refinement (``worst meV``), the hits whose recorded refinement failed
+(``failed``: no error is known for them), the entries stored at the end and
+the mean lookup time. Per tolerance, the smallest radius that stores half, 90 % and all
 of the refined events, in an empty cache.
 
 The recommendation: among the settings whose worst error is under half the
@@ -28,8 +31,9 @@ line (``--line``, default 2.5 meV), the one that runs the fewest refinements;
 ties go to the smaller tolerance, then the smaller radius. It is printed after
 each recorded step and flagged as not settled if it changed in the last
 ``--settle`` steps: record more steps. The refinement's own noise is read
-from the worst error at the largest radius and the smallest tolerance; when it
-is already over half the line, nothing is recommended. The script also says
+from the worst error at the largest radius, with the smallest tolerance that
+has a hit there; when it is already over half the line, nothing is
+recommended. The script also says
 when a limit decides the answer (the cell's width, or the rcut floor) and when
 no setting passes.
 
@@ -56,7 +60,7 @@ sys.path.insert(0, str(ROOT))  # this checkout's pyKMC, whatever is installed
 
 from pykmc.config import EventCacheConfig  # noqa: E402
 from pykmc.event_cache import EventCache, Sphere  # noqa: E402
-from pykmc.event_cache_record import RECORD_FOLDER, cell_limit, read_step  # noqa: E402
+from pykmc.event_cache_record import RECORD_FOLDER, read_step  # noqa: E402
 
 TOLS = (0.01, 0.02, 0.05, 0.1)
 LINE = 2.5  # meV: ruling 4 of the event cache tracker
@@ -74,6 +78,25 @@ SUMMED = (
     "audited",
     "audit_failed",
 )
+
+
+# `EventCache` refuses a radius of half the cell width or more along a periodic
+# axis: the largest radius of the grid is this far (A) below that.
+CELL_SLACK = 1e-6
+# Header values every step file of one record must share
+HEADER = ("cell", "pbc", "rcut", "saddle_disp_thr")
+
+
+def cell_limit(cell: np.ndarray, pbc: np.ndarray) -> float:
+    """Return the largest cache radius the cell allows, A (inf with no periodic axis)."""
+    cell = np.asarray(cell, dtype=float)
+    volume = abs(np.linalg.det(cell))
+    widths = [
+        volume / np.linalg.norm(np.cross(cell[(axis + 1) % 3], cell[(axis + 2) % 3]))
+        for axis in range(3)
+        if pbc[axis]
+    ]
+    return min(widths) / 2 - CELL_SLACK if widths else np.inf
 
 
 def default_radii(rcut: float, limit: float) -> list[float]:
@@ -107,16 +130,11 @@ def new_setting(config: dict, radius: float, tol: float, header: dict) -> dict:
         )
         for _ in range(2)
     ]
-    capped = caches[0].reach > header["radius"]
-    for cache in caches:
-        # midpoint holds twice the radius; the record reaches only so far
-        cache.reach = min(cache.reach, header["radius"])
     return {
         "radius": radius,
         "tol": tol,
         "cache": caches[0],
         "probe": caches[1],
-        "capped": capped,
         "steps": [],
         "rows": 0,
         "fits": [],
@@ -125,27 +143,21 @@ def new_setting(config: dict, radius: float, tol: float, header: dict) -> dict:
     }
 
 
-def sphere_of(step: dict, atom: int, reach: float, spheres: dict) -> Sphere:
-    """Return the atoms the cache holds around `atom` for `reach`, as `EventCache.sphere` does."""
-    if (atom, reach) not in spheres:
-        indices, positions, distances, species, finite = step["spheres"][atom]
-        inside = distances < reach
-        spheres[(atom, reach)] = Sphere(
-            indices=indices[inside],
-            positions=positions[inside],
-            species=species[inside],
-            finite=finite,
-        )
-    return spheres[(atom, reach)]
-
-
-def replay_step(setting: dict, step: dict, spheres: dict) -> None:
+def replay_step(setting: dict, step: dict) -> None:
     """Give one step's record to a setting's cache, as a cache-on run would."""
     cache, probe = setting["cache"], setting["probe"]
     rows = step["refinements"]
+    # One sphere per move atom and step, as `Refinement` keeps them
+    spheres: dict[int, Sphere] = {}
+
+    def sphere_of(atom: int) -> Sphere:
+        if atom not in spheres:
+            spheres[atom] = cache.sphere(step["positions"], step["types"], atom)
+        return spheres[atom]
+
     hits = []
     for row in rows:
-        sphere = sphere_of(step, row["atom"], cache.reach, spheres)
+        sphere = sphere_of(row["atom"])
         start = time.perf_counter()
         hits.append(
             cache.lookup(
@@ -160,10 +172,10 @@ def replay_step(setting: dict, step: dict, spheres: dict) -> None:
         )
         setting["lookup_seconds"] += time.perf_counter() - start
     for row, hit in zip(rows, hits, strict=True):
-        sphere = sphere_of(step, row["atom"], cache.reach, spheres)
+        sphere = sphere_of(row["atom"])
         arguments = None
         if row["stored"]:
-            saddle = np.zeros((step["n_atoms"], 3))
+            saddle = np.zeros((len(step["positions"]), 3))
             saddle[row["saddle_atoms"]] = row["saddle_displacements"]
             arguments = (
                 row["reference"],
@@ -204,6 +216,7 @@ def replay_step(setting: dict, step: dict, spheres: dict) -> None:
             "hits": hits_so_far,
             "run": setting["rows"] - hits_so_far,
             "worst": max(worst) if worst else None,
+            "failed": sum(s["audit_failed"] for s in setting["steps"]),
         }
     )
 
@@ -211,13 +224,31 @@ def replay_step(setting: dict, step: dict, spheres: dict) -> None:
 def recommend(settings: list[dict], index: int, threshold: float) -> dict:
     """Return the recommendation from the record up to the `index`-th step.
 
-    ``noise`` is the worst error at the largest radius and the smallest
-    tolerance; ``setting`` is None when the noise is over `threshold` or no
-    setting passes.
+    ``noise`` is the worst error at the largest radius, with the smallest
+    tolerance that has a hit there (None without one); ``setting`` is None when
+    the noise is over `threshold`, no setting passes or none has a hit.
     """
-    noisy = max(settings, key=lambda s: (s["radius"], -s["tol"]))
+    largest = max(s["radius"] for s in settings)
+    at_largest = sorted(
+        (s for s in settings if s["radius"] == largest), key=lambda s: s["tol"]
+    )
+    noisy = next(
+        (s for s in at_largest if s["history"][index]["worst"] is not None),
+        at_largest[0],
+    )
     noise = noisy["history"][index]["worst"]
-    verdict = {"noise": noise, "noise_setting": (noisy["radius"], noisy["tol"])}
+    verdict = {
+        "noise": noise,
+        "noise_setting": (noisy["radius"], noisy["tol"]),
+        "largest_best": min(
+            (
+                s["history"][index]["worst"]
+                for s in at_largest
+                if s["history"][index]["worst"] is not None
+            ),
+            default=None,
+        ),
+    }
     if noise is not None and noise >= threshold:
         return {**verdict, "setting": None, "why": "noise"}
     passing = [
@@ -293,6 +324,10 @@ def main() -> int:
         print(f"No step files in {folder}")
         return 2
     first = read_step(paths[0])
+    for number, path in enumerate(paths, start=first["step"]):
+        if path.name != f"step_{number:06d}.npz":
+            print(f"{folder}: the steps are not one run's (expected step {number})")
+            return 2
     limit = cell_limit(first["cell"], first["pbc"])
     if args.radii is None and not np.isfinite(limit):
         print("The cell has no periodic axis: give the radii (--radii)")
@@ -315,9 +350,13 @@ def main() -> int:
     steps = 0
     for path in paths:
         step = read_step(path)
-        spheres: dict = {}
+        if step["config"] != config or any(
+            not np.array_equal(step[key], first[key]) for key in HEADER
+        ):
+            print(f"{path}: another run's cell, rcut or [EventCache] section")
+            return 2
         for setting in settings:
-            replay_step(setting, step, spheres)
+            replay_step(setting, step)
         history.append(recommend(settings, steps, threshold))
         steps += 1
 
@@ -327,18 +366,15 @@ def main() -> int:
         f"{config['centre']}, lookup_centre {config['lookup_centre']}, orientation "
         f"{config['orientation']}"
     )
+    print(
+        "  entries from refined events only: search, reverse and reverse_from_hits off"
+    )
     for line in skipped:
         print(f"  skipped: {line}")
-    if any(s["capped"] for s in settings):
-        print(
-            f"  note: with centre = midpoint, an entry whose sphere would reach past "
-            f"{first['radius']:.2f} A of its move atom (the record's radius) is "
-            f"counted outside"
-        )
     print(
         f"\n{'radius':>7} {'tol':>5} {'stored':>7} {'outside':>8} {'outside%':>9} "
-        f"{'hits':>6} {'run':>6} {'saved%':>7} {'worst meV':>10} {'entries':>8} "
-        f"{'lookup ms':>10}"
+        f"{'hits':>6} {'run':>6} {'saved%':>7} {'worst meV':>10} {'failed':>7} "
+        f"{'entries':>8} {'lookup ms':>10}"
     )
     for setting in sorted(settings, key=lambda s: (s["tol"], s["radius"])):
         t = totals(setting)
@@ -348,7 +384,8 @@ def main() -> int:
             f"{t['not_stored_outside']:8d} {100 * t['outside_share']:9.1f} "
             f"{t['hits']:6d} {t['run']:6d} "
             f"{100 * t['hits'] / max(t['refinements'], 1):7.1f} "
-            f"{meV(t['worst_audit_error']):>10} {t['entries']:8d} "
+            f"{meV(t['worst_audit_error']):>10} {t['audit_failed']:7d} "
+            f"{t['entries']:8d} "
             f"{1000 * t['lookup_seconds'] / max(lookups, 1):10.3f}"
         )
 
@@ -450,7 +487,11 @@ def describe(verdict: dict) -> str:
             f"already over half the line"
         )
     if verdict["why"] == "none passes":
-        return "none: no setting's worst error is under half the line"
+        return (
+            "none: no setting's worst error is under half the line; at the "
+            f"largest radius, the cell's limit or the grid's, the best is "
+            f"{meV(verdict['largest_best'])} meV"
+        )
     if verdict["why"] == "no hit":
         return "none yet: no setting has a hit"
     best = verdict["setting"]
@@ -468,6 +509,11 @@ def describe(verdict: dict) -> str:
         f"radius = {best['radius']:.2f}, position_tol = {best['tol']:g} "
         f"({verdict['run']} of {verdict['refinements']} refinements run, {worst}; "
         f"{noise})"
+        + (
+            f"; {verdict['failed']} of its hits have a failed refinement and no error"
+            if verdict["failed"]
+            else ""
+        )
     )
 
 

@@ -6,19 +6,17 @@ given before it and what :meth:`EventCache.store
 <pykmc.event_cache.EventCache.store>` would have been given after it, and
 writes one file per step to `RECORD_FOLDER`. ``scripts/event_cache_replay.py``
 reads the record back (:func:`read_step`) and runs the cache over it for a grid
-of `radius` and `position_tol`.
+of `radius` and `position_tol`: it takes each site's atoms from the step's
+positions with :meth:`EventCache.sphere <pykmc.event_cache.EventCache.sphere>`,
+as a cache-on run would, so the record holds every atom any radius, centre or
+cell can need.
 
 A step's file, ``step_<step>.npz`` (no pickled objects), holds:
 
-- the run: ``n_atoms``, ``cell``, ``pbc``, ``rcut``, ``saddle_disp_thr``,
-  ``config`` (the `[EventCache]` section as JSON) and ``radius``, the record's
-  own: the largest radius the cell allows (:func:`cell_limit`), or `rcut`
-  if that is larger;
-- per move atom refined in the step (``sphere_atoms``), the atoms within
-  ``radius`` of it at the step's minimum, as :meth:`EventCache.sphere` takes
-  them: full-system indices, minimum-image positions relative to the move
-  atom, their lengths and species (``sphere_*``; atom ``i`` has rows
-  ``sphere_start[i]`` to ``sphere_start[i + 1]``), and ``sphere_finite``;
+- the run: ``cell``, ``pbc``, ``rcut``, ``saddle_disp_thr`` and ``config``
+  (the `[EventCache]` section as JSON);
+- ``positions`` and ``types``: the system at the step's minimum, from which
+  every refinement of the step started (empty when none ran);
 - per refinement, in the order the run submitted them: the move atom, the
   reference row, the copy, the row's barrier, the rcut atoms with their final
   displacements and the copy's saddle displacements (``saddle_guess``), as
@@ -39,36 +37,14 @@ from typing import Optional
 import numpy as np
 
 from .config import EventCacheConfig
-from .event_cache import RCUT_SLACK, _finite
-from .utils.geometry import minimum_image
 
 RECORD_FOLDER = "event_cache_record"
-# The record reaches this far (A) short of half the narrowest periodic width:
-# `EventCache` refuses a radius of half that width or more.
-CELL_SLACK = 1e-6
 # Per-refinement arrays of a step file, and the ragged ones with their starts
 _ROWS = ("atom", "reference", "copy", "reference_barrier", "refined_barrier", "stored")
 _RAGGED = {
     "neighbors": ("neighbors", "final_displacements", "saddle_guess"),
     "saddle": ("saddle_atoms", "saddle_displacements"),
 }
-
-
-def cell_limit(cell: np.ndarray, pbc: np.ndarray) -> float:
-    """Return the largest cache radius the cell allows, A (inf with no periodic axis).
-
-    `EventCache` refuses a radius of half the cell width or more along a
-    periodic axis; this is `CELL_SLACK` below half the narrowest one.
-    """
-    cell = np.asarray(cell, dtype=float)
-    pbc = np.broadcast_to(np.asarray(pbc, dtype=bool), (3,))
-    volume = abs(np.linalg.det(cell))
-    widths = [
-        volume / np.linalg.norm(np.cross(cell[(axis + 1) % 3], cell[(axis + 2) % 3]))
-        for axis in range(3)
-        if pbc[axis]
-    ]
-    return min(widths) / 2 - CELL_SLACK if widths else np.inf
 
 
 def _starts(parts: list[np.ndarray]) -> np.ndarray:
@@ -96,10 +72,13 @@ class EventCacheRecorder:
         Periodicity per axis.
     rcut : float
         `[AtomicEnvironment] rcut`.
-    n_atoms : int
-        Atoms in the system.
     folder : str or Path
         Where the step files go.
+
+    Raises
+    ------
+    FileExistsError
+        If `folder` holds step files already: a replay would mix two runs.
 
     """
 
@@ -110,7 +89,6 @@ class EventCacheRecorder:
         cell: np.ndarray,
         pbc: np.ndarray,
         rcut: float,
-        n_atoms: int,
         folder: str | Path = RECORD_FOLDER,
     ) -> None:
         self.config = config.model_dump_json()
@@ -118,28 +96,17 @@ class EventCacheRecorder:
         self.cell = np.asarray(cell, dtype=float)
         self.pbc = np.broadcast_to(np.asarray(pbc, dtype=bool), (3,)).copy()
         self.rcut = float(rcut)
-        self.n_atoms = int(n_atoms)
-        # Holds the atoms `EventCache.sphere` holds for any radius the cell allows
-        self.radius = max(cell_limit(self.cell, self.pbc), self.rcut + RCUT_SLACK)
         self.folder = Path(folder)
+        if any(self.folder.glob("step_*.npz")):
+            raise FileExistsError(
+                f"[EventCache] record: {self.folder} holds a record already; move it "
+                "away first (after a restart, replay the two parts apart)"
+            )
         self.folder.mkdir(parents=True, exist_ok=True)
-        self._spheres: dict[int, tuple] = {}
+        self._positions: Optional[np.ndarray] = None
+        self._types: Optional[np.ndarray] = None
         self._rows: list[dict] = []
         self._purged: list[int] = []
-
-    def _sphere(self, positions: np.ndarray, types: np.ndarray, atom: int) -> tuple:
-        """Return the atoms within the record's radius of `atom`, as `EventCache.sphere` does."""
-        species = np.asarray(types)
-        empty = (np.empty(0, dtype=int), np.empty((0, 3)), np.empty(0), species[:0])
-        if not _finite(positions):
-            return (*empty, False)
-        relative, distances = minimum_image(
-            positions - positions[atom], self.cell, self.pbc
-        )
-        if not _finite(relative, distances):
-            return (*empty, False)
-        inside = np.flatnonzero(distances < self.radius)
-        return inside, relative[inside], distances[inside], species[inside], True
 
     def lookup(
         self,
@@ -160,14 +127,15 @@ class EventCacheRecorder:
         atom : int
             The move atom.
         positions, types : np.ndarray
-            The system at the step's minimum: the move atom's sphere is taken
-            from them once per step.
+            The system at the step's minimum, kept once per step: the cache
+            takes the site's atoms from them (`EventCache.sphere`).
         reference, copy, barrier, neighbors, final_displacements, saddle_displacements
             As `EventCache.lookup` takes them.
 
         """
-        if atom not in self._spheres:
-            self._spheres[atom] = self._sphere(positions, types, atom)
+        if self._positions is None:
+            self._positions = np.array(positions, dtype=float)
+            self._types = np.asarray(types).copy()
         self._rows.append(
             {
                 "atom": int(atom),
@@ -222,26 +190,22 @@ class EventCacheRecorder:
         self._purged.extend(int(reference) for reference in references)
 
     def write(self, step: int) -> None:
-        """Write the step's file and start an empty step."""
-        atoms = sorted(self._spheres)
-        spheres = [self._spheres[atom] for atom in atoms]
+        """Write the step's file and start an empty step.
+
+        The file appears under its name only once complete.
+        """
         rows = self._rows
+        positions = np.empty((0, 3)) if self._positions is None else self._positions
+        types = np.empty(0, str) if self._types is None else self._types
         arrays: dict[str, np.ndarray] = {
             "step": np.array(step),
-            "n_atoms": np.array(self.n_atoms),
             "cell": self.cell,
             "pbc": self.pbc,
             "rcut": np.array(self.rcut),
             "saddle_disp_thr": np.array(self.saddle_disp_thr),
-            "radius": np.array(self.radius),
             "config": np.array(self.config),
-            "sphere_atoms": np.array(atoms, dtype=int),
-            "sphere_finite": np.array([s[4] for s in spheres], dtype=bool),
-            "sphere_start": _starts([s[0] for s in spheres]),
-            "sphere_indices": _joined([s[0] for s in spheres], np.empty(0, int)),
-            "sphere_positions": _joined([s[1] for s in spheres], np.empty((0, 3))),
-            "sphere_distances": _joined([s[2] for s in spheres], np.empty(0)),
-            "sphere_species": _joined([s[3] for s in spheres], np.empty(0, str)),
+            "positions": positions,
+            "types": types,
             "purged": np.array(self._purged, dtype=int),
         }
         for key in _ROWS:
@@ -252,31 +216,24 @@ class EventCacheRecorder:
                 shape = (0, 3) if key.endswith(("displacements", "guess")) else (0,)
                 empty = np.empty(shape, dtype=int if len(shape) == 1 else float)
                 arrays[key] = _joined([row[key] for row in rows], empty)
-        np.savez_compressed(self.folder / f"step_{step:06d}.npz", **arrays)
-        self._spheres, self._rows, self._purged = {}, [], []
+        name = f"step_{step:06d}.npz"
+        partial = self.folder / f".{name}"
+        np.savez_compressed(partial, **arrays)
+        partial.replace(self.folder / name)
+        self._positions, self._types, self._rows, self._purged = None, None, [], []
 
 
 def read_step(path: str | Path) -> dict:
     """Read one step file back.
 
-    Returns the run's values under their names (``config`` as a dict),
-    ``spheres`` (per move atom: indices, positions, distances, species and
-    whether finite), ``refinements`` (one dict per refinement, in run order,
-    with the keys :meth:`EventCacheRecorder.lookup` and
-    :meth:`EventCacheRecorder.result` keep; ``copy`` None when it was) and
+    Returns the run's values under their names (``config`` as a dict), the
+    step's ``positions`` and ``types``, ``refinements`` (one dict per
+    refinement, in run order, with the keys :meth:`EventCacheRecorder.lookup`
+    and :meth:`EventCacheRecorder.result` keep; ``copy`` None when it was) and
     ``purged``.
     """
     with np.load(path, allow_pickle=False) as data:
         arrays = {key: data[key] for key in data.files}
-    starts = arrays["sphere_start"]
-    spheres = {
-        int(atom): tuple(
-            arrays[f"sphere_{key}"][starts[i] : starts[i + 1]]
-            for key in ("indices", "positions", "distances", "species")
-        )
-        + (bool(arrays["sphere_finite"][i]),)
-        for i, atom in enumerate(arrays["sphere_atoms"])
-    }
     refinements = []
     for i in range(len(arrays["atom"])):
         row = {key: arrays[key][i].item() for key in _ROWS}
@@ -287,14 +244,13 @@ def read_step(path: str | Path) -> dict:
         refinements.append(row)
     return {
         "step": int(arrays["step"]),
-        "n_atoms": int(arrays["n_atoms"]),
         "cell": arrays["cell"],
         "pbc": arrays["pbc"],
         "rcut": float(arrays["rcut"]),
         "saddle_disp_thr": float(arrays["saddle_disp_thr"]),
-        "radius": float(arrays["radius"]),
         "config": json.loads(str(arrays["config"])),
-        "spheres": spheres,
+        "positions": arrays["positions"],
+        "types": arrays["types"],
         "refinements": refinements,
         "purged": arrays["purged"],
     }

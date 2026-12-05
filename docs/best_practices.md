@@ -175,7 +175,8 @@ One run without the cache gives every setting.
     record = True
     ```
 
-    The run is unchanged. It writes the folder `event_cache_record`, one file per step.
+    The run is unchanged. It writes the folder `event_cache_record`, one file per step, and refuses to start if
+    that folder already holds a record.
 
 2. Replay the record:
 
@@ -183,9 +184,9 @@ One run without the cache gives every setting.
     python scripts/event_cache_replay.py event_cache_record
     ```
 
-    The script runs the real cache over the record, in the order a cache-on run would, for `radius` from `rcut` to
-    the largest radius the cell allows (below half its narrowest periodic width) in 1 Å steps and `position_tol`
-    0.01, 0.02, 0.05 and 0.1 Å.
+    The script runs the real cache over the record, in the order a cache-on run would, for `radius` at `rcut`, at
+    every whole ångström above it and at the largest radius the cell allows (below half its narrowest periodic
+    width), and for `position_tol` 0.01, 0.02, 0.05 and 0.1 Å.
     `--radii` and `--tols` choose others; `--json` writes every count of every step.
     Each refinement in the record is the audit of the cache hit that would have replaced it.
 
@@ -196,15 +197,15 @@ One run without the cache gives every setting.
     | `stored`, `outside`, `outside%` | refined events stored; refused because the saddle moves an atom outside the sphere by more than `position_tol`; the share refused |
     | `hits`, `run`, `saved%` | refinements a cache-on run would skip and still run, and the share skipped |
     | `worst meV` | the largest difference between a hit's barrier and the fresh refinement at its site |
+    | `failed` | hits whose refinement failed in the recorded run, so their error is unknown |
     | `entries`, `lookup ms` | events stored at the end, and the mean time of a lookup |
 
     Below the table come the smallest radius that stores half, 90 % and all of the refined events, and the
     recommendation after each step: among the settings whose worst error is under half the 2.5 meV line (`--line`),
     the one that runs the fewest refinements.
     Use it once it says `settled`; while it says `NOT SETTLED`, record more steps.
-    It recommends nothing when the refinement's own noise, the worst error at the largest radius and the smallest
-    tolerance, is already over half the line, and it says when the cell's width or the `rcut` floor decides the
-    radius.
+    It recommends nothing when the refinement's own noise, the worst error at the largest radius, is already over
+    half the line, and it says when the cell's width or the `rcut` floor decides the radius.
 
 The replay assumes that a cache-on run follows the same trajectory as the recorded one.
 A hit's barrier differs from the fresh refinement by its error, which can change the event selected or its time,

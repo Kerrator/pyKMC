@@ -679,7 +679,7 @@
   </details>
 - **`record`** : `bool`, default = `False`
   <details><summary>Description</summary>
-  Write what the cache would be given at each refinement of the run (the atoms around the site out to the largest radius the cell allows, the final and saddle displacements, the barriers, the reference row and the copy) to the folder `event_cache_record`, one file per step. `scripts/event_cache_replay.py` replays the record through the cache for a grid of `radius` and `position_tol` and recommends a setting. Needs `enabled = False`: the record is the run without the cache. Recording changes nothing in the run.
+  Write what the cache would be given at each refinement of the run (the system at the step's minimum, the final and saddle displacements, the barriers, the reference row and the copy) to the folder `event_cache_record`, one file per step; the folder must not hold a record already. `scripts/event_cache_replay.py` replays the record through the cache for a grid of `radius` and `position_tol` and recommends a setting. Needs `enabled = False`: the record is the run without the cache. Recording changes nothing in the run.
   </details>
 
 ---
