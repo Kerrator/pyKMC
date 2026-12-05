@@ -166,6 +166,7 @@ N2_POOLS = [
     ("cache_misses", [10, 30], 20, 42.426407),
     ("cache_misses", [444, 448], 446, 22.3),
     ("cache_worst_audit_error", [0.0, 1e-3], 5e-4, 5e-4),
+    ("recycled_rows", [10, 30], 20, 42.426407),
 ]
 
 

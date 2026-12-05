@@ -109,8 +109,10 @@ record that cannot give a value the entry holds (``refinements_run`` without
 the cache). ``--dry-check`` of an unseeded entry that holds the core counters
 has no stored run to compare: it prints "no stored run record" and counts as
 0. A non-core counter the run measured but its entry has no value for
-(``refinements_run``, ``cache_*``) is a note, not gated, and leaves the exit
-status alone.
+(``refinements_run``, ``cache_*``, ``recycled_rows``) is a note, not gated,
+and leaves the exit status alone. ``recycled_rows`` counts the rows of
+``pykmc.events`` marked ``RT`` (refined rows recycling carried), over the
+steps; a run that carries none has no such counter.
 
 The baseline file names two sets. ``--smoke`` runs ``smoke``, one entry per
 code path, under a lighter verdict: a run fails if it does not finish, logs
@@ -306,6 +308,7 @@ COUNTERS = {
     "refinements_run": ("sigma", COUNT_FLOOR),  # submitted to the engine, summed
     "cache_hits": ("sigma", COUNT_FLOOR),  # event cache hits, summed
     "cache_misses": ("sigma", COUNT_FLOOR),  # event cache misses, summed
+    "recycled_rows": ("sigma", COUNT_FLOOR),  # rows recycling carried (RT), summed
     "cache_worst_audit_error": ("spread", 2e-4),  # eV, over every audited hit
 }
 # Counters every entry must hold: one an entry lacks is missing coverage (exit
@@ -581,6 +584,8 @@ def record(result: dict, expected: dict | None = None) -> dict:
         **{key: result[key] for key in COUNT_KEYS},
         "force_calls": result["force_calls"],
     }
+    if "recycled_rows" in result["counters"]:
+        shared["recycled_rows"] = result["counters"]["recycled_rows"]
     if "dimer_searches" in result:
         shared["dimer_searches"] = result["dimer_searches"]
         shared["catalogued_saddles"] = result["catalogued_saddles"]
@@ -817,6 +822,8 @@ def read_outputs(folder: Path, *, record_saddles: bool = False) -> dict:
     counters = run_counters(
         first, force_calls, force_call_searches, counts, refinements_run, cache
     )
+    if recycled := recycled_rows(folder):
+        counters["recycled_rows"] = recycled
     result = {
         "steps_done": steps_done,
         "first_barrier": round(barriers[0], 4) if barriers else None,
@@ -860,6 +867,17 @@ def run_counters(
         if cache.get("worst_audit_error") is not None:
             counters["cache_worst_audit_error"] = round(cache["worst_audit_error"], 7)
     return counters
+
+
+def recycled_rows(folder: Path) -> int:
+    """Return how many rows of ``pykmc.events``, over the steps, recycling carried.
+
+    A carried refined row is marked ``RT`` in the last column. Zero if the
+    file is missing.
+    """
+    path = folder / "pykmc.events"
+    lines = path.read_text().splitlines() if path.is_file() else []
+    return sum(1 for line in lines if line.split()[-1:] == ["RT"])
 
 
 def read_selections(folder: Path) -> list[dict]:
@@ -1887,6 +1905,8 @@ def record_result(item: dict, seed: str, steps: int) -> dict:
         stored.get("refinements_run"),
         cache,
     )
+    if stored.get("recycled_rows"):
+        counters["recycled_rows"] = stored["recycled_rows"]
     return {
         "steps_done": len(stored["rows"]),
         "steps": steps,

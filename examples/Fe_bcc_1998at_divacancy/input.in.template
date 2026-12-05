@@ -1,0 +1,43 @@
+# Two vacancies in bcc Fe, 1998 atoms (10 x 10 x 10 cells), FeP_mm eam/fs potential.
+# This is the x10v2 cell of the November 2026 bcc Fe benchmark against SEAKMC. The vacancies
+# are 13.0 A apart, so recycling carries rows between steps while they stay apart.
+[Control]
+initial_config = ./initial_config.xyz
+n_steps = 100
+engine = lammps
+verbosity = 1
+n_sessions = 7
+
+[Lammps]
+pair_style = eam/fs
+pair_coeff = * * ./FeP_mm.eam.fs Fe
+min_style = cg
+minimize = 1e-10 1e-12 1000 1000
+
+[AtomicEnvironment]
+style = cna/graph
+rnei = 3.46
+rcut = 6.5
+
+[EventSearch]
+style = partn
+nsearch = 10
+
+[pARTn]
+# Search settings measured for vacancies in bcc Fe (see docs/best_practices.md).
+push_dist_thr = 4.0
+push_step_size = 0.3
+eigval_thr = -0.5
+nnewchance = 3
+
+[RateConstant]
+style = constant
+k0 = 10
+T = 800.0
+
+[PSR]
+style = ira
+matching_score_thr = 0.3
+
+[IRA]
+kmax_factor = 2.0
