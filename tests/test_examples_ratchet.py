@@ -592,6 +592,36 @@ def test_update_says_when_it_shrinks_a_larger_pool(
     assert ratchet.shrink_notice("ex", None, 2) is None
 
 
+@pytest.mark.parametrize(
+    "mode", [[], ["--dry-check"], ["--cores", "0-1"]], ids=["check", "dry_check", "cores"]
+)
+def test_a_broken_optional_library_fails_every_mode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: list[str]
+) -> None:
+    """A variant whose optional library is there but broken fails the check in every mode.
+
+    Gap: --dry-check and --cores returned before the broken flag was read, so a
+    broken Rust build exited 0 there; lint runs no code.
+    """
+    baseline = tmp_path / "baseline.json"
+    data = {"notes": [], "smoke": [], "large": [], "examples": {"ok": _seeded_entry()}}
+    baseline.write_text(json.dumps(data))
+    monkeypatch.setattr(ratchet, "BASELINE", baseline)
+    monkeypatch.setattr(ratchet, "is_known", lambda name: True)
+    monkeypatch.setattr(
+        ratchet,
+        "missing_need",
+        lambda name: ("error", "the library does not load") if name == "rusty" else None,
+    )
+    monkeypatch.setattr(ratchet, "dry_check", lambda names, entries: 0)
+    monkeypatch.setattr(ratchet, "packed", lambda names, entries, args: 0)
+    monkeypatch.setattr(ratchet, "check", lambda *args: (False, False))
+    argv = ["examples_ratchet.py", *mode, "--keep", str(tmp_path / "runs"), "rusty", "ok"]
+    monkeypatch.setattr(ratchet.sys, "argv", argv)
+
+    assert ratchet.main() == 1
+
+
 def test_naming_only_a_skipped_entry_runs_nothing_and_exits_0(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
@@ -1446,12 +1476,14 @@ def test_measure_tolerances_keeps_omits_or_refuses_a_counter(
         ([1e8 + 1e-7, 1e8 + 2e-7, 1e8 + 3e-7, 1e8 + 1.2e-6], 2e-6),
         ([0] * 9 + [1], 1.0),
         ([1e308, 1e308], 1e-6),
+        ([-9107.578576, -9107.578576, -9107.5785999], 2.4e-5),
     ],
     ids=[
         "seeded",
         "rounded_centre",
         "one_outlier_in_ten",
         "overflowing_median",
+        "above_the_floor",
     ],
 )
 def test_a_measured_tolerance_covers_every_run_it_was_measured_on(

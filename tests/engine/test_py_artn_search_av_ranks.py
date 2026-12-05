@@ -275,7 +275,7 @@ def test_multi_rank_worker_runs_the_crop_on_its_leader(
 # ---------------------------------------------------------------- refinement
 
 
-def _av_refine(comm: Any) -> RefineResult | None:
+def _av_refine(comm: Any, hold_buffer: bool = False) -> RefineResult | None:
     """Run one AV refinement on a new worker extension with ``comm``."""
     return _extension(comm).py_artn_refine(
         START,
@@ -291,13 +291,16 @@ def _av_refine(comm: Any) -> RefineResult | None:
         relax_radius=None,
         options={
             "av_radii": CROP_RADII,
+            "av_hold_buffer": hold_buffer,
             "ninit": 0,
             "attempt_options": [{"nperp_start": -1}],
         },
     )
 
 
-def _check_one_av_refinement(seen: dict[str, list], result: RefineResult) -> None:
+def _check_one_av_refinement(
+    seen: dict[str, list], result: RefineResult, hold_buffer: bool = False
+) -> None:
     """One instance on one rank, partn_refine_AV's build, one refiner call, mapped back."""
     (instance,) = seen["instances"]
     assert instance.comm is MPI.COMM_SELF
@@ -315,7 +318,8 @@ def _check_one_av_refinement(seen: dict[str, list], result: RefineResult) -> Non
     # The refiner starts where the pre-relaxation left LAMMPS, on the AV.
     np.testing.assert_array_equal(core["positions"], AV_START)
     assert core["pbc"].tolist() == [True] * 3
-    assert core["mask"].tolist() == [True] * 3  # the buffer moves, as under pARTn
+    # The buffer (atom 2) moves, as under pARTn, unless av_hold_buffer holds it.
+    assert core["mask"].tolist() == [True, True, not hold_buffer]
     assert (core["central"], core["seeds"]) == (0, SEEDS)
     assert core["options"] == {
         "delr_sad_thr": 0.4,
@@ -332,12 +336,13 @@ def _check_one_av_refinement(seen: dict[str, list], result: RefineResult) -> Non
     np.testing.assert_array_equal(result.saddle_positions[3], START[3])
 
 
+@pytest.mark.parametrize("hold_buffer", [False, True])
 @pytest.mark.parametrize("comm", [None, RankComm(0, 1)], ids=["no-comm", "one-rank"])
 def test_single_rank_worker_refines_on_the_av(
-    calls: dict[str, list], comm: RankComm | None
+    calls: dict[str, list], comm: RankComm | None, hold_buffer: bool
 ) -> None:
-    """A one-rank worker refines on the AV that partn_refine_AV builds."""
-    _check_one_av_refinement(calls, _av_refine(comm))
+    """A one-rank worker refines on the AV that partn_refine_AV builds, the buffer held on request."""
+    _check_one_av_refinement(calls, _av_refine(comm, hold_buffer), hold_buffer)
 
 
 def test_multi_rank_worker_refines_on_the_av_on_its_leader(

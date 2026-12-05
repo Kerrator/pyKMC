@@ -74,7 +74,7 @@ within ``SEARCH_CALLS_TOLERANCE`` (relative).
 A variant's ``require`` can also hold it to another entry's counters:
 ``counters_of`` names that entry and the counters, and the run must be within
 that entry's tolerances of its values (for a variant that changes how forces
-are computed, not what they are). A variant with ``needs`` runs only where
+are computed, not what they are), and run as many steps. A variant with ``needs`` runs only where
 that optional part of pyKMC is built, and is skipped elsewhere with the reason:
 ``rust_eam`` is the Rust EAM library (``PYKMC_BUILD_RUST_EAM=1``). A library
 file that is there but does not load, or lacks a function pyKMC calls, fails
@@ -504,8 +504,8 @@ def run_example(
     result["platform"] = platform_of(folder, mpirun, ranks)
     result["ranks"] = ranks
     result["selections"] = read_selections(folder)
-    problems += requirement_problems(variant.get("require", {}), result, seed)
     result["steps"] = steps
+    problems += requirement_problems(variant.get("require", {}), result, seed)
     result["problems"] = problems
     return result
 
@@ -539,6 +539,13 @@ def requirement_problems(require: dict, result: dict, seed: int | None) -> list[
             problems.append(f"{key}: {value}, must be below {limit} ({other})")
     held = require.get("counters_of")
     if held:
+        other_steps = entries.get(held["entry"], {}).get("steps")
+        if other_steps is not None and result.get("steps") not in (None, other_steps):
+            # force_calls_per_search is a mean over the run's searches
+            problems.append(
+                f"{result['steps']} steps, and {held['entry']} was recorded with "
+                f"{other_steps}: counters_of compares runs of one length"
+            )
         expected = entries.get(held["entry"], {}).get("counters", {})
         absent = [key for key in held["counters"] if key not in expected]
         if absent:
@@ -2215,10 +2222,9 @@ def main() -> int:
             f"Not an example or variant, or not in the baseline: {sorted(set(unknown))}"
         )
         return 2
-    if args.dry_check:
-        return dry_check(names, entries)
-    if args.cores:
-        return packed(names, entries, args)
+    if args.dry_check or args.cores:
+        code = dry_check(names, entries) if args.dry_check else packed(names, entries, args)
+        return 1 if broken else code
 
     scratch = args.keep or Path(tempfile.mkdtemp(prefix="pykmc-examples-"))
     failed, differs = broken, False

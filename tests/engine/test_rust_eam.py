@@ -139,14 +139,22 @@ def _fe(seed: int = 5) -> Atoms:
     return atoms
 
 
+def _p() -> Atoms:
+    """The bcc cell of :func:`_fe` with every atom P: the Fe-P file's second element."""
+    atoms = _fe()
+    atoms.symbols[:] = "P"
+    return atoms
+
+
 @pytest.mark.parametrize(
     ("pair_style", "potential", "elements", "cell", "masses"),
     [
         ("eam/alloy", NICR, ["Cr", "Ni"], _nicr, {51.996, 58.71}),
         ("eam/fs", FEP, ["Fe"], _fe, {55.85}),
+        ("eam/fs", FEP, ["P"], _p, {30.97}),
         ("eam/alloy", FEC, ["Fe"], _fe, {55.845}),
     ],
-    ids=["nicr_setfl", "fe_of_fe_p_eam_fs", "fe_of_fe_c_setfl"],
+    ids=["nicr_setfl", "fe_of_fe_p_eam_fs", "p_of_fe_p_eam_fs", "fe_of_fe_c_setfl"],
 )
 def test_rust_matches_lammps_on_the_mapped_elements_of_a_multi_element_file(
     pair_style: str,
@@ -159,8 +167,9 @@ def test_rust_matches_lammps_on_the_mapped_elements_of_a_multi_element_file(
 
     Bonny's three-element setfl mapped ``Cr Ni`` (Fe unused) on a random NiCr
     cell; the Fe-P ``eam/fs`` file and the Fe-C setfl mapped ``Fe`` alone on
-    bcc Fe (in ``eam/fs`` an Fe atom gets the density of the Fe block's own
-    Fe table). Each runs through a list refresh and a rebuild; each atom's
+    bcc Fe, and the Fe-P file mapped ``P`` alone (in ``eam/fs`` an atom gets
+    the density table of its own element in its neighbour's block, which for
+    P, the second element, is neither the first block nor the first table). Each runs through a list refresh and a rebuild; each atom's
     mass is the one LAMMPS's pair_coeff gives its type. Skips without the
     library or the LAMMPS pair style.
 
@@ -327,10 +336,12 @@ def _start_up(
     atoms: Atoms,
     potential: Path = POTENTIAL,
     elements: str = "Ni",
+    pair_style: str = "eam/alloy",
 ) -> Config:
     """tests/data/input.in on ``atoms``, with the Rust backend.
 
-    Its ``pair_coeff`` is ``* * <potential> <elements>``.
+    Its ``pair_coeff`` is ``* * <potential> <elements>``, its ``pair_style``
+    ``pair_style``.
     """
     atoms.write(tmp_path / "initial.xyz")
     text = (
@@ -343,6 +354,7 @@ def _start_up(
         .replace(
             "./tests/data/Ni_v6_2.0_LKBeland2016.eam Ni", f"{potential} {elements}"
         )
+        .replace("pair_style = eam/alloy", f"pair_style = {pair_style}")
     )
     (tmp_path / "input.in").write_text(text)
     return Config.from_ini_file(str(tmp_path / "input.in"))
@@ -422,6 +434,8 @@ def _short_table(tmp_path: Path) -> Path:
         (2, _ni, None, "stub", None),
         (2, _ni, lambda tmp: (NICR, "Ni"), "stub", None),
         (2, _two_species, lambda tmp: (NICR, "Cr Ni"), "stub", None),
+        (2, _fe, lambda tmp: (FEP, "Fe", "eam/fs"), "stub", None),
+        (2, _fe, lambda tmp: (FEP, "Fe"), "stub", "P F\\(rho\\) has 4 more value"),
         (3, _ni, None, "stub", "up to 2 ranks"),
         (
             2,
@@ -492,6 +506,8 @@ def _short_table(tmp_path: Path) -> Path:
         "supported",
         "one_element_of_three",
         "two_species",
+        "eam_fs_one_element",
+        "eam_fs_read_as_setfl",
         "two_ranks",
         "element_not_in_file",
         "elements_out_of_type_order",
@@ -523,7 +539,8 @@ def test_start_up_refuses_what_the_rust_backend_cannot_run(
     """Start-up passes a supported Rust-backend run and names why it refuses the rest.
 
     ``potential`` gives the file, or the file and the pair_coeff elements
-    (default Ni). ``library``: "stub" passes the library check, "absent" and
+    (default Ni), and optionally the pair style (default eam/alloy): an eam/fs
+    file is read in its own layout, and as setfl it is refused. ``library``: "stub" passes the library check, "absent" and
     "empty" put no file, or an empty one, where the library should be; the
     message must then name PYKMC_BUILD_RUST_EAM=1.
 
@@ -539,8 +556,8 @@ def test_start_up_refuses_what_the_rust_backend_cannot_run(
             path.touch()
         monkeypatch.setattr(rust_eam, "library_path", lambda: path)
     chosen = POTENTIAL if potential is None else potential(tmp_path)
-    file, elements = chosen if isinstance(chosen, tuple) else (chosen, "Ni")
-    config = _start_up(tmp_path, atoms(), file, elements)
+    file, elements, *style = chosen if isinstance(chosen, tuple) else (chosen, "Ni")
+    config = _start_up(tmp_path, atoms(), file, elements, *style)
     if refused is None:
         rust_eam.check_force_backend(config, world_size)
         return

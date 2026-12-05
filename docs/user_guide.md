@@ -512,7 +512,8 @@ instance. It runs on one core unless `PYKMC_RUST_EAM_THREADS` asks for more (bel
 - On the active volume (`py_artn_forces = av`), LAMMPS still builds the active volume, pre-relaxes a refinement and
   gives the refinement's minimum energy (`E_init`); the Rust evaluator gives the forces and energies of the same
   atoms in the same box. The search moves the buffer atoms (beyond `rmov`) slightly though they get zero force, as
-  on the LAMMPS path, so the evaluator follows them: only `[frozen_atoms]` are its fixed background. Measured on
+  on the LAMMPS path, so the evaluator follows them: only `[frozen_atoms]` are its fixed background (with
+  `py_artn_hold_buffer = True` the buffer does not move and joins that background). Measured on
   `Ni_fcc_2047at_monovacancy` (`rmov = 9` Å, `rbuff = 7` Å, 1,125 buffer atoms), the buffer atoms move up to
   2.1e-5 Å during Lanczos probes, at most 5.57e-6 Å (1.46e-6 Å RMS) at 7 search saddles and at most 4.2e-9 Å at
   36 refinement saddles; atoms beyond 16 Å (`rmov + rbuff`) move 0.0 Å.
@@ -556,13 +557,15 @@ reason. The backend needs:
 
 - one `pair_coeff` element per species of the initial configuration, in alphabetical order of the species (the
   order pyKMC numbers LAMMPS types in), each one the potential file holds; each type then takes its element's
-  tables and mass from the file, as LAMMPS `pair_style eam/alloy` maps them, and FIRE gets those masses. The file
-  may hold more elements than the run uses. `NULL` is refused, as plain `eam/alloy` refuses it;
-- a well-formed setfl file in `metal` units: a `UNITS:` tag naming other units in its comment lines is refused,
-  and so are conflicting tags (in a `metal` run LAMMPS's EAM reader converts a `real` file and rejects other unit
-  styles; the Rust evaluator converts nothing);
-- `pair_style eam/alloy` on the search instance (`search_pair_style` if set, else `pair_style`) with one
-  `pair_coeff = * * <file> <element> ...`; not `eam/fs`, `hybrid` or several tables;
+  tables and mass from the file, as LAMMPS maps them, and FIRE gets those masses. The file may hold more elements
+  than the run uses. `NULL` is refused, as plain `eam/alloy` and `eam/fs` refuse it;
+- a well-formed setfl (`eam/alloy`) or `eam/fs` file in `metal` units: a `UNITS:` tag naming other units in its
+  comment lines is refused, and so are conflicting tags (in a `metal` run LAMMPS's EAM reader converts a `real`
+  file and rejects other unit styles; the Rust evaluator converts nothing);
+- `pair_style eam/alloy` or `eam/fs` on the search instance (`search_pair_style` if set, else `pair_style`) with
+  one `pair_coeff = * * <file> <element> ...`; not `hybrid` or several tables. With `eam/fs`, one species only
+  (e.g. `pair_coeff = * * FeP_mm.eam.fs Fe`): there the density an atom gets depends on both elements of a pair,
+  and the evaluator holds one density table per element;
 - an orthorhombic cell, periodic along x, y and z, with the potential's cutoff plus 0.5 Å under half its shortest
   edge;
 - one MPI rank per session: launch `n_sessions + 1` ranks, e.g. `mpirun -n 8` for `n_sessions = 7`;

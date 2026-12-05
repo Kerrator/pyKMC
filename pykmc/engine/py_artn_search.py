@@ -397,15 +397,15 @@ class PyArtnSearchExtension(DimerSearchExtension):
 
         The full cell, the atoms outside ``movable`` held as a fixed background.
         FIRE gets each atom's mass from the potential file, as LAMMPS
-        ``pair_style eam/alloy`` sets each type's.
+        ``pair_style eam/alloy`` or ``eam/fs`` sets each type's.
         With ``av_radii`` the search runs on the active volume instead, as
         :meth:`_av_search` runs it.
         """
         _rust_worker_options(self.engine.comm, options)
         av_radii = options.pop("av_radii", None)
+        av_frozen = options.pop("av_frozen", None)
         hold_buffer = bool(options.pop("av_hold_buffer", False))
         if av_radii is not None:
-            av_frozen = options.pop("av_frozen", None)
             return self._av_search(
                 av_radii,
                 positions,
@@ -713,9 +713,10 @@ class PyArtnSearchExtension(DimerSearchExtension):
         the same box, with the caller's ``pbc`` (it refuses any but full
         periodicity, which the active volume's box has), its mobile set
         ``core_mask``: every atom
-        the core can move, the buffer included. Only the atoms the core never
-        moves (``[frozen_atoms]``) are its fixed background, so its frozen
-        terms hold whenever the core calls it; were a background atom moved,
+        the core can move, the buffer included unless ``av_hold_buffer``
+        holds it. The atoms the core never moves (``[frozen_atoms]``, and the
+        held buffer) are its fixed background, so its frozen terms hold
+        whenever the core calls it; were a background atom moved,
         the evaluator would rebuild from the positions it is given. Buffer
         forces are computed, since buffer atoms move, then zeroed as LAMMPS's
         ``setforce`` zeroes them. FIRE gets each atom's mass from the

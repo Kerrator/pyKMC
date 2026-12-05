@@ -606,7 +606,7 @@ class FixedBackgroundEAM:
     elements : sequence of str, optional
         The element symbols of ``pair_coeff * * <potential> <elements>``, one
         per atom type in type order; default ``species``. Each type takes its
-        element's tables and mass, as LAMMPS ``pair_style eam/alloy`` maps
+        element's tables and mass, as LAMMPS ``eam/alloy`` or ``eam/fs`` maps
         them (:meth:`EamFile.type_elements`).
     species : sequence of str, optional
         Every species of the simulation, default those in ``types``. Type
@@ -623,7 +623,7 @@ class FixedBackgroundEAM:
     ----------
     masses : np.ndarray
         (N,) float: each atom's mass, amu, its element's in the potential
-        file, the mass LAMMPS ``pair_style eam/alloy`` gives its type.
+        file, the mass LAMMPS ``eam/alloy`` or ``eam/fs`` gives its type.
 
     Raises
     ------
