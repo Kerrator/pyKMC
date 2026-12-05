@@ -1105,50 +1105,66 @@
     },
     "Fe_bcc_6746at_bivacancies+py_artn": {
       "steps": 3,
-      "runs": 1,
+      "runs": 2,
       "first_barrier": 0.5703,
-      "searches": 1220,
-      "search_successes": 578,
-      "refinements": 446,
-      "refinement_successes": 446,
+      "searches": 2600,
+      "search_successes": 1167,
+      "refinements": 1072,
+      "refinement_successes": 1072,
       "counters": {
         "energy_1": {
-          "value": -27064.6109716,
-          "tolerance": 1e-06,
-          "runs": 1
+          "value": -27064.6110268,
+          "tolerance": 7.6e-05,
+          "runs": 2
         },
         "k_ratio_1": {
-          "value": 17.521502,
-          "tolerance": 0.0001,
-          "runs": 1
+          "value": 17.4759175,
+          "tolerance": 0.07683,
+          "runs": 2
         },
         "nmoved_1": {
-          "value": 12,
-          "tolerance": 0,
-          "runs": 1
+          "value": 12.0,
+          "tolerance": 2,
+          "runs": 2
         },
         "drmax_1": {
           "value": 1.07,
-          "tolerance": 0.01,
-          "runs": 1
+          "tolerance": 0.02,
+          "runs": 2
         },
         "force_calls_per_search": {
-          "value": 717.23,
-          "tolerance": 0.0,
-          "runs": 1
+          "value": 727.44,
+          "tolerance": 30.674292,
+          "runs": 2
         },
         "refinement_attempts": {
-          "value": 446,
-          "tolerance": 0.0,
-          "runs": 1
+          "value": 536.0,
+          "tolerance": 101.823376,
+          "runs": 2
         },
         "refinements_run": {
-          "value": 65,
-          "tolerance": 0.0,
-          "runs": 1
+          "value": 65.0,
+          "tolerance": 3.25,
+          "runs": 2
         }
       },
-      "wall_seconds": 1387.7,
+      "wall_seconds": 1779.7,
+      "observations": [
+        {
+          "seed": 1,
+          "first_barrier": 0.5703,
+          "ranks": 6,
+          "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 6 ranks",
+          "kept": true
+        },
+        {
+          "seed": 2,
+          "first_barrier": 0.5701,
+          "ranks": 6,
+          "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 6 ranks",
+          "kept": true
+        }
+      ],
       "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 6 ranks",
       "seeds": {
         "1": {
@@ -1156,15 +1172,32 @@
           "first_barrier": 0.5703,
           "record": {
             "rows": [
-              "1 1.045136e-05 1.045136e-05 -27064.6109716 0.5702536 4 2.631223e-09 4.610298e-08 1.07 2.14 12",
-              "2 1.883241e-13 1.045136e-05 -27065.1721123 0.0090939 5 7.034432e+00 7.059343e+00 1.07 2.14 12",
-              "3 5.908190e-05 6.953325e-05 -27064.6110959 0.5700743 4 2.649534e-09 4.610672e-08 1.07 2.14 12"
+              "1 8.967129e-06 8.967129e-06 -27064.6109508 0.5702941 0 2.627109e-09 4.611298e-08 1.07 2.14 12",
+              "2 1.265846e-13 8.967129e-06 -27065.1721125 0.0091225 1 7.026647e+00 7.051668e+00 1.07 2.14 12",
+              "3 7.447566e-06 1.641469e-05 -27064.6109507 0.5702921 0 2.627306e-09 4.612505e-08 1.07 2.14 12"
             ],
-            "searches": 1220,
-            "search_successes": 578,
-            "refinements": 446,
-            "refinement_successes": 446,
-            "force_calls": 875025
+            "searches": 1300,
+            "search_successes": 594,
+            "refinements": 560,
+            "refinement_successes": 560,
+            "force_calls": 936278
+          },
+          "kept": true
+        },
+        "2": {
+          "exact": true,
+          "first_barrier": 0.5701,
+          "record": {
+            "rows": [
+              "1 2.127278e-05 2.127278e-05 -27064.6111029 0.5700607 4 2.650932e-09 4.612380e-08 1.07 2.14 12",
+              "2 4.084606e-14 2.127278e-05 -27065.1721124 0.0090300 5 7.051834e+00 7.076891e+00 1.07 2.14 12",
+              "3 4.833098e-05 6.960376e-05 -27064.6111031 0.5700599 4 2.651015e-09 4.612823e-08 1.07 2.14 12"
+            ],
+            "searches": 1300,
+            "search_successes": 573,
+            "refinements": 512,
+            "refinement_successes": 512,
+            "force_calls": 955069
           },
           "kept": true
         }
@@ -1172,60 +1205,76 @@
     },
     "Fe_bcc_6746at_bivacancies+py_artn+event_cache": {
       "steps": 3,
-      "runs": 1,
+      "runs": 2,
       "first_barrier": 0.5703,
-      "searches": 1220,
-      "search_successes": 578,
-      "refinements": 446,
-      "refinement_successes": 446,
+      "searches": 2600,
+      "search_successes": 1167,
+      "refinements": 1072,
+      "refinement_successes": 1072,
       "counters": {
         "energy_1": {
-          "value": -27064.6109716,
-          "tolerance": 1e-06,
-          "runs": 1
+          "value": -27064.6110268,
+          "tolerance": 7.6e-05,
+          "runs": 2
         },
         "k_ratio_1": {
-          "value": 17.521502,
-          "tolerance": 0.0001,
-          "runs": 1
+          "value": 17.4759175,
+          "tolerance": 0.07683,
+          "runs": 2
         },
         "nmoved_1": {
-          "value": 12,
-          "tolerance": 0,
-          "runs": 1
+          "value": 12.0,
+          "tolerance": 2,
+          "runs": 2
         },
         "drmax_1": {
           "value": 1.07,
-          "tolerance": 0.01,
-          "runs": 1
+          "tolerance": 0.02,
+          "runs": 2
         },
         "force_calls_per_search": {
-          "value": 717.23,
-          "tolerance": 0.0,
-          "runs": 1
+          "value": 727.44,
+          "tolerance": 30.674292,
+          "runs": 2
         },
         "refinement_attempts": {
-          "value": 446,
-          "tolerance": 0.0,
-          "runs": 1
+          "value": 536.0,
+          "tolerance": 101.823376,
+          "runs": 2
         },
         "refinements_run": {
-          "value": 33,
-          "tolerance": 0.0,
-          "runs": 1
+          "value": 33.0,
+          "tolerance": 1.65,
+          "runs": 2
         },
         "cache_hits": {
-          "value": 32,
-          "tolerance": 0.0,
-          "runs": 1
+          "value": 32.0,
+          "tolerance": 1.6,
+          "runs": 2
         },
         "cache_misses": {
-          "value": 33,
-          "tolerance": 0.0,
-          "runs": 1
+          "value": 33.0,
+          "tolerance": 1.65,
+          "runs": 2
         }
       },
-      "wall_seconds": 1635.2,
+      "wall_seconds": 1559.5,
+      "observations": [
+        {
+          "seed": 1,
+          "first_barrier": 0.5703,
+          "ranks": 6,
+          "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 6 ranks",
+          "kept": true
+        },
+        {
+          "seed": 2,
+          "first_barrier": 0.5701,
+          "ranks": 6,
+          "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 6 ranks",
+          "kept": true
+        }
+      ],
       "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 6 ranks",
       "seeds": {
         "1": {
@@ -1233,15 +1282,15 @@
           "first_barrier": 0.5703,
           "record": {
             "rows": [
-              "1 1.045136e-05 1.045136e-05 -27064.6109716 0.5702536 4 2.631223e-09 4.610298e-08 1.07 2.14 12",
-              "2 1.883241e-13 1.045136e-05 -27065.1721123 0.0090939 5 7.034432e+00 7.059343e+00 1.07 2.14 12",
-              "3 5.908669e-05 6.953805e-05 -27064.6110960 0.5700803 4 2.648922e-09 4.610298e-08 1.07 2.14 12"
+              "1 8.967129e-06 8.967129e-06 -27064.6109508 0.5702941 0 2.627109e-09 4.611298e-08 1.07 2.14 12",
+              "2 1.265846e-13 8.967129e-06 -27065.1721125 0.0091225 1 7.026647e+00 7.051668e+00 1.07 2.14 12",
+              "3 7.449515e-06 1.641664e-05 -27064.6109503 0.5702470 0 2.631901e-09 4.611298e-08 1.07 2.14 12"
             ],
-            "searches": 1220,
-            "search_successes": 578,
-            "refinements": 446,
-            "refinement_successes": 446,
-            "force_calls": 875025,
+            "searches": 1300,
+            "search_successes": 594,
+            "refinements": 560,
+            "refinement_successes": 560,
+            "force_calls": 936278,
             "cache": {
               "hits": 32,
               "misses": 33,
@@ -1257,7 +1306,42 @@
               "hits_after_step_1": 32,
               "worst_audit_error": null,
               "entries": 17,
-              "largest_outside_displacement": 0.008885
+              "largest_outside_displacement": 0.008783
+            },
+            "refinements_run": 33
+          },
+          "kept": true
+        },
+        "2": {
+          "exact": true,
+          "first_barrier": 0.5701,
+          "record": {
+            "rows": [
+              "1 2.127278e-05 2.127278e-05 -27064.6111029 0.5700607 4 2.650932e-09 4.612380e-08 1.07 2.14 12",
+              "2 4.084606e-14 2.127278e-05 -27065.1721124 0.0090300 5 7.051834e+00 7.076891e+00 1.07 2.14 12",
+              "3 4.833562e-05 6.960840e-05 -27064.6111024 0.5700690 4 2.650078e-09 4.612380e-08 1.07 2.14 12"
+            ],
+            "searches": 1300,
+            "search_successes": 573,
+            "refinements": 512,
+            "refinement_successes": 512,
+            "force_calls": 955069,
+            "cache": {
+              "hits": 32,
+              "misses": 33,
+              "stored": 17,
+              "stored_outer_dropped": 17,
+              "not_stored_outside": 0,
+              "not_stored_duplicate": 16,
+              "not_stored_full": 0,
+              "failed_cached": 0,
+              "purged": 0,
+              "audited": 0,
+              "audit_failed": 0,
+              "hits_after_step_1": 32,
+              "worst_audit_error": null,
+              "entries": 17,
+              "largest_outside_displacement": 0.008781
             },
             "refinements_run": 33
           },
@@ -1267,65 +1351,81 @@
     },
     "Fe_bcc_6746at_bivacancies+py_artn+event_cache+audit": {
       "steps": 3,
-      "runs": 1,
+      "runs": 2,
       "first_barrier": 0.5703,
-      "searches": 1220,
-      "search_successes": 578,
-      "refinements": 446,
-      "refinement_successes": 446,
+      "searches": 2600,
+      "search_successes": 1167,
+      "refinements": 1072,
+      "refinement_successes": 1072,
       "counters": {
         "energy_1": {
-          "value": -27064.6109716,
-          "tolerance": 1e-06,
-          "runs": 1
+          "value": -27064.6110268,
+          "tolerance": 7.6e-05,
+          "runs": 2
         },
         "k_ratio_1": {
-          "value": 17.521502,
-          "tolerance": 0.0001,
-          "runs": 1
+          "value": 17.4759175,
+          "tolerance": 0.07683,
+          "runs": 2
         },
         "nmoved_1": {
-          "value": 12,
-          "tolerance": 0,
-          "runs": 1
+          "value": 12.0,
+          "tolerance": 2,
+          "runs": 2
         },
         "drmax_1": {
           "value": 1.07,
-          "tolerance": 0.01,
-          "runs": 1
+          "tolerance": 0.02,
+          "runs": 2
         },
         "force_calls_per_search": {
-          "value": 717.23,
-          "tolerance": 0.0,
-          "runs": 1
+          "value": 727.44,
+          "tolerance": 30.674292,
+          "runs": 2
         },
         "refinement_attempts": {
-          "value": 446,
-          "tolerance": 0.0,
-          "runs": 1
+          "value": 536.0,
+          "tolerance": 101.823376,
+          "runs": 2
         },
         "refinements_run": {
-          "value": 33,
-          "tolerance": 0.0,
-          "runs": 1
+          "value": 33.0,
+          "tolerance": 1.65,
+          "runs": 2
         },
         "cache_hits": {
-          "value": 32,
-          "tolerance": 0.0,
-          "runs": 1
+          "value": 32.0,
+          "tolerance": 1.6,
+          "runs": 2
         },
         "cache_misses": {
-          "value": 33,
-          "tolerance": 0.0,
-          "runs": 1
+          "value": 33.0,
+          "tolerance": 1.65,
+          "runs": 2
         },
         "cache_worst_audit_error": {
-          "value": 9.31e-05,
-          "tolerance": 0.0001,
-          "runs": 1
+          "value": 9.08e-05,
+          "tolerance": 0.0002,
+          "runs": 2
         }
       },
-      "wall_seconds": 2388.5,
+      "wall_seconds": 1467.3,
+      "observations": [
+        {
+          "seed": 1,
+          "first_barrier": 0.5703,
+          "ranks": 6,
+          "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 6 ranks",
+          "kept": true
+        },
+        {
+          "seed": 2,
+          "first_barrier": 0.5701,
+          "ranks": 6,
+          "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 6 ranks",
+          "kept": true
+        }
+      ],
       "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.7, 6 ranks",
       "seeds": {
         "1": {
@@ -1333,15 +1433,15 @@
           "first_barrier": 0.5703,
           "record": {
             "rows": [
-              "1 1.045136e-05 1.045136e-05 -27064.6109716 0.5702536 4 2.631223e-09 4.610298e-08 1.07 2.14 12",
-              "2 1.883241e-13 1.045136e-05 -27065.1721123 0.0090939 5 7.034432e+00 7.059343e+00 1.07 2.14 12",
-              "3 5.908669e-05 6.953805e-05 -27064.6110960 0.5700803 4 2.648922e-09 4.610298e-08 1.07 2.14 12"
+              "1 8.967129e-06 8.967129e-06 -27064.6109508 0.5702941 0 2.627109e-09 4.611298e-08 1.07 2.14 12",
+              "2 1.265846e-13 8.967129e-06 -27065.1721125 0.0091225 1 7.026647e+00 7.051668e+00 1.07 2.14 12",
+              "3 7.449515e-06 1.641664e-05 -27064.6109503 0.5702470 0 2.631901e-09 4.611298e-08 1.07 2.14 12"
             ],
-            "searches": 1220,
-            "search_successes": 578,
-            "refinements": 446,
-            "refinement_successes": 446,
-            "force_calls": 875025,
+            "searches": 1300,
+            "search_successes": 594,
+            "refinements": 560,
+            "refinement_successes": 560,
+            "force_calls": 936278,
             "cache": {
               "hits": 32,
               "misses": 33,
@@ -1355,9 +1455,44 @@
               "audited": 32,
               "audit_failed": 0,
               "hits_after_step_1": 32,
-              "worst_audit_error": 9.311265603173524e-05,
+              "worst_audit_error": 8.818334026727825e-05,
               "entries": 17,
-              "largest_outside_displacement": 0.008885
+              "largest_outside_displacement": 0.008783
+            },
+            "refinements_run": 33
+          },
+          "kept": true
+        },
+        "2": {
+          "exact": true,
+          "first_barrier": 0.5701,
+          "record": {
+            "rows": [
+              "1 2.127278e-05 2.127278e-05 -27064.6111029 0.5700607 4 2.650932e-09 4.612380e-08 1.07 2.14 12",
+              "2 4.084606e-14 2.127278e-05 -27065.1721124 0.0090300 5 7.051834e+00 7.076891e+00 1.07 2.14 12",
+              "3 4.833562e-05 6.960840e-05 -27064.6111024 0.5700690 4 2.650078e-09 4.612380e-08 1.07 2.14 12"
+            ],
+            "searches": 1300,
+            "search_successes": 573,
+            "refinements": 512,
+            "refinement_successes": 512,
+            "force_calls": 955069,
+            "cache": {
+              "hits": 32,
+              "misses": 33,
+              "stored": 17,
+              "stored_outer_dropped": 17,
+              "not_stored_outside": 0,
+              "not_stored_duplicate": 16,
+              "not_stored_full": 0,
+              "failed_cached": 0,
+              "purged": 0,
+              "audited": 32,
+              "audit_failed": 0,
+              "hits_after_step_1": 32,
+              "worst_audit_error": 9.326144936494529e-05,
+              "entries": 17,
+              "largest_outside_displacement": 0.008781
             },
             "refinements_run": 33
           },
