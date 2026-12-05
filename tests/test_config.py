@@ -64,7 +64,13 @@ _PY_ARTN = "style = py_artn\nrefine_style = py_artn\npy_artn_force_backend = rus
             {},
             None,
         ),
-        (_PY_ARTN, {"pair_style": "eam/fs"}, "the search pair style is 'eam/fs'"),
+        (_PY_ARTN, {"pair_style": "eam/fs"}, None),
+        (
+            _PY_ARTN,
+            {"pair_style": "eam/fs", "pair_coeff": "* * a.eam.fs Cr Ni"},
+            "eam/fs with one element mapped",
+        ),
+        (_PY_ARTN, {"pair_style": "eam/alloy zbl"}, "the search pair style is"),
         (
             _PY_ARTN,
             {"pair_coeff": "[* * a.eam Ni, * * b.eam Ni]"},
@@ -79,6 +85,8 @@ _PY_ARTN = "style = py_artn\nrefine_style = py_artn\npy_artn_force_backend = rus
         "no_py_artn",
         "supported_on_the_active_volume",
         "eam_fs",
+        "eam_fs_two_species",
+        "another_pair_style",
         "two_tables",
         "two_species",
         "null_type",
@@ -129,15 +137,15 @@ def test_rust_force_backend_help_says_refinement_stays_on_partn() -> None:
 @pytest.mark.parametrize(
     ("pair_coeff", "outcome"),
     [
-        ("* * missing\\Ni.eam Ni", ("missing\\Ni.eam", ["Ni"])),
-        ('* * "my pots/Ni.eam" Ni', ("my pots/Ni.eam", ["Ni"])),
+        ("* * missing\\Ni.eam Ni", ("missing\\Ni.eam", ["Ni"], "setfl")),
+        ('* * "my pots/Ni.eam" Ni', ("my pots/Ni.eam", ["Ni"], "setfl")),
         ("* * pots/ Ni", "ends in a path separator"),
-        ("* * NiFeCr.eam Cr Ni", ("NiFeCr.eam", ["Cr", "Ni"])),
+        ("* * NiFeCr.eam Cr Ni", ("NiFeCr.eam", ["Cr", "Ni"], "setfl")),
     ],
     ids=["backslash_kept", "quoted_space", "trailing_slash", "two_elements"],
 )
 def test_rust_potential_is_read_from_pair_coeff_as_lammps_reads_it(
-    pair_coeff: str, outcome: tuple[str, list[str]] | str
+    pair_coeff: str, outcome: tuple[str, list[str], str] | str
 ) -> None:
     """The Rust backend's potential file and elements are the words LAMMPS reads.
 

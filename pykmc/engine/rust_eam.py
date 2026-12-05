@@ -3,7 +3,8 @@
 ``[EventSearch] py_artn_force_backend = rust`` gives Python ARTn's searches and
 refinements their forces from :class:`FixedBackgroundEAM`, an evaluator
 (single-core unless ``PYKMC_RUST_EAM_THREADS`` says otherwise) of an
-``eam/alloy`` (setfl) potential, of one species or several, on a fully periodic
+``eam/alloy`` (setfl) potential, of one species or several, or an ``eam/fs``
+(Finnis-Sinclair) potential with one element mapped, on a fully periodic
 orthorhombic cell, instead of a LAMMPS instance. :func:`read_eam_file` reads
 the potential file as LAMMPS reads it. The evaluator lives in the
 crate ``native/fixed-background-eam``, built into the ``pykmc`` package only
@@ -48,9 +49,11 @@ __all__ = [
     "FixedBackgroundEAM",
     "LAYOUTS",
     "MAX_THREADS",
+    "PAIR_STYLE_LAYOUTS",
     "SKIN",
     "THREADS_VARIABLE",
     "check_force_backend",
+    "check_fs_elements",
     "library_path",
     "missing_library_message",
     "potential_file_path",
@@ -261,9 +264,10 @@ def _bind(path: Path) -> ct.CDLL:
 #: File layouts :func:`read_eam_file` parses, each with the number of density
 #: tables in an element block, given the file's element count. An ``eam/fs``
 #: (Finnis-Sinclair) file differs from setfl only there: its blocks hold one
-#: density table per element (``lambda n: n``), and ``EamFile.density`` is
-#: shaped for both.
-LAYOUTS: dict[str, Callable[[int], int]] = {"setfl": lambda n: 1}
+#: density table per element, and ``EamFile.density`` is shaped for both.
+LAYOUTS: dict[str, Callable[[int], int]] = {"setfl": lambda n: 1, "fs": lambda n: n}
+#: The file layout each pair style reads.
+PAIR_STYLE_LAYOUTS = {"eam/alloy": "setfl", "eam/fs": "fs"}
 
 
 class EamFile(NamedTuple):
@@ -274,7 +278,7 @@ class EamFile(NamedTuple):
     """
 
     path: Path
-    layout: str  # a key of LAYOUTS: "setfl" is pair_style eam/alloy's file
+    layout: str  # a key of LAYOUTS: "setfl" is eam/alloy's file, "fs" eam/fs's
     elements: list[str]
     nrho: int
     drho: float
@@ -293,8 +297,8 @@ class EamFile(NamedTuple):
 
         Type ``k`` (from 1) takes the file element named ``symbols[k - 1]``.
         ``NULL``, which leaves a type to another style of ``pair_style
-        hybrid``, is refused: under plain ``eam/alloy`` LAMMPS stops on it
-        ("All pair coeffs are not set").
+        hybrid``, is refused: under plain ``eam/alloy`` or ``eam/fs`` LAMMPS
+        stops on it ("All pair coeffs are not set").
 
         Raises
         ------
@@ -307,7 +311,7 @@ class EamFile(NamedTuple):
             if symbol == "NULL":
                 raise ValueError(
                     f"{_BACKEND}: pair_coeff maps type {k} to NULL, which leaves it "
-                    "to another pair style; pair_style eam/alloy alone stops on it"
+                    "to another pair style; eam/alloy or eam/fs alone stops on it"
                 )
             if symbol not in self.elements:
                 raise ValueError(
@@ -535,13 +539,35 @@ def read_eam_file(
     return read
 
 
+def check_fs_elements(layout: str, elements: Any) -> None:
+    """Refuse an ``eam/fs`` file with more than one element mapped.
+
+    In ``eam/fs`` the density an atom gets from a neighbour depends on both
+    their elements; the Rust evaluator holds one density table per element,
+    so it reads such a file with one element only.
+
+    Raises
+    ------
+    ValueError
+        Naming the elements, if ``layout`` is ``"fs"`` and they are not all one.
+
+    """
+    if layout == "fs" and len(set(elements)) > 1:
+        raise ValueError(
+            f"{_BACKEND} reads pair_style eam/fs with one element mapped, and "
+            f"pair_coeff maps {' '.join(elements)}: in eam/fs the density an atom "
+            "gets depends on both elements of a pair, and the Rust evaluator "
+            "holds one density table per element"
+        )
+
+
 def read_setfl(path: str | Path, header_only: bool = False) -> EamFile:
     """Read a setfl (``eam/alloy``) file: :func:`read_eam_file`, layout ``"setfl"``."""
     return read_eam_file(path, "setfl", header_only)
 
 
 class FixedBackgroundEAM:
-    """Full-cell energy and masked forces of setfl EAM, in the given atom order.
+    """Full-cell energy and masked forces of setfl or eam/fs EAM, in the given atom order.
 
     Called with the (N, 3) positions in Å, it returns ``(energy, forces)`` in eV
     and eV/Å, the query Python ARTn takes. Forces are zero outside
@@ -559,7 +585,8 @@ class FixedBackgroundEAM:
     library : str | Path
         The shared library (:func:`library_path`).
     potential : str | Path
-        The setfl (``eam/alloy``) file, of one element or several.
+        The setfl (``eam/alloy``) file, of one element or several, or with
+        ``layout = "fs"`` an ``eam/fs`` file.
     cell, pbc
         The cell, which must be orthorhombic, and its periodicity, which must be
         full.
@@ -586,6 +613,11 @@ class FixedBackgroundEAM:
         ``k`` (from 1) is the ``k``-th in alphabetical order, as pyKMC numbers
         LAMMPS types (:meth:`pykmc.engine.lammps.LammpsEngine.map_types`); pass
         it when ``types`` is a region that may miss a species.
+    layout : str
+        The potential file's layout, a key of :data:`LAYOUTS`. An ``"fs"``
+        file is refused with more than one element mapped: in it the density
+        an atom gets depends on its own element as well as its neighbour's,
+        and the evaluator holds one density table per element.
 
     Attributes
     ----------
@@ -613,6 +645,7 @@ class FixedBackgroundEAM:
         neighbor_mode: str = "local",
         elements: Any = None,
         species: Any = None,
+        layout: str = "setfl",
     ) -> None:
         t = perf_counter()
         cell = np.asarray(cell, dtype=np.float64)
@@ -624,7 +657,7 @@ class FixedBackgroundEAM:
             raise ValueError(f"{_BACKEND} needs a fully periodic orthorhombic cell")
         self.box = np.ascontiguousarray(np.diag(cell))
         self._bound = COORDINATE_BOUND * self.box
-        setfl = read_setfl(potential)
+        setfl = read_eam_file(potential, layout)
         self.mask = np.array(movable_mask, dtype=np.uint8, copy=True, order="C")
         if self.mask.shape != (len(types),):
             raise ValueError("The movable mask must have one entry per atom")
@@ -643,13 +676,15 @@ class FixedBackgroundEAM:
                 f"the species {' '.join(species)}"
             )
         type_element = setfl.type_elements(elements)
+        check_fs_elements(layout, elements)
         number = {symbol: k for k, symbol in enumerate(species)}
         self.types = np.array([number[t] for t in types], dtype=np.int32)
         self.ntypes = len(species)
         type_masses = np.array([setfl.masses[e] for e in type_element])
         self.masses = type_masses[self.types]
         # Per type, end to end, as eam_create takes them. In setfl each element
-        # has one density table, the one every other element's atoms receive.
+        # has one density table, the one every other element's atoms receive;
+        # in eam/fs, with one element mapped, it is that element's own.
         self.embedding = np.concatenate([setfl.embedding[e] for e in type_element])
         self.density = np.concatenate([setfl.density[e][e] for e in type_element])
         self.rphi = np.concatenate(
@@ -762,7 +797,7 @@ class FixedBackgroundEAM:
         from ..config import rust_eam_potential
 
         threads = threads_from_environment()
-        potential, elements = rust_eam_potential(lammps_config)
+        potential, elements, layout = rust_eam_potential(lammps_config)
         missing = missing_library_message()
         if missing is not None:
             raise RuntimeError(missing)
@@ -776,6 +811,7 @@ class FixedBackgroundEAM:
             threads=threads,
             elements=elements,
             species=species,
+            layout=layout,
         )
 
     def close(self) -> None:
@@ -970,7 +1006,8 @@ def check_force_backend(config: Any, world_size: int) -> None:
     Called once the input is read, on every rank, before any engine starts;
     `Config` has already refused what the input alone rules out. Does nothing
     with the default backend. Checks, in order: one MPI rank per search; a
-    well-formed potential file in metal units (:func:`read_setfl`); one
+    well-formed potential file in metal units (:func:`read_eam_file`, in the
+    layout of the search pair style); one
     ``pair_coeff`` element per species of the initial configuration, as
     LAMMPS needs one per type; each element in the file
     (:meth:`EamFile.type_elements`); each type's element named as its species
@@ -1009,8 +1046,8 @@ def check_force_backend(config: Any, world_size: int) -> None:
             f"n_sessions = {n_sessions} give a search up to {ranks} ranks: launch "
             f"n_sessions + 1 = {n_sessions + 1} ranks"
         )
-    potential, elements = rust_eam_potential(config.lammps)
-    setfl = read_setfl(potential)
+    potential, elements, layout = rust_eam_potential(config.lammps)
+    setfl = read_eam_file(potential, layout)
     system = System.create_from_file(config.control.initial_config)
     species = sorted(set(system.types))
     if len(elements) != len(species):

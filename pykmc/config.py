@@ -318,7 +318,8 @@ class EventSearchConfig(BaseModel):
         "`style` or `refine_style` = py_artn, `pair_style eam/alloy` with one "
         "`pair_coeff * * <file> <elements>` naming every species in alphabetical "
         "order (each type takes its element's tables and mass from the file, as "
-        "LAMMPS maps them), a fully periodic orthorhombic "
+        "LAMMPS maps them), or `pair_style eam/fs` with one species and one "
+        "`pair_coeff * * <file> <element>`, a fully periodic orthorhombic "
         "cell with the potential cutoff plus 0.5 A under half its shortest edge, "
         "and one MPI rank per session. With `py_artn_forces = av` the active "
         "volume, its pre-relaxation and the refinement's minimum energy (E_init) "
@@ -953,39 +954,44 @@ def search_pair_style(lammps_config: Any) -> str:
 RUST_BACKEND = "[EventSearch] py_artn_force_backend = rust"
 
 
-def rust_eam_potential(lammps_config: Any) -> tuple[str, list[str]]:
-    """Return the setfl file and elements the Rust EAM backend reads, from `[Lammps]`.
+def rust_eam_potential(lammps_config: Any) -> tuple[str, list[str], str]:
+    """Return the potential file, elements and file layout the Rust EAM backend reads.
 
-    The search instance's pair style must be ``eam/alloy`` and ``pair_coeff``
+    From `[Lammps]`: the search instance's pair style must be ``eam/alloy``
+    (layout ``"setfl"``) or ``eam/fs`` (layout ``"fs"``), and ``pair_coeff``
     a single ``* * <file> <element> ...`` command, one element per atom type
-    in type order, as LAMMPS reads it. ``NULL``, which leaves a type to
-    another style of ``pair_style hybrid``, is refused: under plain
-    ``eam/alloy`` LAMMPS stops on it ("All pair coeffs are not set").
+    in type order, as LAMMPS reads it. ``eam/fs`` is read with one element
+    mapped (:func:`pykmc.engine.rust_eam.check_fs_elements`). ``NULL``, which
+    leaves a type to another style of ``pair_style hybrid``, is refused: under
+    plain ``eam/alloy`` or ``eam/fs`` LAMMPS stops on it ("All pair coeffs are
+    not set").
 
     Raises
     ------
     ValueError
         Naming the reason: another pair style, another ``pair_coeff`` form,
-        or a ``NULL`` element.
+        a ``NULL`` element, or ``eam/fs`` with several elements mapped.
 
     """
+    from .engine.rust_eam import PAIR_STYLE_LAYOUTS, check_fs_elements
+
     style = search_pair_style(lammps_config).strip()
-    if style != "eam/alloy":
+    if style not in PAIR_STYLE_LAYOUTS:
         raise ValueError(
-            f"{RUST_BACKEND} needs pair_style eam/alloy with one table; the search "
-            f"pair style is {style!r}"
+            f"{RUST_BACKEND} needs pair_style eam/alloy or eam/fs with one table; "
+            f"the search pair style is {style!r}"
         )
     commands = list(lammps_config.pair_coeff)
     fields = _lammps_words(commands[0]) if len(commands) == 1 else []
     if len(fields) < 4 or fields[:2] != ["*", "*"]:
         raise ValueError(
-            f"{RUST_BACKEND} needs pair_style eam/alloy with one table: a single "
+            f"{RUST_BACKEND} needs pair_style {style} with one table: a single "
             f"pair_coeff '* * <file> <element> ...', not {commands}"
         )
     if "NULL" in fields[3:]:
         raise ValueError(
             f"{RUST_BACKEND}: pair_coeff maps a type to NULL, which leaves it to "
-            "another pair style; pair_style eam/alloy alone stops on it"
+            f"another pair style; pair_style {style} alone stops on it"
         )
     if fields[2].endswith(("/", "\\") if sys.platform == "win32" else "/"):
         raise ValueError(
@@ -993,7 +999,9 @@ def rust_eam_potential(lammps_config: Any) -> tuple[str, list[str]]:
             "separator, so names a directory, which LAMMPS cannot read as a "
             "potential file"
         )
-    return fields[2], fields[3:]
+    layout = PAIR_STYLE_LAYOUTS[style]
+    check_fs_elements(layout, fields[3:])
+    return fields[2], fields[3:], layout
 
 
 def _lammps_words(command: str) -> list[str]:

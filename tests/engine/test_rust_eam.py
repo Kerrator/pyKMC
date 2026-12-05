@@ -1,7 +1,7 @@
 """The Rust EAM force backend (`pykmc.engine.rust_eam`): its numbers and start-up checks.
 
 The agreement test needs the library, built with ``PYKMC_BUILD_RUST_EAM=1``,
-and LAMMPS with ``pair_style eam/alloy``. The start-up checks need neither.
+and LAMMPS with ``pair_style eam/alloy`` and ``eam/fs``. The start-up checks need neither.
 """
 
 import copy
@@ -31,6 +31,11 @@ NICR = (
     / "NiCr_fcc_447at_slab_monovacancy"
     / "Bonny_2013_NiFeCr.eam"
 )
+EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
+# eam/fs of Fe and P, cutoff 5.3 A, Fe mass 55.85: the 54k Fe benchmark's potential.
+FEP = EXAMPLES / "Fe_bcc_1998at_divacancy" / "FeP_mm.eam.fs"
+# Setfl of Fe and C, cutoff 5.3 A, Fe mass 55.845.
+FEC = EXAMPLES / "Fe_bcc_6746at_bivacancies" / "FeC-Becquart2013.eam"
 INPUT = DATA / "input.in"
 
 
@@ -64,7 +69,7 @@ class _LammpsConfig:
 
 
 def _lammps_engine(config: object, atoms: Atoms) -> object:
-    """A started serial LAMMPS engine on ``atoms``; skips without LAMMPS eam/alloy."""
+    """A started serial LAMMPS engine on ``atoms``; skips without its EAM pair style."""
     lammps = pytest.importorskip("lammps", reason="needs LAMMPS's Python module")
     from mpi4py import MPI
 
@@ -73,10 +78,11 @@ def _lammps_engine(config: object, atoms: Atoms) -> object:
     probe = lammps.lammps(
         comm=MPI.COMM_SELF, cmdargs=["-log", "none", "-screen", "none"]
     )
-    has_eam = probe.has_style("pair", "eam/alloy")
+    style = getattr(config, "pair_style", "eam/alloy")
+    has_eam = probe.has_style("pair", style)
     probe.close()
     if not has_eam:
-        pytest.skip("needs LAMMPS built with pair_style eam/alloy (MANYBODY)")
+        pytest.skip(f"needs LAMMPS built with pair_style {style} (MANYBODY)")
     engine = Engine.create("lammps", config=config, comm=None)
     engine.start()
     engine.initialize_parameters()
@@ -121,33 +127,66 @@ def _nicr(seed: int = 5) -> Atoms:
     return atoms
 
 
-def test_rust_matches_lammps_eam_alloy_on_mixed_nicr() -> None:
-    """Two-species Rust energy, forces and masses equal LAMMPS eam/alloy's.
+def _fe(seed: int = 5) -> Atoms:
+    """A 250-atom bcc Fe cell, atoms off their sites.
 
-    Bonny's three-element setfl mapped ``Cr Ni`` (Fe unused), on a random NiCr
-    cell, through a list refresh and a rebuild; each atom's mass is the one
-    LAMMPS's pair_coeff gives its type. Skips as the one-species test does.
+    Five cubic cells a side: half the edge exceeds the Fe potentials' 5.3 A
+    cutoff plus the skin.
+    """
+    atoms = bulk("Fe", "bcc", a=2.855, cubic=True).repeat((5, 5, 5))
+    rng = np.random.default_rng(seed)
+    atoms.positions += rng.uniform(-0.08, 0.08, size=atoms.positions.shape)
+    return atoms
 
-    Gap: lint runs no code, and the ratchet's NiCr Rust variant (opt-in, not
-    in the default list) compares step-1 counters of a whole run, not
-    energies and forces, only where the library is built.
+
+@pytest.mark.parametrize(
+    ("pair_style", "potential", "elements", "cell", "masses"),
+    [
+        ("eam/alloy", NICR, ["Cr", "Ni"], _nicr, {51.996, 58.71}),
+        ("eam/fs", FEP, ["Fe"], _fe, {55.85}),
+        ("eam/alloy", FEC, ["Fe"], _fe, {55.845}),
+    ],
+    ids=["nicr_setfl", "fe_of_fe_p_eam_fs", "fe_of_fe_c_setfl"],
+)
+def test_rust_matches_lammps_on_the_mapped_elements_of_a_multi_element_file(
+    pair_style: str,
+    potential: Path,
+    elements: list[str],
+    cell: object,
+    masses: set[float],
+) -> None:
+    """Rust energy, forces and masses equal LAMMPS's for the elements pair_coeff maps.
+
+    Bonny's three-element setfl mapped ``Cr Ni`` (Fe unused) on a random NiCr
+    cell; the Fe-P ``eam/fs`` file and the Fe-C setfl mapped ``Fe`` alone on
+    bcc Fe (in ``eam/fs`` an Fe atom gets the density of the Fe block's own
+    Fe table). Each runs through a list refresh and a rebuild; each atom's
+    mass is the one LAMMPS's pair_coeff gives its type. Skips without the
+    library or the LAMMPS pair style.
+
+    Gap: lint runs no code, and the ratchet's Rust variants (opt-in, not in
+    the default list) compare step-1 counters of a whole run, not energies
+    and forces, only where the library is built.
     """
     _library()
-    atoms = _nicr()
+    atoms = cell()
     movable, geometries = _list_geometries(atoms)
-    elements = ["Cr", "Ni"]
-    config = _LammpsConfig(pair_coeff=[f"* * {NICR} {' '.join(elements)}"])
+    config = _LammpsConfig(
+        pair_style=pair_style,
+        pair_coeff=[f"* * {potential} {' '.join(elements)}"],
+    )
     engine = _lammps_engine(config, atoms)
     lmp_types = np.array(engine.lmp.gather_atoms("type", 0, 1), dtype=int)
     lammps_masses = np.asarray(engine.lmp.numpy.extract_atom("mass"))[lmp_types]
     evaluator = rust_eam.FixedBackgroundEAM(
         rust_eam.library_path(),
-        NICR,
+        potential,
         atoms.cell,
         atoms.pbc,
         atoms.get_chemical_symbols(),
         movable,
         elements=elements,
+        layout=rust_eam.PAIR_STYLE_LAYOUTS[pair_style],
     )
     with closing(evaluator):
         for x in geometries:
@@ -160,7 +199,7 @@ def test_rust_matches_lammps_eam_alloy_on_mixed_nicr() -> None:
             assert not forces[~movable].any()
     engine.close()
     np.testing.assert_array_equal(evaluator.masses, lammps_masses)
-    assert set(evaluator.masses) == {51.996, 58.71}
+    assert set(evaluator.masses) == masses
     assert evaluator.stats["local_refreshes"] >= 1
     assert evaluator.stats["frozen_change_rebuilds"] >= 1
 
