@@ -51,6 +51,8 @@ def test_dimer_algorithm_options_match_the_core_keywords_and_defaults() -> None:
 
     assert section.pop("reuse_neighbor_list") is True
     assert section.pop("eam_force_crop") is False
+    assert section.pop("local_system") is False
+    assert section.pop("local_system_margin") == 0.5
     for name, value in section.items():
         assert name in keywords
         if name != "start_radius":
@@ -76,7 +78,9 @@ def test_dimer_worker_optimizations_follow_the_input(
     assert Config.from_ini_file(path).dimer.model_dump()[option] is value
 
 
-@pytest.mark.parametrize("option", ["reuse_neighbor_list", "eam_force_crop"])
+@pytest.mark.parametrize(
+    "option", ["reuse_neighbor_list", "eam_force_crop", "local_system"]
+)
 def test_dimer_rejects_unsupported_worker_optimizations_before_dispatch(
     tmp_path: Path,
     option: str,

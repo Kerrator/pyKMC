@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Literal, Protocol, Sequence
 
 import numpy as np
 from ase.geometry import wrap_positions
@@ -68,12 +68,15 @@ class Plane(RegionStrategy):
         self.config = config
 
     def contains(
-        self, positions: np.ndarray, cell: np.ndarray | None = None
+        self,
+        positions: np.ndarray,
+        cell: np.ndarray | None = None,
+        pbc: bool | Sequence[bool] | np.ndarray = True,
     ) -> np.ndarray:
         """Return True for positions on `side` of the plane."""
         positions = np.asarray(positions, dtype=float)
         if cell is not None:
-            positions = wrap_positions(positions, cell, pbc=True)
+            positions = wrap_positions(positions, cell, pbc=pbc)
         coord = positions[:, _AXIS[self.config.normal]]
         if self.config.side == "above":
             return coord >= self.config.threshold

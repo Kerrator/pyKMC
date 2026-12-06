@@ -79,18 +79,27 @@ class Sphere(RegionStrategy):
         return positions[self._center_atom]
 
     def distances(
-        self, positions: np.ndarray, cell: np.ndarray | None = None
+        self,
+        positions: np.ndarray,
+        cell: np.ndarray | None = None,
+        pbc: bool | Sequence[bool] | np.ndarray = True,
     ) -> np.ndarray:
-        """Distance of each position to the center, minimum image if `cell` is given."""
+        """Distance of each position to the center, minimum image if `cell` is given.
+
+        The minimum image is taken along the periodic cell vectors (`pbc`).
+        """
         positions = np.asarray(positions, dtype=float)
         diff = positions - self.center(positions)
         if cell is None:
             return np.linalg.norm(diff, axis=1)
-        _, dists = minimum_image(diff, cell)
+        _, dists = minimum_image(diff, cell, pbc)
         return dists
 
     def contains(
-        self, positions: np.ndarray, cell: np.ndarray | None = None
+        self,
+        positions: np.ndarray,
+        cell: np.ndarray | None = None,
+        pbc: bool | Sequence[bool] | np.ndarray = True,
     ) -> np.ndarray:
         """Return True for positions within `radius` of the center."""
-        return self.distances(positions, cell) <= self.config.radius
+        return self.distances(positions, cell, pbc) <= self.config.radius

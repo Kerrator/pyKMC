@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Iterable
+from typing import Iterable, Sequence
 
 import numpy as np
 
@@ -53,6 +53,7 @@ class Region:
         positions: np.ndarray,
         atom_types: list[str] | None = None,
         cell: np.ndarray | None = None,
+        pbc: bool | Sequence[bool] | np.ndarray = True,
     ) -> np.ndarray:
         """Return which atoms are selected.
 
@@ -64,7 +65,9 @@ class Region:
             Chemical symbol of each atom. Required when `types` is not empty.
         cell : np.ndarray, shape (3, 3), optional
             Simulation cell. When given, the shape is evaluated with periodic
-            boundary conditions.
+            boundary conditions along the periodic cell vectors (`pbc`).
+        pbc : bool or sequence of 3 bool, optional
+            Which cell vectors are periodic when `cell` is given. Default: all.
 
         Returns
         -------
@@ -94,7 +97,7 @@ class Region:
         if self.shapes:
             inside = np.zeros(n, dtype=bool)
             for shape in self.shapes:
-                inside |= shape.contains(positions, cell)
+                inside |= shape.contains(positions, cell, pbc)
             selected |= ~inside if self.invert else inside
 
         return selected
@@ -104,9 +107,10 @@ class Region:
         positions: np.ndarray,
         atom_types: list[str] | None = None,
         cell: np.ndarray | None = None,
+        pbc: bool | Sequence[bool] | np.ndarray = True,
     ) -> list[int]:
         """Return the sorted indices of the selected atoms. See :meth:`mask`."""
-        return np.flatnonzero(self.mask(positions, atom_types, cell)).tolist()
+        return np.flatnonzero(self.mask(positions, atom_types, cell, pbc)).tolist()
 
     @classmethod
     def create(

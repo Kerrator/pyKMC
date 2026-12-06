@@ -89,13 +89,19 @@ class CoreShell(Sphere):
         self.config = config
 
     def contains(
-        self, positions: np.ndarray, cell: np.ndarray | None = None
+        self,
+        positions: np.ndarray,
+        cell: np.ndarray | None = None,
+        pbc: bool | Sequence[bool] | np.ndarray = True,
     ) -> np.ndarray:
         """Return True for positions in the core or the shell."""
-        return self.distances(positions, cell) <= self.outer_radius
+        return self.distances(positions, cell, pbc) <= self.outer_radius
 
     def partition(
-        self, positions: np.ndarray, cell: np.ndarray | None = None
+        self,
+        positions: np.ndarray,
+        cell: np.ndarray | None = None,
+        pbc: bool | Sequence[bool] | np.ndarray = True,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Return which positions lie in the core and which in the shell.
 
@@ -105,6 +111,8 @@ class CoreShell(Sphere):
             Cartesian positions.
         cell : np.ndarray, shape (3, 3), optional
             Simulation cell. When given, the minimum image distance is used.
+        pbc : bool or sequence of 3 bool, optional
+            Which cell vectors are periodic when `cell` is given. Default: all.
 
         Returns
         -------
@@ -115,7 +123,7 @@ class CoreShell(Sphere):
             union of `core` and `shell` is :meth:`contains`.
 
         """
-        dists = self.distances(positions, cell)
+        dists = self.distances(positions, cell, pbc)
         core = dists <= self.config.core_radius
         shell = ~core & (dists <= self.outer_radius)
         return core, shell

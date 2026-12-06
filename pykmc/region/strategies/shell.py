@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Protocol, Sequence
 
 import numpy as np
 
@@ -56,8 +56,11 @@ class Shell(Sphere):
             )
 
     def contains(
-        self, positions: np.ndarray, cell: np.ndarray | None = None
+        self,
+        positions: np.ndarray,
+        cell: np.ndarray | None = None,
+        pbc: bool | Sequence[bool] | np.ndarray = True,
     ) -> np.ndarray:
         """Return True for positions with ``inner_radius < d <= radius``."""
-        dists = self.distances(positions, cell)
+        dists = self.distances(positions, cell, pbc)
         return (dists > self.config.inner_radius) & (dists <= self.config.radius)

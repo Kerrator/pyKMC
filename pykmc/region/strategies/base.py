@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import abstractmethod
+from typing import Sequence
 
 import numpy as np
 
@@ -22,7 +23,10 @@ class RegionStrategy(Registrable, root=True):
 
     @abstractmethod
     def contains(
-        self, positions: np.ndarray, cell: np.ndarray | None = None
+        self,
+        positions: np.ndarray,
+        cell: np.ndarray | None = None,
+        pbc: bool | Sequence[bool] | np.ndarray = True,
     ) -> np.ndarray:
         """Return which positions lie inside the shape.
 
@@ -32,8 +36,10 @@ class RegionStrategy(Registrable, root=True):
             Cartesian positions.
         cell : np.ndarray, shape (3, 3), optional
             Simulation cell. When given, periodic boundary conditions are
-            applied in all three directions. When None, positions are used as
-            they are.
+            applied along the periodic cell vectors (`pbc`). When None,
+            positions are used as they are.
+        pbc : bool or sequence of 3 bool, optional
+            Which cell vectors are periodic when `cell` is given. Default: all.
 
         Returns
         -------
