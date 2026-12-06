@@ -255,7 +255,16 @@ class DimerSearchExtension(EngineExtension):
         try:
             force_engine = self._dedicated_engine(types, positions, cell, pbc, reuse)
             if frozen.size:
-                ids = " ".join(str(i + 1) for i in frozen)
+                # One id argument per run of consecutive frozen atoms: LAMMPS
+                # scans every atom once per argument, so a flat list of the
+                # frozen ids costs seconds on a large cell.
+                breaks = np.flatnonzero(np.diff(frozen) != 1) + 1
+                starts = frozen[np.r_[0, breaks]] + 1
+                stops = frozen[np.r_[breaks - 1, frozen.size - 1]] + 1
+                ids = " ".join(
+                    f"{a}:{b}" if b > a else f"{a}"
+                    for a, b in zip(starts, stops, strict=True)
+                )
                 force_engine.command(f"group {_FROZEN_GROUP} id {ids}")
                 force_engine.command(
                     f"fix {_FROZEN_FIX} {_FROZEN_GROUP} setforce 0 0 0"
