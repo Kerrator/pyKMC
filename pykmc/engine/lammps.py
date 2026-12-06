@@ -525,8 +525,16 @@ class LammpsEngine(Engine):
     # Frozen-atom helpers
     # ------------------------------------------------------------------
 
-    def _make_frozen_group(self, config, positions=None, types=None) -> bool:
-        """Resolve frozen atoms from config and create g_frozen group. Returns True if any atoms are frozen."""
+    def _make_frozen_group(
+        self, config, positions=None, types=None, atom_map: np.ndarray | None = None
+    ) -> bool:
+        """Resolve frozen atoms from config and create g_frozen group. Returns True if any atoms are frozen.
+
+        ``positions`` are the full system's. With ``atom_map``, the engine holds
+        only the active volume, whose atom ``i`` is atom ``atom_map[i]`` of the
+        full system and has LAMMPS ID ``i + 1``: the group holds the frozen
+        atoms in the active volume.
+        """
         if config.frozen_atoms is None:
             return False
         if positions is None:
@@ -546,6 +554,10 @@ class LammpsEngine(Engine):
                 atom_types=types,
             )
             frozen_indices = frozen_ae.get_atoms_with_id("in")
+            if atom_map is not None:
+                frozen_indices = np.flatnonzero(
+                    np.isin(atom_map, frozen_indices)
+                ).tolist()
         else:
             frozen_indices = None
         if self.comm is not None:
@@ -650,7 +662,7 @@ class LammpsEngine(Engine):
         artn = pypARTn.artn(engine="lmp")
 
         self.lmp.command(f"plugin load {artn.lib._name}")
-        atoms_frozen = self._make_frozen_group(config, positions, types)
+        atoms_frozen = self._make_frozen_group(config, positions, types, atom_map)
         self._apply_frozen_fix("f_frozen_pre", atoms_frozen)
         self.lmp.command("fix 10 all artn dmax {}".format(config.partn.dmax))
         self._apply_frozen_fix("f_frozen_post", atoms_frozen)
@@ -858,7 +870,7 @@ class LammpsEngine(Engine):
         last_delr_sad = (
             None  # rank 0: saddle distance of the last attempt, if it found one
         )
-        atoms_frozen = self._make_frozen_group(config, positions, types)
+        atoms_frozen = self._make_frozen_group(config, positions, types, atom_map)
         self._apply_frozen_fix("f_frozen_pre", atoms_frozen)
 
         while attempt < max_attempts:

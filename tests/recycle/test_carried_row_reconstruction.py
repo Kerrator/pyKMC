@@ -125,6 +125,7 @@ def _config() -> SimpleNamespace:
         atomicenvironment=SimpleNamespace(atom_coloring_mode="full"),
         rateconstant=SimpleNamespace(style="constant", k0=10.0, T=300.0),
         reconstruction=SimpleNamespace(push_fraction=0.15, saddle_disp_thr=0.01),
+        frozen_atoms=None,
     )
 
 
