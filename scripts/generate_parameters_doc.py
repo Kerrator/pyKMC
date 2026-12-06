@@ -149,14 +149,17 @@ def generate_parameters_md(
     for name, field in config_class.model_fields.items():
         field_type = field.annotation
 
-        # Determine if the top-level section (like 'lammps') is Optional
-        is_top_level_optional = is_optional_pydantic_field(field_type)
+        # A section is mandatory in the INI only if it is in REQUIRED_SECTIONS.
+        # Optional[Model] (lammps, basin, ...) and default_factory models that
+        # are not on that list ([EventCache], [Reconstruction]) are optional.
+        is_optional_type = is_optional_pydantic_field(field_type)
+        is_top_level_optional = name not in _config_module.REQUIRED_SECTIONS
 
         # Get the actual BaseModel class if it's Optional[BaseModel] or direct BaseModel
         sub_model_class = None
         if inspect.isclass(field_type) and issubclass(field_type, BaseModel):
             sub_model_class = field_type
-        elif is_top_level_optional:
+        elif is_optional_type:
             # Find the BaseModel class among the Union args (excluding NoneType)
             sub_model_class = next(
                 (

@@ -462,7 +462,7 @@
 
 ---
 
-## `Reconstruction` Section (mandatory)
+## `Reconstruction` Section (optional)
 
 <details><summary>Section Overview</summary>
   Reconstruction parameters.
@@ -496,7 +496,7 @@
 
 ---
 
-## `Eventcache` Section (mandatory)
+## `Eventcache` Section (optional)
 
 <details><summary>Section Overview</summary>
   Event cache parameters (`pykmc.event_cache`).

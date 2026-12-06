@@ -993,6 +993,17 @@ class BiasConfig(BaseModel):
         return v
 
 
+# INI sections that from_ini_file requires. The parameters doc uses the same
+# list: a section not named here is optional, even when the field has a default.
+REQUIRED_SECTIONS = (
+    "control",
+    "atomicenvironment",
+    "eventsearch",
+    "rateconstant",
+    "psr",
+)
+
+
 class Config(BaseModel):
     """Config for the KMC simulations."""
 
@@ -1101,14 +1112,7 @@ class Config(BaseModel):
         }
 
         # Check sections required
-        required_sections = [
-            "control",
-            "atomicenvironment",
-            "eventsearch",
-            "rateconstant",
-            "psr",
-        ]
-        for sec in required_sections:
+        for sec in REQUIRED_SECTIONS:
             if sec not in config_dict:
                 raise ValueError(f"Section [{sec}] mandatory in the INI file.")
 
