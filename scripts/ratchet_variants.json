@@ -65,7 +65,7 @@
       ]
     },
     "Ni_fcc_2047at_monovacancy+dimer+partn+frozen": {
-      "about": "The seeded Ni monovacancy dimer variant with pARTn refinement and two second-shell atoms frozen (910 and 1197, inside rcut and the active volume's core). It guards the bug that KMC steps moved frozen atoms (issue 192).",
+      "about": "The seeded Ni monovacancy dimer variant with pARTn refinement and two second-shell atoms frozen (910 and 1197, inside rcut and the active volume's core). It guards the bug that KMC steps moved frozen atoms (issue 192). [pARTn] zseed = 1, as in the loop decks, so each seed repeats exactly: with zseed = 0 pARTn seeds itself from the clock, the refined rates vary in their last printed digits, and seed 1, on the edge of the k_ratio_1 band, fell outside it.",
       "base": "Ni_fcc_2047at_monovacancy",
       "set": {
         "EventSearch": {
@@ -82,6 +82,9 @@
         },
         "Frozen_Atoms": {
           "indices": "910 1197"
+        },
+        "pARTn": {
+          "zseed": 1
         }
       },
       "seeds": [
