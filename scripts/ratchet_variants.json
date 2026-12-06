@@ -64,6 +64,32 @@
         3
       ]
     },
+    "Ni_fcc_2047at_monovacancy+dimer+partn+frozen": {
+      "about": "The seeded Ni monovacancy dimer variant with pARTn refinement and two second-shell atoms frozen (910 and 1197, inside rcut and the active volume's core). It guards the bug that KMC steps moved frozen atoms (issue 192).",
+      "base": "Ni_fcc_2047at_monovacancy",
+      "set": {
+        "EventSearch": {
+          "style": "dimer",
+          "refine_style": "partn",
+          "nsearch": 20,
+          "active_volume": "True",
+          "rmov": 9.0,
+          "rbuff": 7.0
+        },
+        "Dimer": {
+          "start_radius": 3.0,
+          "dav": "True"
+        },
+        "Frozen_Atoms": {
+          "indices": "910 1197"
+        }
+      },
+      "seeds": [
+        1,
+        2,
+        3
+      ]
+    },
     "Fe_bcc_6746at_bivacancies+py_artn": {
       "about": "Two vacancies with pyKMC's Python ARTn for the search and the refinement, a run seed and 5 workers: the event cache variants' run with the cache off.",
       "base": "Fe_bcc_6746at_bivacancies",
