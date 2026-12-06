@@ -764,7 +764,8 @@ def dimer_search(
         )
 
         # Saddle order: the dimer shows one negative curvature; a second
-        # unstable direction can survive both relaxations.
+        # unstable direction can survive both relaxations. The mode and
+        # the weighted forces are zero on frozen atoms, so ``project`` is too.
         def project(v: np.ndarray) -> np.ndarray:
             v = untranslated(v * weight)
             return v - mode * np.vdot(mode, v)
@@ -782,6 +783,7 @@ def dimer_search(
                 curvature,
                 rng.standard_normal(x0.shape),
                 order_max_iterations,
+                support=None if mask.all() else mask,
             )
             if second is None:
                 order_failure = "saddle_order_unverified"
@@ -849,6 +851,7 @@ def _second_curvature(
     curvature: float,
     start: np.ndarray,
     max_iterations: int,
+    support: Optional[np.ndarray] = None,
 ) -> Optional[float]:
     """Return the second curvature at a saddle, or None if it is not established.
 
@@ -861,18 +864,36 @@ def _second_curvature(
     the space spanned by ``mode`` (curvature ``curvature``) and the Lanczos
     vectors bound the Hessian's from above, so a second one below
     ``-_ORDER_TOLERANCE`` proves a second unstable direction; it is returned.
+
+    ``project`` returns zero outside ``support``, a mask or index of the arrays'
+    rows (None: every row), so the Lanczos vectors and their products are kept
+    on those rows alone. Each Ritz matrix entry is computed once, when its
+    vectors arrive.
     """
+    keep = slice(None) if support is None else support
+
+    def whole(v: np.ndarray) -> np.ndarray:
+        if support is None:
+            return v
+        out = np.zeros_like(mode)
+        out[support] = v
+        return out
+
     basis: list[np.ndarray] = []
     products: list[np.ndarray] = []
-    q = project(start)
+    # Row i + 1 holds Lanczos vector i's product against the mode and every
+    # Lanczos vector; row 0 is the mode's.
+    ritz = np.full((1, 1), float(curvature))
+    q = project(start)[keep]
     norm = float(np.linalg.norm(q))
     if norm == 0.0:
         return math.inf  # no direction is left beside the mode
     lowest = math.inf
-    for _ in range(max_iterations):
+    for k in range(max_iterations):
         basis.append(q / norm)
-        products.append(hessian_product(basis[-1]))
-        q = project(products[-1])
+        product = hessian_product(whole(basis[-1]))
+        products.append(product[keep])
+        q = project(product)[keep]
         for _ in range(2):
             for b in basis:
                 q = q - b * np.vdot(b, q)
@@ -880,17 +901,18 @@ def _second_curvature(
 
         # Rayleigh-Ritz on the mode and the Lanczos vectors, symmetrised
         # since the finite-difference products are not exactly symmetric.
-        vectors = np.array([mode, *basis]).reshape(len(basis) + 1, -1)
-        images = np.array(products).reshape(len(products), -1)
-        ritz = np.empty((len(vectors), len(vectors)))
-        ritz[1:, :] = images @ vectors.T
-        ritz[0, :] = ritz[:, 0]
-        ritz[0, 0] = curvature
-        ritz = 0.5 * (ritz + ritz.T)
-        second = float(np.linalg.eigvalsh(ritz)[1])
+        grown = np.empty((k + 2, k + 2))
+        grown[: k + 1, : k + 1] = ritz
+        ritz = grown
+        ritz[k + 1, 0] = ritz[0, k + 1] = np.vdot(product, mode)
+        for j in range(k + 1):
+            ritz[k + 1, j + 1] = np.vdot(products[k], basis[j])
+            ritz[j + 1, k + 1] = np.vdot(products[j], basis[k])
+        symmetric = 0.5 * (ritz + ritz.T)
+        second = float(np.linalg.eigvalsh(symmetric)[1])
         if second < -_ORDER_TOLERANCE:
             return second
-        previous, lowest = lowest, float(np.linalg.eigvalsh(ritz[1:, 1:])[0])
+        previous, lowest = lowest, float(np.linalg.eigvalsh(symmetric[1:, 1:])[0])
         # An invariant Krylov space makes its values exact.
         exhausted = norm < 1e-8 * max(1.0, abs(lowest))
         settled = abs(lowest - previous) <= _ORDER_CONVERGED * max(
