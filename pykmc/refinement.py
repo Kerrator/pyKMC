@@ -9,6 +9,8 @@ from .neighbors_list import NeighborsList
 from .log import LogKMC
 from .atomic_environment import AtomicEnvironment
 from .manager import Manager
+from .event_cache import EventCache, Hit, Sphere
+from typing import Optional
 import ase.geometry
 import numpy as np
 import pandas as pd
@@ -32,6 +34,9 @@ class Refinement:
         The atomic environment of the system.
     engine : Engine
         The engine to use for the refinement.
+    event_cache : Optional[EventCache]
+        The run's event cache, if `[EventCache] enabled`. It is asked before
+        each refinement is submitted, and stores each refined event.
 
     """
 
@@ -43,6 +48,7 @@ class Refinement:
         neighbors_list: NeighborsList,
         atomic_environment: AtomicEnvironment,
         manager: Manager,
+        event_cache: Optional[EventCache] = None,
     ) -> None:
         self.config = config
         self.loggers = loggers
@@ -50,7 +56,13 @@ class Refinement:
         self.neighbors_list = neighbors_list
         self.atomic_environment = atomic_environment
         self.manager = manager
+        self.event_cache = event_cache
         self.results = None
+        # Refinements submitted to the engine, audits of cache hits excluded
+        self.n_run = 0
+        self._spheres: dict[int, Sphere] = {}
+        # With the event cache and [frozen_atoms]: the step's frozen atoms
+        self._frozen: Optional[np.ndarray] = None
 
     def execute(
         self,
@@ -74,6 +86,17 @@ class Refinement:
         """
         existing_pairs = existing_pairs or set()
         self.results = []
+        if self.event_cache is not None and self.config.frozen_atoms is not None:
+            # A cache hit may not move one
+            self._frozen = np.asarray(
+                AtomicEnvironment(
+                    style="region",
+                    region=self.config.frozen_atoms,
+                    positions=self.system.positions,
+                    atom_types=self.system.types,
+                ).get_atoms_with_id("in"),
+                dtype=int,
+            )
 
         total_refinements, supposed_ktot = self.get_total_refinements_todo(
             df_reference_events
@@ -116,8 +139,14 @@ class Refinement:
                 "progress", total_refinements - len(future_context), total_refinements
             )
 
+            if "hit" in ctx:
+                # An audited cache hit: record the fresh refinement, use the hit.
+                self._record_audit(res, ctx, total_energy)
+                res = Ok(ctx["hit"])
+
             # update result
             if res.is_ok():
+                full_saddle = res.ok_value().saddle_positions
                 res.ok_value().min2_positions = ctx["min2_positions"]
                 res.ok_value().num_reference_event = ctx["num_reference_event"]
                 res.ok_value().saddle_positions = res.ok_value().saddle_positions[
@@ -133,11 +162,30 @@ class Refinement:
                     res.ok_value().dE_forward = res.ok_value().E_saddle
                 else:
                     res.ok_value().dE_forward = res.ok_value().E_saddle - total_energy
+                refined_barrier = res.ok_value().dE_forward
+                central_atom = res.ok_value().central_atom_index
                 res = self.check_refinement_energy(
                     res,
                     abs(res.ok_value().dE_forward - ctx["reference_energy_barrier"]),
                     self.config.eventsearch.refined_energy_thr,
                 )
+                if (
+                    res.is_ok()
+                    and self.event_cache is not None
+                    and res.ok_value().refined == "T"
+                ):
+                    self.event_cache.store(
+                        int(ctx["num_reference_event"]),
+                        self._sphere(central_atom, self.system.positions),
+                        ctx["neighbors"],
+                        ctx["final_displacements"],
+                        geometry.minimum_image(
+                            full_saddle - self.system.positions,
+                            self.system.cell,
+                            self.system.pbc,
+                        )[0],
+                        refined_barrier,
+                    )
 
             else:
                 err = res.err_value()
@@ -146,6 +194,52 @@ class Refinement:
                 err.variables["n_ref_event"] = ctx["num_reference_event"]
 
             self.results.append(res)
+
+    def _sphere(self, atom: int, positions: np.ndarray) -> Sphere:
+        """Return the cache sphere of `atom` at the current minimum, once per step."""
+        if atom not in self._spheres:
+            self._spheres[atom] = self.event_cache.sphere(
+                positions, self.system.types, atom
+            )
+        return self._spheres[atom]
+
+    def _hit_output(
+        self, at_idx: int, hit: Hit, positions: np.ndarray, total_energy: float
+    ) -> EventRefinementOutput:
+        """Build the completed refinement of a cache hit, marked ``C``.
+
+        ``saddle_positions`` cover the whole system, like a refiner's.
+        """
+        saddle = positions.copy()
+        saddle[hit.atoms] += hit.displacements
+        return EventRefinementOutput(
+            central_atom_index=at_idx,
+            saddle_positions=saddle,
+            E_saddle=hit.barrier
+            if self.config.eventsearch.active_volume
+            else total_energy + hit.barrier,
+            refined="C",
+        )
+
+    def _record_audit(
+        self,
+        res: Result[EventRefinementOutput, ErrorInfo],
+        ctx: dict,
+        total_energy: float,
+    ) -> None:
+        """Give the cache the fresh refinement of an audited hit."""
+        refined = None
+        if res.is_ok():
+            refined = res.ok_value().E_saddle
+            if not self.config.eventsearch.active_volume:
+                refined -= total_energy
+        self.event_cache.record_audit(
+            ctx["hit"].central_atom_index,
+            ctx["num_reference_event"],
+            ctx["cached_barrier"],
+            refined,
+            turned=ctx["hit_turned"],
+        )
 
     def refine_single(
         self,
@@ -222,6 +316,15 @@ class Refinement:
             ##=> Get Saddle positions to refine
 
             output_psr = result_psr.ok_value()
+            if self.event_cache is not None:
+                # The reference's initial positions mapped onto the site: the
+                # final positions less these tell symmetric copies apart.
+                mapped_initial = geometry.transform_positions(
+                    dfevent.at["initial_positions"].copy(),
+                    output_psr.rotation_matrix,
+                    output_psr.translation_matrix,
+                    output_psr.permutation_matrix,
+                )
 
             displacement_saddle = (
                 dfevent.at["saddle_positions"].copy()
@@ -279,6 +382,7 @@ class Refinement:
                 self.system.update_positions(
                     new_positions=new_positions_saddle, atom_idx=neighbors
                 )
+                hit = None
                 if (
                     dfevent.at["energy_barrier"] > e_thr
                 ):  # We dont refine, we use generic date
@@ -299,11 +403,30 @@ class Refinement:
                     )
 
                 else:  # we refine
+                    if self.event_cache is not None:
+                        hit = self.event_cache.lookup(
+                            int(dfevent["idx_ref"]),
+                            self._sphere(at_idx, current_positions),
+                            neighbors,
+                            new_positions_final - mapped_initial,
+                            saddle_displacements=new_positions_saddle - mapped_initial,
+                            barrier=dfevent["energy_barrier"],
+                            frozen=self._frozen,
+                        )
                     # TODO : same here, we should send the same information to the partn_refine function
                     # TODO : when AV, partn_refine needs the minimum positions to compute the initial energy with AV
                     # TODO : but this is the third parameter here, and without AV, the third parameter is the saddle positions.
                     # TODO : and with AV, you only need to send saddle positions in the rcut, while without we send all saddle positions, this is just too confusing
-                    if self.config.eventsearch.active_volume:
+                    if hit is not None and not self.event_cache.audit:
+                        f = concurrent.futures.Future()
+                        f.set_result(
+                            Ok(
+                                self._hit_output(
+                                    at_idx, hit, current_positions, total_energy
+                                )
+                            )
+                        )
+                    elif self.config.eventsearch.active_volume:
                         # add a job to manager queue
                         f = self.manager.partn_refine(
                             config=self.config,
@@ -327,6 +450,8 @@ class Refinement:
                             types=self.system.types.copy(),
                             saddle_idx=neighbors.copy(),
                         )  # send copy not reference !
+                    if hit is None:
+                        self.n_run += 1
                 futures.append(f)
 
                 # NOTE: TEMPORARY, NEED TO FIND A BETTER WAY
@@ -338,6 +463,16 @@ class Refinement:
                     "reference_energy_barrier": dfevent["energy_barrier"],
                     "neighbors": neighbors.copy(),
                 }
+                if self.event_cache is not None:
+                    future_context[f]["final_displacements"] = (
+                        new_positions_final - mapped_initial
+                    )
+                    if hit is not None and self.event_cache.audit:
+                        future_context[f]["hit"] = self._hit_output(
+                            at_idx, hit, current_positions, total_energy
+                        )
+                        future_context[f]["cached_barrier"] = hit.barrier
+                        future_context[f]["hit_turned"] = hit.turned
 
                 # => Restore the system to its initial state
                 self.system.update_positions(current_positions)

@@ -240,12 +240,16 @@ class RefinementsInfo:
         Number of successful refinements.
     n_fails : dict[str, int]
         Dictionary mapping refinement failure reasons.
+    n_run : Optional[int]
+        With the event cache: refinements submitted to the engine (not the rows
+        above the refine threshold, the cache's hits or its audits).
 
     """
 
     n_attempts: int
     n_sucesses: int
     n_fails: dict[str, int]
+    n_run: Optional[int] = None
 
 
 @dataclass
@@ -312,6 +316,8 @@ class KMCLoopInfo:
     reference_event_searches_info: ReferenceEventSearchInfo = None
     valid_event_info: ReferenceValidEventsInfo = None
     refinements_info: RefinementsInfo = None
+    # Per-step counts of the event cache (pykmc.event_cache.EventCache.take_step_info)
+    event_cache_info: Optional[dict] = None
 
     def output_msg(self) -> str:
         """Return a YAML-formatted summary of the loop info for logging purposes.
