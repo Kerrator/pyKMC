@@ -317,6 +317,8 @@ class Refinement:
         self._spheres: dict[int, Sphere] = {}
         # With [EventCache] search: the step's event searches, by move atom
         self._searched: dict[int, list[SimpleNamespace]] = {}
+        # With [EventCache] and [frozen_atoms]: the step's frozen atoms
+        self._frozen: Optional[np.ndarray] = None
         if config.eventsearch.refine_style == "py_artn" and refine_seeds is None:
             raise ValueError("refine_style = py_artn needs the run's refinement seeds")
 
@@ -348,6 +350,12 @@ class Refinement:
         existing_pairs = existing_pairs or set()
         self.results = []
         self._take_searches()
+        self._frozen = None
+        if self.event_cache is not None and self.config.frozen_atoms is not None:
+            # A cache hit must not move one (EventCache.lookup)
+            self._frozen = frozen_atom_indices(
+                self.config.frozen_atoms, self.system.positions, self.system.types
+            )
 
         total_refinements, supposed_ktot = self.get_total_refinements_todo(
             df_reference_events
@@ -894,6 +902,7 @@ class Refinement:
                             copy=copy,
                             saddle_displacements=new_positions_saddle - mapped_initial,
                             barrier=dfevent["energy_barrier"],
+                            frozen=self._frozen,
                         )
                     # TODO : same here, we should send the same information to the partn_refine function
                     # TODO : when AV, partn_refine needs the minimum positions to compute the initial energy with AV

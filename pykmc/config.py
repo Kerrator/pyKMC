@@ -1127,7 +1127,8 @@ class EventCacheConfig(BaseModel):
         default=False,
         description="Store each refined event with the atoms around it, and put it "
         "into the active table with no refinement when the same reference event "
-        "meets the same atoms at another site.",
+        "meets the same atoms at another site. With `[frozen_atoms]`, a hit that "
+        "would move a frozen atom is refused and the event is refined.",
     )
     radius: float = Field(
         default=10.0,
@@ -1711,12 +1712,6 @@ class Config(BaseModel):
                 "[EventSearch] refine_style = py_artn on the active volume minimizes on "
                 "the KOKKOS search instance: set [Lammps] min_style = cg with -sf kk "
                 "in search_cmdargs, or [EventSearch] py_artn_forces = full"
-            )
-        if self.eventcache.enabled and self.frozen_atoms is not None:
-            # A refinement never moves a frozen atom, and the cache does not
-            # know which atoms are frozen: a hit could move one.
-            raise ValueError(
-                "[EventCache] enabled = True does not support [frozen_atoms] yet"
             )
         if self.eventcache.enabled and self.eventcache.search:
             # A stored search stands for the refinement of its own site, so

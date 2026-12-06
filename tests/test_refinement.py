@@ -215,6 +215,7 @@ def _mapping_config() -> SimpleNamespace:
         psr=SimpleNamespace(style="ira", matching_score_thr=0.1),
         ira=IraConfig(),
         atomicenvironment=SimpleNamespace(atom_coloring_mode="full", rcut=RCUT),
+        frozen_atoms=None,
     )
 
 
