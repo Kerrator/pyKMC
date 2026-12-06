@@ -496,6 +496,47 @@
 
 ---
 
+## `Eventcache` Section (mandatory)
+
+<details><summary>Section Overview</summary>
+  Event cache parameters (`pykmc.event_cache`).
+</details>
+
+- **`enabled`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  Store each refined event with the atoms around it, and put it into the active table with no refinement when the same reference event meets the same atoms at another site. With `[frozen_atoms]`, a hit that would move a frozen atom is refused and the event is refined.
+  </details>
+- **`radius`** : `float`, default = `10.0`
+  <details><summary>Description</summary>
+  Angstroms. The atoms within this distance of the event's centre are stored and compared. An event's own radius is raised to [AtomicEnvironment] rcut plus the distance of its centre from the move atom when that is larger, so no rcut atom is outside its sphere.
+  </details>
+- **`position_tol`** : `float`, default = `0.02`
+  <details><summary>Description</summary>
+  Angstroms. A hit pairs every stored atom with a current atom of the same species within this distance, and leaves no current atom unpaired (with lookup_centre = stored; 'mapped' lets atoms near a sphere's surface go unpaired).
+  </details>
+- **`centre`** : `Literal['move_atom', 'midpoint']`, default = `'move_atom'`
+  <details><summary>Description</summary>
+  Centre of the compared sphere: 'move_atom' = the move atom at the initial minimum; 'midpoint' = the mean, weighted by displacement, of the initial and final positions of the atoms the reference event moves, as mapped onto the site.
+  </details>
+- **`lookup_centre`** : `Literal['stored', 'mapped']`, default = `'stored'`
+  <details><summary>Description</summary>
+  Where a lookup centres the site's sphere: 'stored' = on each stored event's own centre, and every atom must pair; 'mapped' = on the site's own centre, from the reference event mapped onto it. The two centres differ a little, so an atom within position_tol, plus the distance between the two centres, plus the difference of the two radii, of its own sphere's surface may go unpaired, if the event's final positions do not move it and its saddle does not move it by more than position_tol. Centres over 0.1 A apart do not pair.
+  </details>
+- **`orientation`** : `Literal['same', 'any']`, default = `'same'`
+  <details><summary>Description</summary>
+  Copies that match: 'same' = translation and periodic wrap only; 'any' = rotated and mirrored copies as well. 'any' needs centre = move_atom and lookup_centre = stored.
+  </details>
+- **`audit`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  Refine every hit anyway and record the difference between the cached and the refined barrier. The run still uses the cached event.
+  </details>
+- **`max_entries`** : `int`, default = `10000`
+  <details><summary>Description</summary>
+  Stored events at most; later events are not stored.
+  </details>
+
+---
+
 ## `Inactive_atoms` Section (optional)
 
 <details><summary>Section Overview</summary>
