@@ -553,6 +553,7 @@ class Refinement:
             else total_energy + hit.barrier,
             refined="C",
             cache_source=hit.source,
+            cache_entry_id=hit.entry_id,
         )
 
     def _record_audit(

@@ -732,6 +732,9 @@ def read_outputs(folder: Path, *, record_saddles: bool = False) -> dict:
             for key, count in info_cache.items():
                 if key.startswith("failed_cached_") and count:
                     cache[key] = cache.get(key, 0) + count
+            for key in ("purged_collateral", "purged_unattributed"):
+                if key in info_cache:
+                    cache[key] = cache.get(key, 0) + info_cache[key]
             if step["step"] > 1:
                 cache["hits_after_step_1"] += info_cache.get("hits", 0)
             if "turned_hits" in info_cache:  # written with orientation = any only
@@ -1178,6 +1181,12 @@ def cache_summary(result: dict) -> str:
         + (f" ({failures_by_source})" if failures_by_source else "")
         + f", purged {cache['purged']}"
     )
+    if "purged_collateral" in cache:
+        text += f", known collateral entries {cache['purged_collateral']}"
+    if "purged_unattributed" in cache:
+        text += (
+            f", entries purged with unknown serving ID {cache['purged_unattributed']}"
+        )
     if "entries_without_turns" in cache:
         text += f", entries without turns {cache['entries_without_turns']} at most"
     if cache["audited"] or cache["audit_failed"]:
