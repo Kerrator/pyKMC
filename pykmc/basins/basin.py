@@ -15,6 +15,7 @@ from ..utils import geometry
 from ..log import LogKMC
 from ..rate_constant import RateConstant, RateRequest
 from ..refinement import submit_py_artn_refine
+from ..atomic_environment import frozen_atom_indices
 import numpy as np
 from scipy.spatial import cKDTree
 from pykmc.result import Ok, BasinOutput
@@ -95,6 +96,8 @@ class BasinsGenericEvents:
         self.states: dict[int, StateData] = {}  # Dictionnary of StateDate
         self.known_environments = known_environments
         self.absorbing_saddle_positions: dict[tuple[int, int], np.ndarray] = {}
+        # With [frozen_atoms]: the frozen atoms of the system the basin starts from
+        self._frozen: Optional[np.ndarray] = None
 
     def detection(self, params) -> bool:
         """Utility method."""
@@ -170,6 +173,12 @@ class BasinsGenericEvents:
             config=self.config, reference_table=self.reference_table
         )
         self.selector = FPTASelector()
+        self._frozen = None
+        if self.config.frozen_atoms is not None:
+            # No basin state or refined saddle may move one
+            self._frozen = frozen_atom_indices(
+                self.config.frozen_atoms, system.positions, system.types
+            )
         new_system = System(
             positions=system.positions.copy(),
             types=system.types.copy(),
@@ -433,6 +442,14 @@ class BasinsGenericEvents:
         neighbors = self.states[from_state].neighbors_list.get_neighbors(
             "rcut", central_atom
         )
+        # The frozen rcut atoms stay where they are in the state, in the saddle
+        # and in the final positions the new state is built from.
+        saddle_positions = self._hold_frozen(
+            saddle_positions, neighbors, new_system.positions
+        )
+        supposed_final_positions = self._hold_frozen(
+            supposed_final_positions, neighbors, new_system.positions
+        )
 
         if self.config.basin.style == "global":
             new_system.update_positions(supposed_final_positions, atom_idx=neighbors)
@@ -464,6 +481,25 @@ class BasinsGenericEvents:
             raise ValueError(f"Unknown {self.config.basin.style} style parameter.")
 
         return Ok(new_system)
+
+    def _hold_frozen(
+        self,
+        mapped: np.ndarray,
+        neighbors: np.ndarray | list[int],
+        positions: np.ndarray,
+    ) -> np.ndarray:
+        """Return the mapped rcut positions with the frozen atoms at ``positions``.
+
+        ``mapped`` are the reference event's positions mapped onto the rcut atoms
+        ``neighbors``; ``positions`` are the state's own. As in
+        ``Refinement.refine_single``. Without [frozen_atoms], ``mapped`` itself.
+        """
+        if self._frozen is None:
+            return mapped
+        held = np.isin(neighbors, self._frozen)
+        mapped = mapped.copy()
+        mapped[held] = positions[np.asarray(neighbors)[held]]
+        return mapped
 
     def refine_absorbing(self, system):
         """When connectivity table is build, and that we have dict of states, we refine the energy barrier and k_forward of the transient -> absorbing event"""
@@ -566,6 +602,11 @@ class BasinsGenericEvents:
                 )
                 neighbors = self.states[row["state"]].neighbors_list.get_neighbors(
                     "rcut", row["central_atom"]
+                )
+                # The frozen rcut atoms stay where they are in the state, in the
+                # saddle the refiner starts from.
+                saddle_positions = self._hold_frozen(
+                    saddle_positions, neighbors, tmp_system.positions
                 )
 
                 if self.config.eventsearch.refine_style == "py_artn":

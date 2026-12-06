@@ -929,7 +929,10 @@ SADDLE = POSITIONS[NEIGHBORS] + [[0.6, 0.0, 0.0], [-0.1, 0, 0], [0, 0, 0], [0, 0
 
 
 def _config(
-    refine_style: str, active_volume: bool, py_artn_forces: str = "full"
+    refine_style: str,
+    active_volume: bool,
+    py_artn_forces: str = "full",
+    frozen: list[int] | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         py_artn_force_region=py_artn_forces,
@@ -945,7 +948,7 @@ def _config(
         psr=SimpleNamespace(style="ira", matching_score_thr=0.1),
         ira=None,
         partn=PartnConfig(),
-        frozen_atoms=None,
+        frozen_atoms=None if frozen is None else RegionConfig(indices=frozen),
         reconstruction=SimpleNamespace(saddle_disp_thr=0.001),
     )
 
@@ -977,7 +980,8 @@ def _event() -> pd.Series:
             "idx_ref": 3,
             "initial_positions": initial,
             "saddle_positions": SADDLE.copy(),
-            "final_positions": initial + [[1.2, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]],
+            "final_positions": initial
+            + [[1.2, 0, 0], [-0.15, 0, 0], [0, 0, 0], [0, 0, 0]],
             "types": ["Fe"] * 4,
             "sym_matrix": [np.eye(3)],
             "sym_perm": [np.arange(4)],
@@ -1004,12 +1008,13 @@ def _refinement_call(  # noqa: ANN202
     active_volume: bool,
     monkeypatch,  # noqa: ANN001
     py_artn_forces: str = "full",
+    frozen: list[int] | None = None,
 ):
     monkeypatch.setattr("pykmc.refinement.PointSetRegistration", IdentityPSR)
     manager = RecordingManager()
     neighbors = SimpleNamespace(get_neighbors=lambda kind, atom: NEIGHBORS.copy())
     refinement = Refinement(
-        _config(refine_style, active_volume, py_artn_forces),
+        _config(refine_style, active_volume, py_artn_forces, frozen),
         SimpleNamespace(info=lambda *a: None, progress_bar=lambda *a: None),
         _system(),
         neighbors,
@@ -1083,15 +1088,29 @@ def test_refine_style_partn_keeps_the_partn_call(monkeypatch) -> None:  # noqa: 
     assert results[0].ok_value().dE_forward == pytest.approx(-99.4 + 100.0)
 
 
-def test_the_basin_reaches_the_refiner_with_the_same_arguments(monkeypatch) -> None:  # noqa: ANN001
-    """basin.py's refinement of an absorbing event sends what refinement.py sends."""
-    monkeypatch.setattr("pykmc.basins.basin.PointSetRegistration", IdentityPSR)
-    from_refinement, _ = _refinement_call("py_artn", False, monkeypatch)
+@pytest.mark.parametrize("frozen", [None, [1]], ids=["no-frozen", "frozen"])
+def test_the_basin_maps_the_event_as_refinement_does(
+    monkeypatch,  # noqa: ANN001
+    frozen: list[int] | None,
+) -> None:
+    """basin.py sends the refiner, and builds the next state from, what refinement.py uses.
 
-    config = _config("py_artn", False)
+    With [frozen_atoms], the frozen rcut atoms stay where they are in the saddle
+    and in the final positions on both paths (issue 197).
+    Gap: no ratchet entry runs a basin with [frozen_atoms].
+    """
+    monkeypatch.setattr("pykmc.basins.basin.PointSetRegistration", IdentityPSR)
+    from_refinement, refined = _refinement_call(
+        "py_artn", False, monkeypatch, frozen=frozen
+    )
+
+    config = _config("py_artn", False, frozen=frozen)
     config.rateconstant = None
     config.atomicenvironment.style = "cna"
+    config.basin = SimpleNamespace(style="global")
     manager = RecordingManager()
+    # The state minimization leaves the positions it is given.
+    manager.group_minimize_with_results = lambda config, positions: (positions, -100.0)
     rates = SimpleNamespace(
         compute=lambda requests: [Ok(SimpleNamespace(k=2.0)) for _ in requests]
     )
@@ -1099,6 +1118,7 @@ def test_the_basin_reaches_the_refiner_with_the_same_arguments(monkeypatch) -> N
         config, SimpleNamespace(table=pd.DataFrame([_event()])), set(), manager,
         rate_constant=rates, refine_seeds=refine_seed_stream(9),
     )  # fmt: skip
+    basin._initialize(_system())
     neighbors = SimpleNamespace(get_neighbors=lambda kind, atom: NEIGHBORS.copy())
     basin.states = {
         0: StateData(_system(), environment=object(), neighbors_list=neighbors)
@@ -1126,6 +1146,29 @@ def test_the_basin_reaches_the_refiner_with_the_same_arguments(monkeypatch) -> N
             assert sent[key] == value, key
     # The barrier is the refiner's, not minus the state's energy.
     assert basin.connectivity_table.df.loc[0, "dE_forward"] == pytest.approx(0.6)
+
+    # The next basin state is built at the final positions refinement executes toward.
+    # refine_absorbing released the state's neighbour list and environment
+    basin.states[0] = StateData(
+        _system(), environment=object(), neighbors_list=neighbors
+    )
+    state = basin.system_from_state(0, 3, 0, 0).ok_value()
+    np.testing.assert_allclose(
+        state.positions[NEIGHBORS], refined[0].ok_value().min2_positions
+    )
+    if frozen is None:  # every rcut atom at the mapped reference final positions
+        np.testing.assert_allclose(
+            state.positions[NEIGHBORS], _event()["final_positions"]
+        )
+    else:  # no frozen atom moves, in the refined saddle or in the state
+        moved_saddle = np.linalg.norm(
+            sent["saddle_positions"][np.isin(NEIGHBORS, frozen)] - POSITIONS[frozen],
+            axis=1,
+        )
+        moved_state = np.linalg.norm(
+            state.positions[frozen] - POSITIONS[frozen], axis=1
+        )
+        assert moved_saddle.max() <= 1e-6 and moved_state.max() <= 1e-6
 
 
 def test_refine_style_py_artn_needs_the_run_seeds() -> None:
