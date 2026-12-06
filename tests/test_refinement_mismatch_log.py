@@ -36,6 +36,7 @@ def _refinement(outcomes: dict[int, object]) -> tuple[Refinement, StubLoggers]:
         ),
         partn=SimpleNamespace(r_delr_sad_thr=0.4),
         reconstruction=SimpleNamespace(saddle_disp_thr=0.001),
+        frozen_atoms=None,
     )
     loggers = StubLoggers()
     atomic_environment = SimpleNamespace(get_atoms_with_id=lambda event_id: [2])

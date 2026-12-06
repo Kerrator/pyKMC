@@ -126,6 +126,7 @@ def _config(saddle_disp_thr: float) -> SimpleNamespace:
         reconstruction=SimpleNamespace(
             push_fraction=_PUSH, saddle_disp_thr=saddle_disp_thr
         ),
+        frozen_atoms=None,
     )
 
 

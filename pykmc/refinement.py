@@ -317,7 +317,7 @@ class Refinement:
         self._spheres: dict[int, Sphere] = {}
         # With [EventCache] search: the step's event searches, by move atom
         self._searched: dict[int, list[SimpleNamespace]] = {}
-        # With [EventCache] and [frozen_atoms]: the step's frozen atoms
+        # With [frozen_atoms]: the step's frozen atoms
         self._frozen: Optional[np.ndarray] = None
         if config.eventsearch.refine_style == "py_artn" and refine_seeds is None:
             raise ValueError("refine_style = py_artn needs the run's refinement seeds")
@@ -351,8 +351,8 @@ class Refinement:
         self.results = []
         self._take_searches()
         self._frozen = None
-        if self.event_cache is not None and self.config.frozen_atoms is not None:
-            # A cache hit must not move one (EventCache.lookup)
+        if self.config.frozen_atoms is not None:
+            # No refinement, executed event or cache hit may move one
             self._frozen = frozen_atom_indices(
                 self.config.frozen_atoms, self.system.positions, self.system.types
             )
@@ -860,10 +860,21 @@ class Refinement:
                     output_psr.permutation_matrix,
                 )
                 neighbors = self.neighbors_list.get_neighbors("rcut", at_idx).copy()
+                # The frozen rcut atoms stay where they are, in the saddle the
+                # refiner starts from and in the final positions the event is
+                # executed toward. The cache keeps the reference's displacements.
+                held_saddle, held_final = new_positions_saddle, new_positions_final
+                if self._frozen is not None:
+                    held = np.isin(neighbors, self._frozen)
+                    frozen_now = current_positions[np.asarray(neighbors)[held]]
+                    held_saddle = new_positions_saddle.copy()
+                    held_final = new_positions_final.copy()
+                    held_saddle[held] = frozen_now
+                    held_final[held] = frozen_now
 
                 ###=> move the system to the saddle point
                 self.system.update_positions(
-                    new_positions=new_positions_saddle, atom_idx=neighbors
+                    new_positions=held_saddle, atom_idx=neighbors
                 )
                 hit = None
                 if dfevent.at["k"] < k_thr:  # We dont refine, we use generic date
@@ -965,7 +976,7 @@ class Refinement:
                 # NOTE: TEMPORARY, NEED TO FIND A BETTER WAY
                 future_context[f] = {
                     "min2_positions": ase.geometry.wrap_positions(
-                        new_positions_final, cell=self.system.cell, pbc=True
+                        held_final, cell=self.system.cell, pbc=True
                     ),
                     "num_reference_event": dfevent["idx_ref"],
                     "reference_energy_barrier": dfevent["energy_barrier"],
