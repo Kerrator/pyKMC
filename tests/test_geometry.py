@@ -4,6 +4,7 @@ import itertools
 
 import numpy as np
 import pytest
+from ase.geometry import find_mic
 
 from pykmc.utils.geometry import (
     minimum_image,
@@ -87,6 +88,95 @@ def test_minimum_image_returns_shortest_image(
     image, length = minimum_image(vectors[0], cell, pbc)
     np.testing.assert_allclose(image, images[0])
     assert length == pytest.approx(lengths[0])
+
+
+# find_mic is exact when every non-periodic cell vector is orthogonal to the
+# periodic ones. With a tilted non-periodic vector it can return an image that
+# is not the shortest (test_minimum_image_is_never_longer_than_find_mic), so it
+# is not a reference for those cases.
+FIND_MIC_EXACT = [
+    name
+    for name in MINIMUM_IMAGE_CASES
+    if not name.startswith(("slab, tilted", "slab, periodic in a and c", "wire"))
+]
+
+
+def _half_lattice_vectors(cell: np.ndarray, pbc: tuple[bool, ...]) -> np.ndarray:
+    """Vectors halfway between two images: sums of periodic cell vectors over 2."""
+    basis = cell[np.array(pbc) & cell.any(axis=1)]
+    coefficients = np.array(list(itertools.product((-1, 0, 1, 2), repeat=len(basis))))
+    return coefficients @ basis / 2.0
+
+
+@pytest.mark.parametrize("name", FIND_MIC_EXACT)
+def test_minimum_image_matches_find_mic(name: str) -> None:
+    """minimum_image equals ase find_mic to 1e-12 (vectors and lengths).
+
+    Covers random vectors and vectors a hair away from halfway between two
+    images, where the shortest image is unique but both routines are closest
+    to a tie. Shapes match: (N, 3) -> (N, 3), (N,); (3,) -> (3,), float.
+    """
+    cell, pbc = MINIMUM_IMAGE_CASES[name]
+    cell = np.array(cell, dtype=float)
+    rng = np.random.default_rng(1)
+    halves = _half_lattice_vectors(cell, pbc)
+    nudge = rng.choice([-1.0, 1.0], halves.shape) * rng.uniform(
+        1e-7, 1e-4, halves.shape
+    )
+    vectors = np.concatenate(
+        [rng.uniform(-30.0, 30.0, (2000, 3)), halves + nudge, halves[:, ::-1] + nudge]
+    )
+
+    images, lengths = minimum_image(vectors, cell, pbc)
+    expected, expected_lengths = find_mic(vectors, cell, pbc=pbc)
+
+    np.testing.assert_allclose(lengths, expected_lengths, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(images, expected, rtol=0, atol=1e-12)
+    image, length = minimum_image(vectors[5], cell, pbc)
+    expected_image, expected_length = find_mic(vectors[5], cell, pbc=pbc)
+    assert image.shape == expected_image.shape == (3,)
+    assert np.ndim(length) == np.ndim(expected_length) == 0
+    np.testing.assert_allclose(image, expected_image, rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize("name", FIND_MIC_EXACT)
+def test_minimum_image_ties_have_find_mic_length(name: str) -> None:
+    """At an exact tie the length matches find_mic; the image is an equal one.
+
+    Both images are shortest. minimum_image may pick the other of the two (an
+    orthorhombic vector of -L/2 stays -L/2 where find_mic returns +L/2), and
+    always differs from find_mic's pick by a periodic cell translation.
+    """
+    cell, pbc = MINIMUM_IMAGE_CASES[name]
+    cell = np.array(cell, dtype=float)
+    basis = cell[np.array(pbc) & cell.any(axis=1)]
+    vectors = np.concatenate([_half_lattice_vectors(cell, pbc), 0.5 * basis])
+
+    images, lengths = minimum_image(vectors, cell, pbc)
+    expected, expected_lengths = find_mic(vectors, cell, pbc=pbc)
+
+    np.testing.assert_allclose(lengths, expected_lengths, rtol=0, atol=1e-12)
+    if len(basis):
+        shift = np.round((images - expected) @ np.linalg.pinv(basis))
+        np.testing.assert_allclose(images - expected, shift @ basis, atol=1e-9)
+
+
+@pytest.mark.parametrize("name", ["slab, tilted vacuum vector", "wire"])
+def test_minimum_image_is_never_longer_than_find_mic(name: str) -> None:
+    """With a tilted non-periodic vector find_mic can miss the shortest image.
+
+    minimum_image is the exact one (see the brute-force test above), so it is
+    never longer than find_mic, and strictly shorter for some vectors.
+    """
+    cell, pbc = MINIMUM_IMAGE_CASES[name]
+    cell = np.array(cell, dtype=float)
+    vectors = np.random.default_rng(2).uniform(-14.0, 14.0, (5000, 3))
+
+    _, lengths = minimum_image(vectors, cell, pbc)
+    _, old_lengths = find_mic(vectors, cell, pbc=pbc)
+
+    assert (lengths <= old_lengths + 1e-12).all()
+    assert (lengths < old_lengths - 1e-6).any()
 
 
 def test_minimum_image_distance_no_wrap() -> None:

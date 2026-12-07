@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from ase.geometry import find_mic
 
 from pykmc.atomic_environment import AtomicEnvironment
 from pykmc.config import RegionConfig
@@ -61,6 +62,17 @@ def test_sphere_uses_minimum_image_with_cell() -> None:
     # Without the cell, atom 5 is at 4.5; across the x boundary it is at 1.5.
     assert 5 not in region.select(POSITIONS)
     assert 5 in region.select(POSITIONS, cell=cell)
+
+
+def test_sphere_distances_triclinic_match_find_mic() -> None:
+    """Sphere distances on a tilted cell equal the ASE minimum image distances."""
+    cell = np.array([[8.0, 0.0, 0.0], [3.0, 10.0, 0.0], [-4.0, 2.0, 12.0]])
+    positions = np.random.default_rng(0).uniform(-15.0, 15.0, (200, 3))
+    strategy = RegionStrategy.create("sphere", config=sphere(2.0))
+    expected = find_mic(positions - np.array([5.0, 5.0, 5.0]), cell, pbc=True)[1]
+    np.testing.assert_allclose(
+        strategy.distances(positions, cell), expected, rtol=0, atol=1e-12
+    )
 
 
 def test_shell() -> None:
