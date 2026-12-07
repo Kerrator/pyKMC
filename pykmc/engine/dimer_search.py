@@ -215,7 +215,7 @@ class DimerSearchExtension(EngineExtension):
         # (species, force cutoff in Å) for the local system, read once.
         self._force_cutoff: Optional[tuple[tuple[str, ...], float]] = None
         # (digest of the state, mismatch reason or None) of the last Rust check.
-        self._rust_check: Optional[tuple[bytes, Optional[str]]] = None
+        self._dimer_rust_check: Optional[tuple[bytes, Optional[str]]] = None
         #: One record per Rust force check and fallback, in order.
         self.force_backend_log: list[dict[str, Any]] = []
 
@@ -527,7 +527,7 @@ class DimerSearchExtension(EngineExtension):
         rust = None
         if backend == "rust":
             start = _wrap(local_positions, lattice, pbc)
-            rust = self._rust_query(
+            rust = self._dimer_rust_evaluator(
                 (positions, types),
                 lattice,
                 pbc,
@@ -641,7 +641,7 @@ class DimerSearchExtension(EngineExtension):
                 search_pair_style(self.engine.config), "eam_force_crop"
             )
         if backend == "rust":
-            rust = self._full_cell_rust(positions, types, cell, pbc, mask, reuse)
+            rust = self._dimer_full_cell_rust(positions, types, cell, pbc, mask, reuse)
             if rust is not None:
                 with closing(rust):
                     return core(
@@ -704,7 +704,7 @@ class DimerSearchExtension(EngineExtension):
             raise
         return result
 
-    def _full_cell_rust(
+    def _dimer_full_cell_rust(
         self,
         positions: np.ndarray,
         types: list[str] | np.ndarray,
@@ -730,7 +730,7 @@ class DimerSearchExtension(EngineExtension):
                 self._drop_dedicated_engine()
                 raise
 
-        return self._rust_query(
+        return self._dimer_rust_evaluator(
             (positions, types),
             lattice,
             pbc,
@@ -741,7 +741,7 @@ class DimerSearchExtension(EngineExtension):
             lammps,
         )
 
-    def _rust_query(
+    def _dimer_rust_evaluator(
         self,
         state: tuple[np.ndarray, np.ndarray],
         cell: np.ndarray,
@@ -762,16 +762,18 @@ class DimerSearchExtension(EngineExtension):
         worker checks the states it sees). Every fallback is logged.
         """
         digest = _state_digest(*state, cell, len(start))
-        known = self._rust_check is not None and self._rust_check[0] == digest
-        if known and self._rust_check[1] is not None:
+        known = (
+            self._dimer_rust_check is not None and self._dimer_rust_check[0] == digest
+        )
+        if known and self._dimer_rust_check[1] is not None:
             # This state already failed the check here: skip the build.
-            self._record("mismatch", self._rust_check[1])
+            self._record_rust_fallback("mismatch", self._dimer_rust_check[1])
             return None
         rust, reason = rust_evaluator(
             self.engine.config, cell, pbc, types, mask, species
         )
         if rust is None:
-            self._record("unavailable", reason)
+            self._record_rust_fallback("unavailable", reason)
             return None
         if not known:
             try:
@@ -781,7 +783,7 @@ class DimerSearchExtension(EngineExtension):
             except BaseException:
                 rust.close()
                 raise
-            self._rust_check = (digest, reason)
+            self._dimer_rust_check = (digest, reason)
             self.force_backend_log.append(
                 {
                     "event": "check",
@@ -791,14 +793,14 @@ class DimerSearchExtension(EngineExtension):
                     "passed": reason is None,
                 }
             )
-        reason = self._rust_check[1]
+        reason = self._dimer_rust_check[1]
         if reason is not None:
             rust.close()
-            self._record("mismatch", reason)
+            self._record_rust_fallback("mismatch", reason)
             return None
         return rust
 
-    def _record(self, event: str, reason: Optional[str]) -> None:
+    def _record_rust_fallback(self, event: str, reason: Optional[str]) -> None:
         """Log and record why a search falls back to LAMMPS."""
         _LOG.warning("dimer force_backend = rust: using LAMMPS (%s): %s", event, reason)
         self.force_backend_log.append({"event": event, "reason": reason})

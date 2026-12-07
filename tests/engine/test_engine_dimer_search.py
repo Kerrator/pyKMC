@@ -247,16 +247,34 @@ class TestDimerSearchSerial:
         private = engine._extensions["DimerSearchExtension"]._force_engine
         assert not private.lmp.has_id("fix", "f_dimer_displace")
 
-    @pytest.mark.parametrize("local", [False, True])
-    def test_rust_forces_find_the_lammps_hop(self, engine, vacancy, local):
+    @pytest.mark.parametrize(
+        ("local", "py_artn"), [(False, False), (True, False), (False, True)]
+    )
+    def test_rust_forces_find_the_lammps_hop(
+        self, eam_config, engine, vacancy, local, py_artn
+    ):
         """Rust forces find LAMMPS's hop: barrier within 1e-6 eV, saddle within 1e-5 A.
+
+        Also on the Python ARTn worker extension, which a run with
+        ``refine_style = py_artn`` builds and which inherits the dimer op.
 
         Gap: no ratchet entry runs the dimer on the Rust backend.
         """
         from pykmc.engine import rust_eam
+        from pykmc.engine.py_artn_search import PyArtnSearchExtension
 
         if not rust_eam.library_path().is_file():
             pytest.skip("needs the Rust EAM library, built with PYKMC_BUILD_RUST_EAM=1")
+        if py_artn:
+            engine = _make_engine(
+                eam_config,
+                MPI.COMM_SELF,
+                vacancy.positions,
+                vacancy.types,
+                vacancy.cell,
+                vacancy.pbc,
+                PyArtnSearchExtension,
+            )
         options = {**OPTIONS, "dav": True, "local_system": local}
         movable = _frozen_movable(vacancy)
         lammps = _search(engine, vacancy, options=options, movable=movable)
@@ -273,6 +291,10 @@ class TestDimerSearchSerial:
             rust.saddle_positions - lammps.saddle_positions, vacancy.cell
         )
         assert np.abs(saddle).max() < 1e-5
+        if py_artn:
+            for extension in engine._extensions.values():
+                extension._drop_dedicated_engine()
+            engine.close()
 
     def test_reused_forces_on_rotated_tilted_slab(self, vacancy, monkeypatch):
         """Compare queries across rebuilds, repeated frames and periodic jumps."""
