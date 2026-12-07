@@ -307,6 +307,45 @@ def test_retries_draw_fresh_and_a_failed_attempt_retries_for_real() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("source", "value"),
+    [("minimum", np.nan), ("minimum", np.inf), ("e_start", np.nan)],
+    ids=["nan_at_minimum", "inf_at_minimum", "nan_given"],
+)
+def test_a_non_finite_start_energy_fails_the_refinement(
+    source: str, value: float
+) -> None:
+    """A non-finite start energy fails the refinement, on every backend.
+
+    The saddle is accepted first; the start energy, given or taken at the
+    minimum, is checked before a barrier is formed.
+
+    Gap: the search checks the energies it takes, but the start energy is
+    outside it; lint runs no code and the ratchet's runs have finite energies.
+    """
+    surface = counting(curved_valley)
+
+    def refusing(x: np.ndarray) -> tuple[float, np.ndarray]:
+        energy, forces = surface(x)
+        return (
+            (value, np.full_like(forces, value))
+            if np.array_equal(x, MINIMUM)
+            else (energy, forces)
+        )
+
+    start = {"minimum": MINIMUM} if source == "minimum" else {"e_start": value}
+    result = py_artn_refine(
+        at_saddle(), OPEN_CELL, NO_PBC, MASK, 0, [7], refusing,
+        **start, **OPTIONS,
+    )  # fmt: skip
+
+    assert (result.success, result.reason) == (False, "non_finite_force")
+    assert result.barrier is None and result.e_start is None
+    assert result.saddle_positions is None
+    extra = 1 if source == "minimum" else 0
+    assert result.force_calls == surface.count == result.attempts[0].force_calls + extra
+
+
 def test_refine_arguments_are_checked() -> None:
     """Exactly one start energy source, a seed, and no more options than seeds."""
     args = (MINIMUM, OPEN_CELL, NO_PBC, MASK, 0)
@@ -1299,3 +1338,40 @@ def test_each_attempt_is_logged_at_positive_verbosity(caplog) -> None:  # noqa: 
     error = result.err_value()
     assert error.type == ErrorType.EVENT_NOT_FOUND
     assert error.variables["delr_sad"] == 0.7 and error.variables["seeds"] == [11, 12]
+
+
+def test_the_rust_refinement_fails_on_a_non_finite_start_energy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The operation's Rust path fails a refinement whose minimum energy is NaN.
+
+    The worker's pre-relaxation is faked; the Rust evaluator is replaced by the
+    curved valley, NaN at the minimum, as the evaluator reports a geometry with
+    no finite answer.
+
+    Gap: the operation's Rust path needs the library and a LAMMPS worker, and
+    the ratchet's Rust runs have finite energies; lint runs no code.
+    """
+
+    class Query:
+        masses = np.ones(4)
+
+        def __call__(self, x: np.ndarray) -> tuple[float, np.ndarray]:
+            energy, forces = curved_valley(x)
+            if np.array_equal(x, MINIMUM):
+                return np.nan, np.full_like(forces, np.nan)
+            return energy, forces
+
+        def close(self) -> None:
+            """Free nothing."""
+
+    monkeypatch.setattr(PyArtnSearchExtension, "_rust_query", lambda self, *a: Query())
+    extension = PyArtnSearchExtension(FakeWorker())
+    result = extension.py_artn_refine(
+        MINIMUM, ["Fe"] * 4, OPEN_CELL, NO_PBC, np.arange(4), 0,
+        saddle_idx=[0], saddle_positions=np.zeros((1, 3)), seeds=[5, 6],
+        delr_sad_thr=0.4, options={**OPTIONS, "force_backend": "rust"},
+    )  # fmt: skip
+
+    assert (result.success, result.reason) == (False, "non_finite_force")
+    assert result.barrier is None and result.prerelax_iterations == 7
