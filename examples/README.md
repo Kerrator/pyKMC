@@ -112,6 +112,15 @@ from one step to the next.
 
 # Copper systems : 
 
+- `./Fe_bcc_3456at_monovacancy+sia` : 
+1 vacancy and 1 <110> dumbbell self-interstitial 16.83 A apart in bcc iron (a Frenkel pair), with the FeP_mm `eam/fs`
+potential and dimer + DAV searches on an active volume (the `fe_sia` cell of the November 2026 bcc Fe benchmark
+against SEAKMC).
+
+- `./Fe_bcc_3457at_sia` : 
+1 relaxed <110> dumbbell self-interstitial in bcc iron, with the FeP_mm `eam/fs` potential and dimer + DAV searches
+on an active volume. Made from the cell above by filling its vacant site.
+
 - `./Cu_fcc_2047at_monovacancy` : 
 1 vacancy in fcc copper.
 
