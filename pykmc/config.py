@@ -326,6 +326,22 @@ class EventSearchConfig(BaseModel):
         "stay on LAMMPS.",
     )
 
+    py_artn_force_predictor: Literal["exact", "reuse", "chemgp"] = Field(
+        default="exact",
+        description="Whether Python ARTn's perpendicular relaxation may use a "
+        "predicted force in place of some exact force calls: 'exact' (the "
+        "default) never does; 'reuse' returns the last exact force again; "
+        "'chemgp' predicts with a Gaussian process (ChemGP) fitted to the last "
+        "three exact energies and forces, and needs the ChemGP library built at "
+        "install time with PYKMC_BUILD_CHEMGP=1 (user guide, 'Predicted forces "
+        "in Python ARTn'). The start, the pushes, every Lanczos probe, every "
+        "uphill move, the relaxations to the minima and every relaxation exit "
+        "stay exact, so saddles and barriers come from exact forces; a single "
+        "search may still reach another event. It needs "
+        "`py_artn_force_backend = rust`; 'chemgp' is refused with `py_artn_forces = "
+        "av`.",
+    )
+
     @model_validator(mode="after")
     def check_active_volume_radii(self) -> "EventSearchConfig":
         """Ensure ``rmov`` and ``rbuff`` are set when ``active_volume`` is True."""
@@ -1896,6 +1912,17 @@ class Config(BaseModel):
         :func:`pykmc.engine.rust_eam.check_force_backend`.
         """
         es = self.eventsearch
+        if es.py_artn_force_predictor != "exact" and es.py_artn_force_backend != "rust":
+            raise ValueError(
+                f"[EventSearch] py_artn_force_predictor = {es.py_artn_force_predictor} "
+                "predicts Rust EAM forces and needs py_artn_force_backend = rust"
+            )
+        if es.py_artn_force_predictor == "chemgp" and self.py_artn_force_region == "av":
+            raise ValueError(
+                "[EventSearch] py_artn_force_predictor = chemgp is not validated on the "
+                "active volume, whose buffer atoms move with zero force: use "
+                "py_artn_forces = full, or py_artn_force_predictor = reuse"
+            )
         if es.py_artn_force_backend != "rust":
             return self
         if "py_artn" not in (es.style, es.refine_style):

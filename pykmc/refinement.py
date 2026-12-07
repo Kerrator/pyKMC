@@ -155,7 +155,9 @@ def submit_py_artn_refine(
     `[EventSearch] py_artn_hold_buffer` holds the whole buffer (``av_hold_buffer``).
     With full-system forces and the active volume enabled, it pre-relaxes within `rmov`.
     With `[EventSearch] py_artn_force_backend = rust` the worker option
-    ``force_backend`` sends the refinement to the Rust EAM evaluator.
+    ``force_backend`` sends the refinement to the Rust EAM evaluator, and
+    `py_artn_force_predictor` other than exact passes ``force_predictor`` to
+    every attempt.
 
     Parameters
     ----------
@@ -190,6 +192,9 @@ def submit_py_artn_refine(
     options = py_artn_refine_options(config.partn)
     if getattr(config.eventsearch, "py_artn_force_backend", "lammps") == "rust":
         options["force_backend"] = "rust"
+    predictor = getattr(config.eventsearch, "py_artn_force_predictor", "exact")
+    if predictor != "exact":
+        options["force_predictor"] = predictor
     relax_radius = None
     if config.eventsearch.active_volume:
         av = config.eventsearch
@@ -238,13 +243,16 @@ def py_artn_refine_result(
         for number, attempt in enumerate(raw.attempts, start=1):
             logger.debug(
                 "Python ARTn refinement atom %d attempt %d seed %d: %s, delr_sad=%s A, "
-                "%d force calls",
+                "%d force calls%s",
                 central_atom_idx,
                 number,
                 attempt.seed,
                 attempt.reason or "saddle",
                 attempt.delr_sad,
                 attempt.force_calls,
+                f" ({attempt.force_calls_predicted} predicted)"
+                if attempt.force_calls_predicted
+                else "",
             )
     if raw.success:
         return Ok(

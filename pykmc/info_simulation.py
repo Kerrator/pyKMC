@@ -139,7 +139,12 @@ def info_event_search_records(
                 ]
             elif name in ("backend", "failure_reason"):
                 record[name] = str(value)
-            elif name in ("seed", "force_calls", "force_calls_endpoints"):
+            elif name in (
+                "seed",
+                "force_calls",
+                "force_calls_endpoints",
+                "force_calls_predicted",
+            ):
                 record[name] = int(value)
             else:
                 record[name] = float(value)
@@ -186,6 +191,8 @@ def event_search_log_line(record: dict[str, Any]) -> str:
         calls = f"force calls {record['force_calls']}"
         if "force_calls_endpoints" in record:
             calls += f" + {record['force_calls_endpoints']}"
+        if "force_calls_predicted" in record:
+            calls += f" ({record['force_calls_predicted']} predicted)"
         parts.append(calls)
     if "mode" in record:
         norms = [(math.hypot(*row[1:]), row[0]) for row in record["mode"]]

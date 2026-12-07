@@ -288,6 +288,7 @@ def dimer_search_result(
         curvature=raw.curvature,
         force_calls=int(raw.force_calls_saddle),
         force_calls_endpoints=int(raw.force_calls_total - raw.force_calls_saddle),
+        force_calls_predicted=int(raw.force_calls_predicted or 0) or None,
         mode=mode,
     )
 

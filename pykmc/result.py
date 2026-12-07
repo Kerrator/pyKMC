@@ -98,6 +98,9 @@ class EventSearchOutput:
         Force calls up to the saddle, or up to the failure.
     force_calls_endpoints : Optional[int]
         Force calls after the saddle, spent on the two minima.
+    force_calls_predicted : Optional[int]
+        Of the force calls above, those a force predictor answered
+        (`[EventSearch] py_artn_force_predictor`); unset when none was.
     curvature : Optional[float]
         Curvature along the unstable mode at the saddle, eV/Å².
     mode : Optional[np.ndarray]
@@ -125,6 +128,7 @@ class EventSearchOutput:
     e_final: Optional[float] = None
     force_calls: Optional[int] = None
     force_calls_endpoints: Optional[int] = None
+    force_calls_predicted: Optional[int] = None
     curvature: Optional[float] = None
     mode: Optional[np.ndarray] = None
     failure_reason: Optional[str] = None
@@ -141,6 +145,7 @@ SEARCH_DETAIL_FIELDS = (
     "e_final",
     "force_calls",
     "force_calls_endpoints",
+    "force_calls_predicted",
     "curvature",
     "mode",
 )

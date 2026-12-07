@@ -53,7 +53,7 @@ def valley_search(
 
 
 def test_core_has_no_lammps_partn_or_mpi_import() -> None:
-    """The core imports only the standard library, NumPy and pykmc.dimer."""
+    """The core imports only the standard library, NumPy, pykmc.dimer and the predictors."""
     source = Path(inspect.getfile(py_artn_search)).read_text()
     imported = set()
     for node in ast.walk(ast.parse(source)):
@@ -61,7 +61,7 @@ def test_core_has_no_lammps_partn_or_mpi_import() -> None:
             imported.update(alias.name.split(".")[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             imported.add("." * node.level + (node.module or ""))
-    assert imported == {"math", "typing", "numpy", ".dimer"}
+    assert imported == {"math", "typing", "numpy", ".dimer", ".force_predictor"}
 
 
 def test_partn_licence_and_citation_are_with_the_code() -> None:
@@ -164,6 +164,45 @@ def test_finds_the_saddle_and_its_two_minima() -> None:
     assert result.force_calls_total == surface.count
     assert result.seed == VALLEY_SEED
     assert_no_nan(result)
+
+
+def test_a_predicted_force_never_ends_a_relaxation() -> None:
+    """With force reuse every perpendicular relaxation ends on an exact force.
+
+    So the Lanczos base forces, the saddle and its energy are exact. Gap: the
+    predictor variants of the examples ratchet run only where the Rust EAM
+    library is built, and compare counters, not where a relaxation stopped.
+    """
+    moves: list[str] = []
+    exact: list[bool] = []
+
+    def observe(move: str, _state: object) -> None:
+        moves.append(move)
+        exact.append(False)
+
+    def surface(positions: np.ndarray) -> tuple[float, np.ndarray]:
+        exact[-1] = True
+        return curved_valley(positions)
+
+    result = py_artn_search(
+        valley_start(),
+        OPEN_CELL,
+        NO_PBC,
+        np.ones(4, bool),
+        0,
+        VALLEY_SEED,
+        surface,
+        force_predictor="reuse",
+        observe=observe,
+        **PUSH,
+    )
+    assert result.success
+    assert result.force_calls_predicted == exact.count(False) > 0
+    ends = [i for i, move in enumerate(moves[:-1]) if move == "perp" != moves[i + 1]]
+    assert ends and all(exact[i] for i in ends)
+    energy, forces = curved_valley(result.saddle_positions)
+    assert result.e_saddle == energy
+    assert np.max(np.abs(forces)) < 1e-3
 
 
 @pytest.mark.parametrize("convergence_property", ["maxval", "norm"])

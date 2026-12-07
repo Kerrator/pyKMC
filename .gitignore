@@ -58,3 +58,6 @@ examples/**
 native/*/target/
 pykmc/libfixed_background_eam.*
 pykmc/fixed_background_eam.dll
+# Optional ChemGP predictor library (PYKMC_BUILD_CHEMGP=1)
+pykmc/libpykmc_chemgp_predictor.*
+pykmc/pykmc_chemgp_predictor.dll

@@ -18,6 +18,7 @@ from .config import Config
 _LOGGED_ONLY_IF_SET = {
     ("eventsearch", "py_artn_force_backend"): "lammps",
     ("dimer", "force_backend"): "lammps",
+    ("eventsearch", "py_artn_force_predictor"): "exact",
 }
 
 

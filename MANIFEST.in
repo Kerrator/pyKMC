@@ -1,1 +1,2 @@
 recursive-include native/fixed-background-eam Cargo.toml Cargo.lock *.rs
+recursive-include native/chemgp-predictor Cargo.toml Cargo.lock *.rs

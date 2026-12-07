@@ -592,6 +592,53 @@ refine_style = py_artn
 py_artn_force_backend = rust
 ```
 
+### Predicted forces in Python ARTn
+
+`[EventSearch] py_artn_force_predictor` lets Python ARTn's perpendicular relaxation use a predicted force in place
+of some exact force calls of the Rust backend. It needs `py_artn_force_backend = rust`. The default, `exact`,
+leaves everything as it was. The other values are:
+
+- `reuse`: the last exact force again, with the energy extrapolated linearly from it. No extra build.
+- `chemgp`: a Gaussian process (ChemGP's Cartesian kernel) fitted to the last three exact energies and the forces
+  on the movable atoms, predicting at the new positions. It needs the ChemGP library, built as below. It is refused with
+  `py_artn_forces = av`: on the active volume the buffer atoms move with zero force, and the fit has not been
+  validated there.
+
+Only the steps of a perpendicular relaxation can be predicted, and only after its first three exact steps, never
+two in a row, and only while the step stays small and the force is well above `forc_thr`. A prediction that is not
+finite or would change the force by more than half is dropped and the call is made exactly. Everything else stays
+exact: the start, the pushes, every Lanczos probe, every uphill move, the relaxations to the minima and the
+refinement's minimum energy. A relaxation that stops on a predicted force is checked again with an exact force at
+the same positions, and that check decides, so saddles, their energies and barriers come from exact forces. A
+single search can still take another path and reach another event than it would with exact forces. In the info
+file and the log, `force_calls_predicted` counts the predicted calls, which are also counted among the force calls.
+
+The ChemGP library is not built by default. With Rust 1.90 or later on PATH, reinstall pyKMC with the build variable
+set (with `PYKMC_BUILD_RUST_EAM=1` too, for the Rust backend it needs):
+
+```bash
+cd /path/to/pyKMC
+PYKMC_BUILD_RUST_EAM=1 PYKMC_BUILD_CHEMGP=1 pip install -e .
+```
+
+The crate, `native/chemgp-predictor`, depends on ChemGP at the commit pinned in its `Cargo.lock`, so Cargo downloads
+ChemGP and its packages the first time (set `CARGO_NET_OFFLINE=true` to build from Cargo's cache only). The library,
+`libpykmc_chemgp_predictor.so` (`.dylib` on macOS), goes into the `pykmc` package folder. Check that it loads:
+
+```bash
+python -c "from pykmc.force_predictor import chemgp_library_problem as m; print(m() or 'ChemGP library loads')"
+```
+
+If it was not built, or does not load, pyKMC stops at start-up with a message naming `PYKMC_BUILD_CHEMGP=1`.
+
+```ini
+[EventSearch]
+style = py_artn
+refine_style = py_artn
+py_artn_force_backend = rust
+py_artn_force_predictor = reuse
+```
+
 ## Rate Constant 
 
 Each time an event is added to either the reference or the active event table, a rate constant is computed. The method used to compute this rate is defined in the [RateConstant] section of the INI configuration file.
