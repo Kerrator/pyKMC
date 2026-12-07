@@ -5,10 +5,11 @@ It complements the [parameter reference](parameters.md), which lists every key a
 
 The numbers come from benchmark campaigns run in November 2026 on bulk fcc Ni (EAM, 2000 to 4000 atoms) and bulk
 bcc Fe (EAM, 2000 to 16,000 atoms) with vacancies and self-interstitials, on 8 MPI ranks of one workstation, plus
-100-step runs of the shipped [examples](https://github.com/hugomoison/pyKMC/tree/develop/examples).
+100-step runs of the shipped [examples](https://github.com/hugomoison/pyKMC/tree/develop/examples), and a December 2026
+scan of the pARTn settings on the fcc Cu vacancy example.
 **A setting measured on one kind of system is not evidence for another.**
-Nothing here was measured on alloys, surfaces, grain boundaries, silicon or copper; for those, treat the values in
-the examples as starting points.
+Nothing here was measured on alloys, surfaces, grain boundaries or silicon, and copper only for the pARTn settings
+of one vacancy example; for the rest, treat the values in the examples as starting points.
 
 ## Summary
 
@@ -20,7 +21,7 @@ the examples as starting points.
 | `[EventSearch] nsearch` | 10 to 20 for isolated point defects | Ni, Fe |
 | `[EventSearch] active_volume` | `True` from about 2000 atoms, with localized defects | Ni, Fe |
 | `[EventSearch] rmov`, `rbuff` | fcc Ni: `rmov = 9`, `rbuff = 7`; bcc Fe vacancy: `rmov = 7.7`, `rbuff = 6.3` or 9 / 7 | Ni, Fe |
-| `[pARTn]` | defaults for fcc Ni; for bcc Fe the block [below](#partn-settings-for-bcc-fe) | Ni, Fe |
+| `[pARTn]` | defaults for fcc Ni; for bcc Fe and the fcc Cu vacancy the block [below](#partn-settings-for-bcc-fe) | Ni, Fe, Cu vacancy |
 | `[Control] basin` | `False` unless the system flickers and you have checked the basin run | Fe and NiCr examples |
 | `[Control] recycle` | `False` by default; see [below](#event-recycling) | Ni, Fe |
 
@@ -53,6 +54,8 @@ self-interstitial in bcc Fe at 800 K found 181 new environments in 100 steps, an
 `nsearch` is the number of searches launched for each new environment.
 With 10 to 20 searches the catalogue of an isolated vacancy was complete in both fcc Ni (12 hops) and bcc Fe (8 hops),
 even where most searches failed.
+In the fcc Cu vacancy example it was not: with the default pARTn settings, 10 searches missed the hop in some runs
+([below](#partn-settings-for-the-fcc-cu-vacancy)).
 No convergence study against `nsearch` was made for interstitials or interacting defects.
 
 The default `[pARTn]` settings work for vacancies and self-interstitials in fcc Ni.
@@ -117,6 +120,33 @@ Things to know before using it:
 - Tuned for one or two vacancies with one EAM potential. In the four-vacancy example the events below 1.5 eV and
   the total rate were the same as with the defaults, in the two states that run visits. Not measured: other potentials, vacancy
   clusters, other values of `push_dist_thr` between 3.0 and 5.7 Å, and the block without an active volume.
+
+### pARTn settings for the fcc Cu vacancy
+
+Use the bcc Fe block above for the `Cu_fcc_2047at_monovacancy` example (Mishin 2001 EAM potential, no active
+volume).
+With the defaults only 16 to 28 % of its first-step searches returned the vacancy hop from the starting state.
+The others stopped with `EIGENVALUE LOST`, found a second hop whose two minima both lie away from the start (rejected),
+or found a 4.2 eV saddle that creates a close Frenkel pair.
+With `nsearch = 10`, 1 run in 4 to 1 in 13 found no hop at the first step and executed the 4.2 eV event.
+
+Measured on one-step runs of the example, 6 sessions, 200 searches per setting (800 for the last two rows):
+
+| `[pARTn]` setting | Searches giving the vacancy hop | Runs without the hop | Force calls per search |
+|---|---|---|---|
+| defaults | 16 % | 5 of 20 | 382 |
+| `eigval_thr = -0.5` | 21 % | 4 of 20 | 410 |
+| `nnewchance = 3` | 27 % | 2 of 20 | 679 |
+| `push_dist_thr = 4.0`, `push_step_size = 0.3` | 50 % | 0 of 80 | 330 |
+| bcc Fe block | 64 % | 0 of 80 | 590 |
+
+- The wider push does most of the work, and makes a search cheaper; `eigval_thr` and `nnewchance` help only on top of
+  it. `nnewchance` alone turned lost searches into rejected second hops.
+- The barrier (0.6751 eV), energy, `Nmoved` and `drmax` of the first executed event did not change.
+- `push_dist_thr = 3.0` (first neighbours only) gave 45 and 60 % in place of 50 and 64 %. `forc_thr = 0.003` saved
+  4 to 9 % of the force calls and lost no hops.
+- Python ARTn (`style = py_artn`) gave 43 and 65 % with the same two settings, and 23 % with the defaults.
+- Measured for this vacancy cell only. Not measured: interstitials, other copper potentials, an active volume.
 
 ## Active volume
 
