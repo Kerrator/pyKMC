@@ -374,9 +374,6 @@ class TestDimerSearchSerial:
     @pytest.mark.parametrize(
         ("reuse", "slab", "key"),
         [
-            (False, False, "eam_force_crop"),
-            (True, False, "eam_force_crop"),
-            (True, True, "eam_force_crop"),
             (True, True, "local_system"),
             (True, False, "local_system+rust"),
             (False, False, "rust"),
@@ -384,20 +381,21 @@ class TestDimerSearchSerial:
             (True, False, "local_system+rust_mismatch"),
         ],
     )
-    def test_eam_crop_matches_full_forces_and_recovers_outside_guard(
+    def test_local_system_and_rust_forces_match_the_full_cell(
         self, eam_config, monkeypatch, reuse, slab, key
     ):
-        """Cropped forces and energy changes are the full cell's; leaving the guard is handled.
+        """Local-system and Rust forces and energy changes are the full cell's.
 
-        ``eam_force_crop`` falls back to the full cell. ``local_system`` gives
-        the core a cut of the cell, never builds a full-cell instance, and ends
-        the search with ``left_active_volume``. With ``force_backend = rust``
+        ``local_system`` gives the core a cut of the cell, never builds a
+        full-cell instance, and ends the search with ``left_active_volume``
+        past the margin. With ``force_backend = rust``
         the core's forces come from the Rust evaluator on the same atoms (no
         LAMMPS call after the state's check) and are LAMMPS's; on the slab
         (not fully periodic) and when Rust fails the check, from LAMMPS.
 
-        Gap: no ratchet entry runs the dimer on the Rust backend, and its
-        fallback is only reached on a cell or a result the examples never give.
+        Gap: no ratchet entry runs the dimer on the Rust backend or with
+        ``local_system``; the Rust fallback is only reached on a cell or a result
+        the examples never give, and lint cannot see a wrong cut or a missed margin.
         """
         from pathlib import Path
 
@@ -421,7 +419,7 @@ class TestDimerSearchSerial:
 
         atoms = bulk("Ni", "fcc", a=3.524, cubic=True).repeat([8, 8, 8])
         positions = atoms.positions + SHIFT
-        # Keep the sole Fe atom outside the crop. Its absence must not renumber Ni.
+        # Keep the sole Fe atom outside the cut. Its absence must not renumber Ni.
         central = 0
         distances = np.linalg.norm(
             _minimum_image(positions - positions[central], atoms.cell), axis=1
@@ -462,31 +460,6 @@ class TestDimerSearchSerial:
             return gather(instance)
 
         monkeypatch.setattr(LammpsEngine, "_gather_forces", record_gather)
-
-        def check_frames(start, cell, pbc, mask, centre, seed, evaluate, **kwargs):
-            probe = start.copy()
-
-            def check():
-                energy, forces = evaluate(probe)
-                expected_energy, expected_forces = engine.get_energy_and_forces(probe)
-                np.testing.assert_allclose(energy, expected_energy, atol=1e-8, rtol=0)
-                np.testing.assert_allclose(
-                    forces[mask], expected_forces[mask], atol=1e-9, rtol=0
-                )
-                np.testing.assert_array_equal(forces[~mask], 0.0)
-
-            check()
-            probe[centre, 0] -= 0.05
-            check()
-            assert query_sizes[-1] < len(probe)
-            if seed == 1:
-                # Cross a periodic face and leave the guarded mobile region.
-                probe[centre, 0] -= 5.0
-            else:
-                # A displaced exterior atom changes the full energy offset.
-                probe[far, 1] += 0.2
-            check()
-            assert query_sizes[-1] == len(probe)
 
         def check_local(start, cell, pbc, mask, centre, seed, evaluate, **kwargs):
             # The local system is a cut of the cell, in cell order, without the Fe atom.
@@ -535,27 +508,13 @@ class TestDimerSearchSerial:
                 )
                 np.testing.assert_array_equal(forces[~mask], 0.0)
 
-        if local:
-            core = check_local
-        elif key == "rust":
-            core = check_rust
-        else:
-            core = check_frames
         options = {"reuse_neighbor_list": reuse, "force_backend": backend}
         if local:
             options["local_system"] = True
-        elif backend == "lammps":
-            options[key] = True
+        core = check_local if local else check_rust
         monkeypatch.setattr("pykmc.engine.dimer_search.run_dimer", core)
         try:
-            for seed in (1,) if local or backend == "rust" else (1, 2):
-                result = _search(
-                    engine,
-                    system,
-                    seed=seed,
-                    movable=[central],
-                    options=options,
-                )
+            result = _search(engine, system, movable=[central], options=options)
         finally:
             _close(engine)
         records = engine._extensions["DimerSearchExtension"].force_backend_log

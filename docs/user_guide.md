@@ -394,13 +394,6 @@ start_radius = 3.0
   LAMMPS checks subsequent displacements against its neighbor skin. The option applies only to the
   dimer worker's private LAMMPS instance. With another pair style the default is off, and
   `reuse_neighbor_list = True` is an error.
-- Set `eam_force_crop = True` to omit distant frozen atoms from force evaluations with native
-  `eam/alloy` or `eam/fs`. This is useful when only a small region can move. The worker keeps two
-  interaction cutoffs around the movable region so it can evaluate the electron density of the
-  movable atoms' neighbors. It uses the full system to establish the energy reference for each
-  search. It uses the full cell if less than 10% of the atoms can be omitted, and switches back
-  to the full cell if a movable atom leaves the guarded region or a frozen atom changes position.
-  The option defaults to `False` and can be combined with `reuse_neighbor_list = True`.
 - Set `local_system = True` to run each dimer search on a local system instead of the full cell,
   with native `eam/alloy` or `eam/fs`. The worker cuts the movable atoms and a fixed shell around
   them out of the cell: the shell reaches two force cutoffs plus `local_system_margin` (default
@@ -412,8 +405,8 @@ start_radius = 3.0
   fall-back to the full cell. If the shell reaches every atom, the local system is the whole cell
   and no search ends that way. With the key on, the search energies stored in the search details
   are relative to the starting minimum (0 there), not full-cell totals; barriers are unchanged.
-  The option defaults to `False`, can be combined with `reuse_neighbor_list = True`, and cannot be
-  combined with `eam_force_crop`.
+  The option defaults to `False` and can be combined with `reuse_neighbor_list = True`. It replaces
+  `eam_force_crop`, which is refused.
 
 Each dimer search runs on one LAMMPS instance of its own, on the first rank of its session. A session with several
 ranks therefore gets no speed-up on dimer force calls: its other ranks wait while the search runs. Use more

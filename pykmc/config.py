@@ -341,6 +341,15 @@ class EventSearchConfig(BaseModel):
         return self
 
 
+# [Dimer] keys removed with the dimer's old crop path, refused by name (unknown keys
+# are otherwise ignored).
+_REMOVED_DIMER_KEYS = {
+    "eam_force_crop": "[Dimer] eam_force_crop is no longer supported: use "
+    "local_system = True, which runs each search on the movable atoms and two force "
+    "cutoffs around them; delete the key.",
+}
+
+
 class DimerConfig(BaseModel):
     """Dimer parameters, used when `[EventSearch] style = dimer`.
 
@@ -501,12 +510,6 @@ class DimerConfig(BaseModel):
         "KOKKOS (/kk) variants. With another pair style the default is off, and "
         "setting `True` is an error.",
     )
-    eam_force_crop: bool = Field(
-        default=False,
-        description="Limit dimer force evaluations to the movable atoms and their "
-        "two EAM interaction shells when the remaining atoms are frozen. "
-        "Supported for the native eam/alloy and eam/fs pair styles.",
-    )
     local_system: bool = Field(
         default=False,
         description="Run each dimer search on a local system instead of the full cell: "
@@ -517,8 +520,7 @@ class DimerConfig(BaseModel):
         "movable atoms' starting radius around the central atom ends with "
         "`left_active_volume`. Search energies are relative to the starting minimum "
         "(0 at the start), not full-cell totals; barriers are unchanged. Supported for "
-        "the native eam/alloy and eam/fs pair styles; cannot be combined with "
-        "`eam_force_crop`.",
+        "the native eam/alloy and eam/fs pair styles.",
     )
     force_backend: Literal["lammps", "rust"] = Field(
         default="lammps",
@@ -532,7 +534,7 @@ class DimerConfig(BaseModel):
         "why. On the first configuration of each state a worker sees, one LAMMPS call "
         "checks Rust's energy and forces; if they differ, that state's searches on the "
         "worker run on LAMMPS. The LAMMPS-side checks of `local_system` and "
-        "`reuse_neighbor_list` still apply. Cannot be combined with `eam_force_crop`.",
+        "`reuse_neighbor_list` still apply.",
     )
     local_system_margin: float = Field(
         default=0.5,
@@ -544,23 +546,24 @@ class DimerConfig(BaseModel):
         "widened by the same amount.",
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def reject_removed_keys(cls, data: Any) -> Any:
+        """Refuse the keys removed with the dimer's old crop path."""
+        if not isinstance(data, dict):
+            return data
+        for key, text in _REMOVED_DIMER_KEYS.items():
+            if key in data:
+                raise ValueError(text)
+        return data
+
     @model_validator(mode="after")
     def check_start_and_steps(self) -> "DimerConfig":
-        """Require `start_radius` for the 'local' start and `trial_step` < `max_step`.
-
-        Also refuse `local_system` or `force_backend = rust` together with
-        `eam_force_crop`.
-        """
+        """Require `start_radius` for the 'local' start, and `trial_step` < `max_step`."""
         if self.start == "local" and self.start_radius is None:
             raise ValueError("start_radius is required when start is 'local'")
         if not self.trial_step < self.max_step:
             raise ValueError("trial_step must be smaller than max_step")
-        if self.local_system and self.eam_force_crop:
-            raise ValueError("local_system cannot be combined with eam_force_crop")
-        if self.force_backend == "rust" and self.eam_force_crop:
-            raise ValueError(
-                "force_backend = rust cannot be combined with eam_force_crop"
-            )
         return self
 
 
@@ -1880,9 +1883,8 @@ class Config(BaseModel):
                 )
             elif self.dimer.reuse_neighbor_list:
                 validate_dimer_neighbor_reuse(search_pair_style(self.lammps))
-            for option in ("eam_force_crop", "local_system"):
-                if getattr(self.dimer, option):
-                    validate_dimer_eam_style(search_pair_style(self.lammps), option)
+            if self.dimer.local_system:
+                validate_dimer_eam_style(search_pair_style(self.lammps), "local_system")
         return self
 
     @model_validator(mode="after")

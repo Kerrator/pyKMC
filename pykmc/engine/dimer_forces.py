@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ctypes
 from collections.abc import Callable, Sequence
-from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Optional
@@ -165,84 +164,6 @@ def _crop_selection(
     return kept, within_reach
 
 
-def _cropped_query(
-    engine: LammpsEngine,
-    full: ForceQuery,
-    types: Sequence[str] | np.ndarray,
-    start: np.ndarray,
-    full_energy: float,
-    cell: Cell,
-    pbc: np.ndarray,
-    movable: np.ndarray,
-    central_atom: int,
-    reuse: bool,
-    resources: ExitStack,
-) -> ForceQuery:
-    """Build a per-search local instance only if enough frozen atoms can be omitted."""
-    from .lammps import LammpsEngine
-
-    cutoff = _interaction_bound(engine, reuse)
-    if cutoff is None:
-        return full
-    lattice = np.asarray(cell)
-    selection = _crop_selection(
-        start, movable, start[central_atom].copy(), lattice, pbc, cutoff
-    )
-    if selection is None:
-        return full
-    kept, within_reach = selection
-    local = LammpsEngine(
-        engine.config,
-        engine.comm,
-        engine_id=f"crop.{engine.engine_id}",
-        search_instance=True,
-    )
-    resources.callback(local.close)
-    local.start()
-    local.initialize_parameters()
-    local.initialize_system(
-        np.asarray(types)[kept],
-        _wrap(start[kept], lattice, pbc),
-        cell,
-        pbc,
-        species=sorted(set(types)),
-    )
-    local.initialize_potential()
-    if reuse:
-        configure_neighbor_reuse(local)
-    local_evaluate = (
-        _EAMForceEvaluator(local, cell, pbc) if reuse else local.get_energy_and_forces
-    )
-    local_energy, _ = local_evaluate(start[kept])
-    offset = full_energy - local_energy
-    if not np.isfinite(offset):
-        return full
-    frozen = np.flatnonzero(~movable)
-    frozen_positions = start[frozen]
-    mobile = np.flatnonzero(movable)
-    local_mobile = np.flatnonzero(movable[kept])
-    use_full = False
-
-    def evaluate(positions: np.ndarray) -> tuple[float, np.ndarray]:
-        nonlocal use_full
-        if not use_full:
-            use_full = not (
-                np.array_equal(positions[frozen], frozen_positions)
-                and within_reach(positions[mobile])
-            )
-        if not use_full:
-            energy, local_forces = local_evaluate(positions[kept])
-            mobile_forces = local_forces[local_mobile]
-            if np.isfinite(energy) and np.isfinite(mobile_forces).all():
-                forces = np.zeros_like(positions)
-                forces[mobile] = mobile_forces
-                return energy + offset, forces
-            use_full = True
-        return full(positions)
-
-    return evaluate
-
-
 class LeftActiveVolume(Exception):
     """A movable atom moved past the local system's margin; the search ends."""
 
@@ -351,49 +272,12 @@ def local_system_query(
 
 
 def dimer_force_query(
-    engine: LammpsEngine,
-    types: Sequence[str] | np.ndarray,
-    cell: Cell,
-    pbc: np.ndarray,
-    movable: np.ndarray,
-    central_atom: int,
-    reuse: bool,
-    crop: bool,
-    resources: ExitStack,
+    engine: LammpsEngine, cell: Cell, pbc: np.ndarray, reuse: bool
 ) -> ForceQuery:
     """Create a query in full pyKMC atom order for the lifetime of one search."""
-    full = (
+    return (
         _EAMForceEvaluator(engine, cell, pbc) if reuse else engine.get_energy_and_forces
     )
-    if not crop or movable.all() or not movable.any():
-        return full
-    query = None
-
-    def evaluate(positions: np.ndarray) -> tuple[float, np.ndarray]:
-        nonlocal query
-        if query is None:
-            # The first dimer evaluation is always at its starting geometry.
-            # Use its full-system result to anchor the absolute energy.
-            energy, forces = full(positions)
-            query = full
-            if np.isfinite(energy) and np.isfinite(forces).all():
-                query = _cropped_query(
-                    engine,
-                    full,
-                    types,
-                    positions,
-                    energy,
-                    cell,
-                    pbc,
-                    movable,
-                    central_atom,
-                    reuse,
-                    resources,
-                )
-            return energy, forces
-        return query(positions)
-
-    return evaluate
 
 
 def rust_evaluator(

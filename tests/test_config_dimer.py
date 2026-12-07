@@ -50,7 +50,6 @@ def test_dimer_algorithm_options_match_the_core_keywords_and_defaults() -> None:
     section = DimerConfig(start_radius=3.0).model_dump()
 
     assert section.pop("reuse_neighbor_list") is True
-    assert section.pop("eam_force_crop") is False
     assert section.pop("local_system") is False
     assert section.pop("local_system_margin") == 0.5
     assert section.pop("force_backend") == "lammps"
@@ -65,11 +64,11 @@ def test_dimer_reuses_neighbor_lists_by_default_and_crop_is_opt_in(
 ) -> None:
     settings = Config.from_ini_file(_write_input(tmp_path)).dimer.model_dump()
     assert settings["reuse_neighbor_list"] is True
-    assert settings["eam_force_crop"] is False
+    assert settings["local_system"] is False
 
 
 @pytest.mark.parametrize(
-    ("option", "value"), [("reuse_neighbor_list", False), ("eam_force_crop", True)]
+    ("option", "value"), [("reuse_neighbor_list", False), ("local_system", True)]
 )
 def test_dimer_worker_optimizations_follow_the_input(
     tmp_path: Path, option: str, value: bool
@@ -79,9 +78,7 @@ def test_dimer_worker_optimizations_follow_the_input(
     assert Config.from_ini_file(path).dimer.model_dump()[option] is value
 
 
-@pytest.mark.parametrize(
-    "option", ["reuse_neighbor_list", "eam_force_crop", "local_system"]
-)
+@pytest.mark.parametrize("option", ["reuse_neighbor_list", "local_system"])
 def test_dimer_rejects_unsupported_worker_optimizations_before_dispatch(
     tmp_path: Path,
     option: str,

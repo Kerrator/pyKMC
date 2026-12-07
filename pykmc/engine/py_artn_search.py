@@ -83,9 +83,9 @@ class PyArtnSearchExtension(DimerSearchExtension):
         :meth:`~pykmc.engine.dimer_search.DimerSearchExtension.dimer_search`,
         with the Python ARTn core in place of the dimer's. ``options`` are keyword
         options of :func:`pykmc.py_artn.py_artn_search` (the `[pARTn]` parameters it
-        takes) plus the worker options ``reuse_neighbor_list`` and
-        ``eam_force_crop``, and ``av_radii`` (default None). On any worker,
-        ``reuse_neighbor_list`` is on by default for ``eam/alloy``,
+        takes) plus the worker option ``reuse_neighbor_list``, ``eam_force_crop``
+        on a worker of several ranks, and ``av_radii`` (default None). On any
+        worker, ``reuse_neighbor_list`` is on by default for ``eam/alloy``,
         ``eam/fs``, ``mtp``, ``mtp/small`` and ``sw``, as for the dimer, and
         ``eam_force_crop`` is off by default. ``av_radii = (rmov, rbuff)`` runs the search on pARTn's
         active volume

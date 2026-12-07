@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from contextlib import ExitStack, closing
+from contextlib import closing
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional
 
@@ -102,14 +102,12 @@ def _pop_force_backend(options: dict[str, Any]) -> str:
     Raises
     ------
     ValueError
-        If it is neither, or ``"rust"`` is asked with ``eam_force_crop``.
+        If it is neither.
 
     """
     backend = options.pop("force_backend", "lammps")
     if backend not in ("lammps", "rust"):
         raise ValueError(f"Unknown dimer force backend {backend!r}")
-    if backend == "rust" and options.get("eam_force_crop", False):
-        raise ValueError("force_backend = rust cannot be combined with eam_force_crop")
     return backend
 
 
@@ -131,8 +129,8 @@ def _local_system_options(options: dict[str, Any]) -> Optional[float]:
     Raises
     ------
     ValueError
-        If ``local_system`` is not a boolean, is combined with
-        ``eam_force_crop``, or the margin is not positive and finite.
+        If ``local_system`` is not a boolean or the margin is not positive
+        and finite.
 
     """
     local = options.pop("local_system", False)
@@ -141,8 +139,6 @@ def _local_system_options(options: dict[str, Any]) -> Optional[float]:
         raise ValueError("local_system must be a boolean")
     if not local:
         return None
-    if options.get("eam_force_crop", False):
-        raise ValueError("local_system cannot be combined with eam_force_crop")
     if not (np.isfinite(margin) and margin > 0):
         raise ValueError("local_system_margin must be positive and finite")
     return float(margin)
@@ -259,15 +255,12 @@ class DimerSearchExtension(EngineExtension):
             ``remove_translation`` is True unless set here. The worker option
             ``reuse_neighbor_list`` enables Verlet neighbor-list reuse for
             native static ``eam/alloy`` and ``eam/fs`` (default False).
-            ``eam_force_crop`` limits the private EAM force calculation to a
-            guarded neighborhood of the movable atoms (default False).
             ``local_system`` runs the search on a local system (see the
             module docstring; default False), and ``local_system_margin``
             (Å, default 0.5) is how far beyond the movable atoms' starting
             radius around ``central_atom`` a movable atom may move.
             ``force_backend`` (``"lammps"``, the default, or ``"rust"``) is
-            where the force calls go (see the module docstring); ``"rust"``
-            cannot be combined with ``eam_force_crop``.
+            where the force calls go (see the module docstring).
 
         Returns
         -------
@@ -434,8 +427,6 @@ class DimerSearchExtension(EngineExtension):
         if reuse:
             validate_dimer_neighbor_reuse(search_pair_style(self.engine.config))
         backend = _pop_force_backend(options)
-        if options.pop("eam_force_crop", False):
-            raise ValueError("local_system cannot be combined with eam_force_crop")
         validate_dimer_eam_style(search_pair_style(self.engine.config), "local_system")
         job = None
         try:
@@ -612,8 +603,8 @@ class DimerSearchExtension(EngineExtension):
 
         ``core`` is called as :func:`pykmc.dimer.dimer_search` is, with the
         force query in place of the callback and ``options`` as keywords,
-        less the worker options ``reuse_neighbor_list`` and
-        ``eam_force_crop``. Other ranks return None at once. Arguments,
+        less the worker option ``reuse_neighbor_list``. Other ranks return
+        None at once. Arguments,
         errors and the frozen atoms are as for :meth:`dimer_search`.
         """
         comm = self.engine.comm
@@ -633,13 +624,6 @@ class DimerSearchExtension(EngineExtension):
         if reuse:
             validate_dimer_neighbor_reuse(search_pair_style(self.engine.config))
         backend = _pop_force_backend(search_options)
-        crop = search_options.pop("eam_force_crop", False)
-        if not isinstance(crop, (bool, np.bool_)):
-            raise ValueError("eam_force_crop must be a boolean")
-        if crop:
-            validate_dimer_eam_style(
-                search_pair_style(self.engine.config), "eam_force_crop"
-            )
         if backend == "rust":
             rust = self._dimer_full_cell_rust(positions, types, cell, pbc, mask, reuse)
             if rust is not None:
@@ -671,28 +655,16 @@ class DimerSearchExtension(EngineExtension):
                 force_engine.command(
                     f"fix {_FROZEN_FIX} {_FROZEN_GROUP} setforce 0 0 0"
                 )
-            with ExitStack() as resources:
-                query = dimer_force_query(
-                    force_engine,
-                    types,
-                    cell,
-                    pbc,
-                    mask,
-                    central_atom,
-                    reuse,
-                    crop,
-                    resources,
-                )
-                result = core(
-                    positions,
-                    np.array(cell),
-                    pbc,
-                    mask,
-                    central_atom,
-                    seed,
-                    query,
-                    **search_options,
-                )
+            result = core(
+                positions,
+                np.array(cell),
+                pbc,
+                mask,
+                central_atom,
+                seed,
+                dimer_force_query(force_engine, cell, pbc, reuse),
+                **search_options,
+            )
             if frozen.size:
                 force_engine.command(f"unfix {_FROZEN_FIX}")
                 force_engine.command(f"group {_FROZEN_GROUP} delete")
