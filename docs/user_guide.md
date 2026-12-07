@@ -401,6 +401,19 @@ start_radius = 3.0
   search. It uses the full cell if less than 10% of the atoms can be omitted, and switches back
   to the full cell if a movable atom leaves the guarded region or a frozen atom changes position.
   The option defaults to `False` and can be combined with `reuse_neighbor_list = True`.
+- Set `local_system = True` to run each dimer search on a local system instead of the full cell,
+  with native `eam/alloy` or `eam/fs`. The worker cuts the movable atoms and a fixed shell around
+  them out of the cell: the shell reaches two force cutoffs plus `local_system_margin` (default
+  0.5 Å) beyond the movable atom farthest from the central atom. The force cutoff is read once per
+  worker. The cut is made once per search, or once per volume with `angle_check`, and the result
+  is written back into the full cell once, at the end; no full-cell LAMMPS instance is built. A
+  search in which a movable atom moves more than the margin beyond that farthest starting radius
+  ends with the failure reason `left_active_volume`, recorded in the search details; there is no
+  fall-back to the full cell. If the shell reaches every atom, the local system is the whole cell
+  and no search ends that way. With the key on, the search energies stored in the search details
+  are relative to the starting minimum (0 there), not full-cell totals; barriers are unchanged.
+  The option defaults to `False`, can be combined with `reuse_neighbor_list = True`, and cannot be
+  combined with `eam_force_crop`.
 
 Each dimer search runs on one LAMMPS instance of its own, on the first rank of its session. A session with several
 ranks therefore gets no speed-up on dimer force calls: its other ranks wait while the search runs. Use more

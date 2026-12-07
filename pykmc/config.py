@@ -480,14 +480,41 @@ class DimerConfig(BaseModel):
         "two EAM interaction shells when the remaining atoms are frozen. "
         "Supported for the native eam/alloy and eam/fs pair styles.",
     )
+    local_system: bool = Field(
+        default=False,
+        description="Run each dimer search on a local system instead of the full cell: "
+        "the movable atoms and a fixed shell of two force cutoffs plus "
+        "`local_system_margin` around them, cut once per search (once per volume with "
+        "`angle_check`). No full-cell LAMMPS instance is built and no frozen group is "
+        "used. A search in which a movable atom moves more than the margin beyond the "
+        "movable atoms' starting radius around the central atom ends with "
+        "`left_active_volume`. Search energies are relative to the starting minimum "
+        "(0 at the start), not full-cell totals; barriers are unchanged. Supported for "
+        "the native eam/alloy and eam/fs pair styles; cannot be combined with "
+        "`eam_force_crop`.",
+    )
+    local_system_margin: float = Field(
+        default=0.5,
+        gt=0,
+        allow_inf_nan=False,
+        description="With `local_system`, how far (in Angstrom) a movable atom may move "
+        "beyond the movable atoms' starting radius around the central atom before the "
+        "search ends with `left_active_volume`. The local system's fixed shell is "
+        "widened by the same amount.",
+    )
 
     @model_validator(mode="after")
     def check_start_and_steps(self) -> "DimerConfig":
-        """Require `start_radius` for the 'local' start, and `trial_step` < `max_step`."""
+        """Require `start_radius` for the 'local' start and `trial_step` < `max_step`.
+
+        Also refuse `local_system` together with `eam_force_crop`.
+        """
         if self.start == "local" and self.start_radius is None:
             raise ValueError("start_radius is required when start is 'local'")
         if not self.trial_step < self.max_step:
             raise ValueError("trial_step must be smaller than max_step")
+        if self.local_system and self.eam_force_crop:
+            raise ValueError("local_system cannot be combined with eam_force_crop")
         return self
 
 
@@ -1741,10 +1768,9 @@ class Config(BaseModel):
                 )
             elif self.dimer.reuse_neighbor_list:
                 validate_dimer_neighbor_reuse(search_pair_style(self.lammps))
-            if self.dimer.eam_force_crop:
-                validate_dimer_eam_style(
-                    search_pair_style(self.lammps), "eam_force_crop"
-                )
+            for option in ("eam_force_crop", "local_system"):
+                if getattr(self.dimer, option):
+                    validate_dimer_eam_style(search_pair_style(self.lammps), option)
         return self
 
     @model_validator(mode="after")

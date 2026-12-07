@@ -238,6 +238,113 @@ def _cropped_query(
     return evaluate
 
 
+class LeftActiveVolume(Exception):
+    """A movable atom moved past the local system's margin; the search ends."""
+
+
+def read_force_cutoff(engine: LammpsEngine, species: Sequence[str]) -> float:
+    """Return the largest force cutoff of the potential, read once on a small system.
+
+    As HTST reads it: one atom per species, 3 Å apart, in a 40 Å periodic cube,
+    with a zero neighbor skin, so the communication cutoff LAMMPS reports is the
+    largest pair cutoff. ``engine`` must be started and hold no system; it is
+    cleared again afterwards.
+
+    Raises
+    ------
+    RuntimeError
+        If LAMMPS does not report the cutoff.
+
+    """
+    positions = np.full((len(species), 3), 3.0)
+    positions[:, 0] += 3.0 * np.arange(len(species))
+    engine.initialize_system(
+        list(species), positions, Cell(40.0 * np.eye(3)), (True,) * 3, species=species
+    )
+    engine.initialize_potential()
+    engine.command("neighbor 0.0 bin")
+    engine.command("run 0 post no")
+    cutoff = _interaction_bound(engine, reuse=False)
+    engine.command("clear")
+    engine.initialize_parameters()
+    if cutoff is None:
+        raise RuntimeError("local_system: LAMMPS did not report the force cutoff")
+    return cutoff
+
+
+def local_system_atoms(
+    positions: np.ndarray,
+    cell: np.ndarray,
+    pbc: np.ndarray,
+    movable: np.ndarray,
+    centre: np.ndarray,
+    margin: float,
+    cutoff: float,
+) -> tuple[np.ndarray, float]:
+    """Return which atoms form the local system, and how far movable atoms may go.
+
+    The local system is a core-shell sphere around ``centre`` (minimum image on
+    the periodic axes): the core reaches ``margin`` beyond the farthest movable
+    atom, and the shell adds two force cutoffs, so that every atom whose EAM
+    density a movable atom within the core affects keeps all its neighbors.
+
+    Returns
+    -------
+    tuple[np.ndarray, float]
+        The (N,) mask of the local system and the core radius, Å: movable atoms
+        farther than that from ``centre`` leave the region where the local
+        system's forces are those of the full cell.
+
+    """
+    from ..region import CoreShellParams, RegionStrategy
+    from ..utils.geometry import minimum_image
+
+    _, radii = minimum_image(positions[movable] - centre, cell, pbc)
+    reach = float(np.max(radii, initial=0.0)) + margin
+    region = RegionStrategy.create(
+        "core_shell",
+        config=CoreShellParams(
+            center=centre, core_radius=reach, shell_thickness=2 * cutoff
+        ),
+    )
+    return region.contains(positions, cell, pbc), reach
+
+
+def local_system_query(
+    evaluate: ForceQuery,
+    movable: np.ndarray,
+    centre: np.ndarray,
+    reach: float | None,
+    cell: np.ndarray,
+    pbc: np.ndarray,
+) -> ForceQuery:
+    """Wrap a local system's evaluation for one search.
+
+    Energies are relative to the first call, which the dimer core makes at its
+    start. Forces are the local instance's, in local atom order; the core
+    zeroes them on the fixed atoms. With ``reach`` set, a call whose movable
+    atoms are not all within ``reach`` of ``centre`` (minimum image) raises
+    :class:`LeftActiveVolume` instead of evaluating.
+    """
+    from ..utils.geometry import minimum_image
+
+    mobile = np.flatnonzero(movable)
+    start_energy = None
+
+    def query(positions: np.ndarray) -> tuple[float, np.ndarray]:
+        nonlocal start_energy
+        if reach is not None:
+            _, radii = minimum_image(positions[mobile] - centre, cell, pbc)
+            if np.max(radii, initial=0.0) > reach:
+                raise LeftActiveVolume
+        energy, forces = evaluate(positions)
+        if start_energy is None:
+            start_energy = energy
+        return energy - start_energy, forces
+
+    return query
+
+
 def dimer_force_query(
     engine: LammpsEngine,
     types: Sequence[str] | np.ndarray,

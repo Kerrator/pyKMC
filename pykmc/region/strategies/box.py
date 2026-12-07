@@ -60,12 +60,15 @@ class Box(RegionStrategy):
         self.config = config
 
     def contains(
-        self, positions: np.ndarray, cell: np.ndarray | None = None
+        self,
+        positions: np.ndarray,
+        cell: np.ndarray | None = None,
+        pbc: bool | Sequence[bool] | np.ndarray = True,
     ) -> np.ndarray:
         """Return True for positions inside the box."""
         positions = np.asarray(positions, dtype=float)
         if cell is not None:
-            positions = wrap_positions(positions, cell, pbc=True)
+            positions = wrap_positions(positions, cell, pbc=pbc)
         lo = np.asarray(self.config.lo, dtype=float)
         hi = np.asarray(self.config.hi, dtype=float)
         return np.all((positions >= lo) & (positions <= hi), axis=1)

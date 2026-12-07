@@ -620,6 +620,14 @@
   <details><summary>Description</summary>
   Limit dimer force evaluations to the movable atoms and their two EAM interaction shells when the remaining atoms are frozen. Supported for the native eam/alloy and eam/fs pair styles.
   </details>
+- **`local_system`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  Run each dimer search on a local system instead of the full cell: the movable atoms and a fixed shell of two force cutoffs plus `local_system_margin` around them, cut once per search (once per volume with `angle_check`). No full-cell LAMMPS instance is built and no frozen group is used. A search in which a movable atom moves more than the margin beyond the movable atoms' starting radius around the central atom ends with `left_active_volume`. Search energies are relative to the starting minimum (0 at the start), not full-cell totals; barriers are unchanged. Supported for the native eam/alloy and eam/fs pair styles; cannot be combined with `eam_force_crop`.
+  </details>
+- **`local_system_margin`** : `float`, default = `0.5`
+  <details><summary>Description</summary>
+  With `local_system`, how far (in Angstrom) a movable atom may move beyond the movable atoms' starting radius around the central atom before the search ends with `left_active_volume`. The local system's fixed shell is widened by the same amount.
+  </details>
 
 ---
 
