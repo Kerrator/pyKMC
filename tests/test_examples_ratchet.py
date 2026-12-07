@@ -593,7 +593,9 @@ def test_update_says_when_it_shrinks_a_larger_pool(
 
 
 @pytest.mark.parametrize(
-    "mode", [[], ["--dry-check"], ["--cores", "0-1"]], ids=["check", "dry_check", "cores"]
+    "mode",
+    [[], ["--dry-check"], ["--cores", "0-1"]],
+    ids=["check", "dry_check", "cores"],
 )
 def test_a_broken_optional_library_fails_every_mode(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: list[str]
@@ -611,12 +613,21 @@ def test_a_broken_optional_library_fails_every_mode(
     monkeypatch.setattr(
         ratchet,
         "missing_need",
-        lambda name: ("error", "the library does not load") if name == "rusty" else None,
+        lambda name: (
+            ("error", "the library does not load") if name == "rusty" else None
+        ),
     )
     monkeypatch.setattr(ratchet, "dry_check", lambda names, entries: 0)
     monkeypatch.setattr(ratchet, "packed", lambda names, entries, args: 0)
     monkeypatch.setattr(ratchet, "check", lambda *args: (False, False))
-    argv = ["examples_ratchet.py", *mode, "--keep", str(tmp_path / "runs"), "rusty", "ok"]
+    argv = [
+        "examples_ratchet.py",
+        *mode,
+        "--keep",
+        str(tmp_path / "runs"),
+        "rusty",
+        "ok",
+    ]
     monkeypatch.setattr(ratchet.sys, "argv", argv)
 
     assert ratchet.main() == 1
@@ -1337,6 +1348,7 @@ def test_a_majority_holds_more_than_half_the_runs(
     else:
         assert [o["kept"] for o in entry["observations"]] == kept
         assert entry["runs"] == 3
+
 
 @pytest.mark.parametrize(
     ("value", "places", "expected"),

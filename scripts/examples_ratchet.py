@@ -2218,7 +2218,11 @@ def main() -> int:
         )
         return 2
     if args.dry_check or args.cores:
-        code = dry_check(names, entries) if args.dry_check else packed(names, entries, args)
+        code = (
+            dry_check(names, entries)
+            if args.dry_check
+            else packed(names, entries, args)
+        )
         return 1 if broken else code
 
     scratch = args.keep or Path(tempfile.mkdtemp(prefix="pykmc-examples-"))
