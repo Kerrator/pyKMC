@@ -329,6 +329,10 @@ class TestDimerSearchSerial:
             (True, False, "eam_force_crop"),
             (True, True, "eam_force_crop"),
             (True, True, "local_system"),
+            (True, False, "local_system+rust"),
+            (False, False, "rust"),
+            (True, True, "local_system+rust"),
+            (True, False, "local_system+rust_mismatch"),
         ],
     )
     def test_eam_crop_matches_full_forces_and_recovers_outside_guard(
@@ -338,11 +342,33 @@ class TestDimerSearchSerial:
 
         ``eam_force_crop`` falls back to the full cell. ``local_system`` gives
         the core a cut of the cell, never builds a full-cell instance, and ends
-        the search with ``left_active_volume``.
+        the search with ``left_active_volume``. With ``force_backend = rust``
+        the core's forces come from the Rust evaluator on the same atoms (no
+        LAMMPS call after the state's check) and are LAMMPS's; on the slab
+        (not fully periodic) and when Rust fails the check, from LAMMPS.
+
+        Gap: no ratchet entry runs the dimer on the Rust backend, and its
+        fallback is only reached on a cell or a result the examples never give.
         """
         from pathlib import Path
 
         from ase.build import bulk
+
+        from pykmc.engine import rust_eam
+
+        backend = "rust" if "rust" in key else "lammps"
+        uses_rust = backend == "rust" and not slab and "mismatch" not in key
+        if backend == "rust" and not slab and not rust_eam.library_path().is_file():
+            pytest.skip("needs the Rust EAM library, built with PYKMC_BUILD_RUST_EAM=1")
+        if "mismatch" in key:
+            call = rust_eam.FixedBackgroundEAM.__call__
+
+            def skewed(instance, x):
+                energy, forces = call(instance, x)
+                return energy, forces + 1e-3 * instance.mask[:, None]
+
+            monkeypatch.setattr(rust_eam.FixedBackgroundEAM, "__call__", skewed)
+        local = key.startswith("local_system")
 
         atoms = bulk("Ni", "fcc", a=3.524, cubic=True).repeat([8, 8, 8])
         positions = atoms.positions + SHIFT
@@ -424,7 +450,9 @@ class TestDimerSearchSerial:
             reference = engine.get_energy_and_forces(full)[0]
 
             def check():
+                calls = len(query_sizes)
                 energy, forces = evaluate(probe)
+                assert (len(query_sizes) == calls) == uses_rust
                 full[kept] = probe
                 expected_energy, expected_forces = engine.get_energy_and_forces(full)
                 # Energies are relative to the start; forces are the full cell's.
@@ -443,20 +471,45 @@ class TestDimerSearchSerial:
             check()
             raise AssertionError("the query evaluated past the margin")
 
-        core = check_local if key == "local_system" else check_frames
+        def check_rust(start, cell, pbc, mask, centre, seed, evaluate, **kwargs):
+            # The full cell on Rust: absolute energies, no LAMMPS call.
+            probe = start.copy()
+            for shift in (0.0, -0.05):
+                probe[centre, 0] += shift
+                calls = len(query_sizes)
+                energy, forces = evaluate(probe)
+                assert len(query_sizes) == calls
+                expected_energy, expected_forces = engine.get_energy_and_forces(probe)
+                np.testing.assert_allclose(energy, expected_energy, atol=1e-8, rtol=0)
+                np.testing.assert_allclose(
+                    forces[mask], expected_forces[mask], atol=1e-9, rtol=0
+                )
+                np.testing.assert_array_equal(forces[~mask], 0.0)
+
+        if local:
+            core = check_local
+        elif key == "rust":
+            core = check_rust
+        else:
+            core = check_frames
+        options = {"reuse_neighbor_list": reuse, "force_backend": backend}
+        if local:
+            options["local_system"] = True
+        elif backend == "lammps":
+            options[key] = True
         monkeypatch.setattr("pykmc.engine.dimer_search.run_dimer", core)
         try:
-            for seed in (1,) if key == "local_system" else (1, 2):
+            for seed in (1,) if local or backend == "rust" else (1, 2):
                 result = _search(
                     engine,
                     system,
                     seed=seed,
                     movable=[central],
-                    options={key: True, "reuse_neighbor_list": reuse},
+                    options=options,
                 )
         finally:
             _close(engine)
-        if key == "local_system":
+        if local:
             assert result.reason == "left_active_volume" and not result.success
             assert result.force_calls_total == 3 and result.e_start == 0.0
             # No full-cell instance: every query ran on the cut.

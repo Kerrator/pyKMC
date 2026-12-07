@@ -520,6 +520,19 @@ class DimerConfig(BaseModel):
         "the native eam/alloy and eam/fs pair styles; cannot be combined with "
         "`eam_force_crop`.",
     )
+    force_backend: Literal["lammps", "rust"] = Field(
+        default="lammps",
+        description="Where the dimer's force calls go: 'lammps' (the default) or "
+        "'rust', the EAM evaluator of `[EventSearch] py_artn_force_backend`, built at "
+        "install time with PYKMC_BUILD_RUST_EAM=1, on the same atoms (the local system "
+        "with `local_system`, else the full cell with the frozen atoms as its fixed "
+        "background). LAMMPS stays the fallback: where the library is not built, the "
+        "pair style is not `eam/alloy` or single-element `eam/fs`, or the cell is not "
+        "fully periodic and orthorhombic, the search runs on LAMMPS and a warning says "
+        "why. On the first configuration of each state a worker sees, one LAMMPS call "
+        "checks Rust's energy and forces; if they differ, that state's searches on the "
+        "worker run on LAMMPS. Cannot be combined with `eam_force_crop`.",
+    )
     local_system_margin: float = Field(
         default=0.5,
         gt=0,
@@ -534,7 +547,8 @@ class DimerConfig(BaseModel):
     def check_start_and_steps(self) -> "DimerConfig":
         """Require `start_radius` for the 'local' start and `trial_step` < `max_step`.
 
-        Also refuse `local_system` together with `eam_force_crop`.
+        Also refuse `local_system` or `force_backend = rust` together with
+        `eam_force_crop`.
         """
         if self.start == "local" and self.start_radius is None:
             raise ValueError("start_radius is required when start is 'local'")
@@ -542,6 +556,10 @@ class DimerConfig(BaseModel):
             raise ValueError("trial_step must be smaller than max_step")
         if self.local_system and self.eam_force_crop:
             raise ValueError("local_system cannot be combined with eam_force_crop")
+        if self.force_backend == "rust" and self.eam_force_crop:
+            raise ValueError(
+                "force_backend = rust cannot be combined with eam_force_crop"
+            )
         return self
 
 

@@ -53,6 +53,7 @@ def test_dimer_algorithm_options_match_the_core_keywords_and_defaults() -> None:
     assert section.pop("eam_force_crop") is False
     assert section.pop("local_system") is False
     assert section.pop("local_system_margin") == 0.5
+    assert section.pop("force_backend") == "lammps"
     for name, value in section.items():
         assert name in keywords
         if name != "start_radius":

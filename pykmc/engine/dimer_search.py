@@ -18,11 +18,23 @@ the full cell: the movable atoms and a fixed shell of two force cutoffs and a
 margin around them, cut once per job (one search, or one volume's searches
 with ``angle_check``). The dimer core runs on the local system with the same
 movable atoms, and its result is written back into full-cell arrays once.
+
+With the worker option ``force_backend = "rust"`` the search's force calls go
+to the Rust EAM evaluator (:mod:`pykmc.engine.rust_eam`) instead, on the same
+atoms: the local system, or the full cell with the frozen atoms held as its
+fixed background. LAMMPS stays the fallback and the check. Where the evaluator
+cannot be built (library not built, pair style or cell not supported) the
+search runs on LAMMPS and a warning says why. On the first configuration of
+each state a worker sees, one LAMMPS call checks Rust's energy and forces
+(:func:`~pykmc.engine.dimer_forces.rust_force_mismatch`); if they differ,
+that worker's searches of the state run on LAMMPS and the mismatch is logged.
 """
 
 from __future__ import annotations
 
-from contextlib import ExitStack
+import hashlib
+import logging
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional
 
@@ -46,6 +58,8 @@ from .dimer_forces import (
     local_system_atoms,
     local_system_query,
     read_force_cutoff,
+    rust_evaluator,
+    rust_force_mismatch,
 )
 
 if TYPE_CHECKING:
@@ -58,6 +72,7 @@ _FROZEN_GROUP = "g_dimer_frozen"
 _FROZEN_FIX = "f_dimer_frozen"
 # Reason of a local-system search ended by a movable atom past the margin.
 LEFT_ACTIVE_VOLUME = "left_active_volume"
+_LOG = logging.getLogger(__name__)
 
 
 def _movable_mask(movable: list[int] | np.ndarray, n_atoms: int) -> np.ndarray:
@@ -79,6 +94,31 @@ def _movable_mask(movable: list[int] | np.ndarray, n_atoms: int) -> np.ndarray:
     mask = np.zeros(n_atoms, dtype=bool)
     mask[movable] = True
     return mask
+
+
+def _pop_force_backend(options: dict[str, Any]) -> str:
+    """Pop the worker option ``force_backend`` (``"lammps"`` or ``"rust"``).
+
+    Raises
+    ------
+    ValueError
+        If it is neither, or ``"rust"`` is asked with ``eam_force_crop``.
+
+    """
+    backend = options.pop("force_backend", "lammps")
+    if backend not in ("lammps", "rust"):
+        raise ValueError(f"Unknown dimer force backend {backend!r}")
+    if backend == "rust" and options.get("eam_force_crop", False):
+        raise ValueError("force_backend = rust cannot be combined with eam_force_crop")
+    return backend
+
+
+def _state_digest(positions: np.ndarray, cell: np.ndarray) -> bytes:
+    """Return a digest of a state's starting positions and cell."""
+    digest = hashlib.blake2b(digest_size=16)
+    digest.update(np.ascontiguousarray(positions, dtype=float).tobytes())
+    digest.update(np.ascontiguousarray(cell, dtype=float).tobytes())
+    return digest.digest()
 
 
 def _local_system_options(options: dict[str, Any]) -> Optional[float]:
@@ -123,6 +163,7 @@ class _LocalJob:
     centre: np.ndarray
     reach: Optional[float]
     full_start: np.ndarray
+    rust: Any = None
 
     def expand(self, result: DimerResult) -> DimerResult:
         """Write the result's positions and mode into full-cell arrays."""
@@ -169,6 +210,10 @@ class DimerSearchExtension(EngineExtension):
         self._force_engine_system: Optional[tuple] = None
         # (species, force cutoff in Å) for the local system, read once.
         self._force_cutoff: Optional[tuple[tuple[str, ...], float]] = None
+        # (digest of the state, mismatch reason or None) of the last Rust check.
+        self._rust_check: Optional[tuple[bytes, Optional[str]]] = None
+        #: One record per Rust force check and fallback, in order.
+        self.force_backend_log: list[dict[str, Any]] = []
 
     def dimer_search(
         self,
@@ -216,6 +261,9 @@ class DimerSearchExtension(EngineExtension):
             module docstring; default False), and ``local_system_margin``
             (Å, default 0.5) is how far beyond the movable atoms' starting
             radius around ``central_atom`` a movable atom may move.
+            ``force_backend`` (``"lammps"``, the default, or ``"rust"``) is
+            where the force calls go (see the module docstring); ``"rust"``
+            cannot be combined with ``eam_force_crop``.
 
         Returns
         -------
@@ -381,12 +429,14 @@ class DimerSearchExtension(EngineExtension):
             raise ValueError("reuse_neighbor_list must be a boolean")
         if reuse:
             validate_dimer_neighbor_reuse(search_pair_style(self.engine.config))
+        backend = _pop_force_backend(options)
         if options.pop("eam_force_crop", False):
             raise ValueError("local_system cannot be combined with eam_force_crop")
         validate_dimer_eam_style(search_pair_style(self.engine.config), "local_system")
+        job = None
         try:
             job = self._local_job(
-                positions, types, cell, pbc, mask, starts, margin, bool(reuse)
+                positions, types, cell, pbc, mask, starts, margin, bool(reuse), backend
             )
 
             def search(
@@ -404,6 +454,9 @@ class DimerSearchExtension(EngineExtension):
         except BaseException:
             self._drop_dedicated_engine()
             raise
+        finally:
+            if job is not None and job.rust is not None:
+                job.rust.close()
 
     def _local_job(
         self,
@@ -415,11 +468,14 @@ class DimerSearchExtension(EngineExtension):
         starts: list[tuple[int, int]],
         margin: float,
         reuse: bool,
+        backend: str = "lammps",
     ) -> _LocalJob:
         """Cut this job's local system and load it into the serial instance.
 
         Centred on the first start's central atom; every start's central atom
-        is kept, so a ``local`` start can be drawn around it.
+        is kept, so a ``local`` start can be drawn around it. With ``backend``
+        ``"rust"`` the job also gets the Rust evaluator of the local system,
+        unless it cannot be built or fails the state's check.
         """
         from .lammps import LammpsEngine
 
@@ -464,6 +520,19 @@ class DimerSearchExtension(EngineExtension):
         force_engine.initialize_potential()
         if reuse:
             configure_neighbor_reuse(force_engine)
+        rust = None
+        if backend == "rust":
+            start = _wrap(local_positions, lattice, pbc)
+            rust = self._rust_query(
+                positions,
+                lattice,
+                pbc,
+                types[ids],
+                mask[ids],
+                list(species),
+                start,
+                lambda: force_engine.get_energy_and_forces(start),
+            )
         return _LocalJob(
             engine=force_engine,
             reuse=reuse,
@@ -475,17 +544,19 @@ class DimerSearchExtension(EngineExtension):
             centre=centre,
             reach=None if whole else reach,
             full_start=positions,
+            rust=rust,
         )
 
     def _local_search(
         self, job: _LocalJob, central_atom: int, seed: int, options: Mapping[str, Any]
     ) -> DimerResult:
         """Run one dimer search on the job's local system; return full-cell arrays."""
-        evaluate = (
-            _EAMForceEvaluator(job.engine, Cell(job.cell), job.pbc)
-            if job.reuse
-            else job.engine.get_energy_and_forces
-        )
+        if job.rust is not None:
+            evaluate = job.rust
+        elif job.reuse:
+            evaluate = _EAMForceEvaluator(job.engine, Cell(job.cell), job.pbc)
+        else:
+            evaluate = job.engine.get_energy_and_forces
         query = local_system_query(
             evaluate, job.mask, job.centre, job.reach, job.cell, job.pbc
         )
@@ -557,6 +628,7 @@ class DimerSearchExtension(EngineExtension):
             raise ValueError("reuse_neighbor_list must be a boolean")
         if reuse:
             validate_dimer_neighbor_reuse(search_pair_style(self.engine.config))
+        backend = _pop_force_backend(search_options)
         crop = search_options.pop("eam_force_crop", False)
         if not isinstance(crop, (bool, np.bool_)):
             raise ValueError("eam_force_crop must be a boolean")
@@ -564,6 +636,20 @@ class DimerSearchExtension(EngineExtension):
             validate_dimer_eam_style(
                 search_pair_style(self.engine.config), "eam_force_crop"
             )
+        if backend == "rust":
+            rust = self._full_cell_rust(positions, types, cell, pbc, mask, reuse)
+            if rust is not None:
+                with closing(rust):
+                    return core(
+                        positions,
+                        np.array(cell),
+                        pbc,
+                        mask,
+                        central_atom,
+                        seed,
+                        rust,
+                        **search_options,
+                    )
         try:
             force_engine = self._dedicated_engine(types, positions, cell, pbc, reuse)
             if frozen.size:
@@ -613,6 +699,99 @@ class DimerSearchExtension(EngineExtension):
             self._drop_dedicated_engine()
             raise
         return result
+
+    def _full_cell_rust(
+        self,
+        positions: np.ndarray,
+        types: list[str] | np.ndarray,
+        cell: Cell,
+        pbc: np.ndarray,
+        mask: np.ndarray,
+        reuse: bool,
+    ) -> Any:
+        """Return the full-cell Rust evaluator for one search, or None for LAMMPS.
+
+        The state's check, when it is due, is one full-cell call on the serial
+        instance; an error from LAMMPS drops the instance and is raised.
+        """
+        lattice = np.array(cell)
+        types = np.asarray(types)
+        start = _wrap(positions, lattice, pbc)
+
+        def lammps() -> tuple[float, np.ndarray]:
+            try:
+                engine = self._dedicated_engine(types, positions, cell, pbc, reuse)
+                return engine.get_energy_and_forces(start)
+            except BaseException:
+                self._drop_dedicated_engine()
+                raise
+
+        return self._rust_query(
+            positions,
+            lattice,
+            pbc,
+            types,
+            mask,
+            sorted({str(t) for t in types}),
+            start,
+            lammps,
+        )
+
+    def _rust_query(
+        self,
+        state: np.ndarray,
+        cell: np.ndarray,
+        pbc: np.ndarray,
+        types: np.ndarray,
+        mask: np.ndarray,
+        species: list[str],
+        start: np.ndarray,
+        lammps: Callable[[], tuple[float, np.ndarray]],
+    ) -> Any:
+        """Return the Rust evaluator of these atoms, or None where LAMMPS is used.
+
+        ``state`` (full-cell starting positions) and ``cell`` identify the
+        state; ``start`` is the evaluated atoms' starting geometry and
+        ``lammps`` returns LAMMPS's energy and forces there. The first call of
+        a state runs the check; its verdict holds for the state's later
+        searches on this worker. Every fallback is logged.
+        """
+        rust, reason = rust_evaluator(
+            self.engine.config, cell, pbc, types, mask, species
+        )
+        if rust is None:
+            self._record("unavailable", reason)
+            return None
+        digest = _state_digest(state, cell)
+        if self._rust_check is None or self._rust_check[0] != digest:
+            try:
+                reason, d_energy, d_force = rust_force_mismatch(
+                    rust, lammps(), start, mask
+                )
+            except BaseException:
+                rust.close()
+                raise
+            self._rust_check = (digest, reason)
+            self.force_backend_log.append(
+                {
+                    "event": "check",
+                    "atoms": len(start),
+                    "energy_diff": d_energy,
+                    "force_diff": d_force,
+                    "passed": reason is None,
+                }
+            )
+        reason = self._rust_check[1]
+        if reason is not None:
+            rust.close()
+            self._record("mismatch", reason)
+            return None
+        return rust
+
+    def _record(self, event: str, reason: Optional[str]) -> None:
+        """Log and record why a search falls back to LAMMPS."""
+        _LOG.warning("dimer force_backend = rust: using LAMMPS (%s): %s", event, reason)
+        self.force_backend_log.append({"event": event, "reason": reason})
 
     def _dedicated_engine(
         self,

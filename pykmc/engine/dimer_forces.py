@@ -7,7 +7,7 @@ from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Optional
 
 import numpy as np
 from ase.cell import Cell
@@ -19,6 +19,11 @@ if TYPE_CHECKING:
 
 ForceQuery = Callable[[np.ndarray], tuple[float, np.ndarray]]
 _NEIGHBOR_SKIN = 0.5  # Å
+#: Force check of the Rust backend against LAMMPS: largest energy difference per
+#: atom of the evaluated system (eV) and largest force component difference on
+#: the movable atoms (eV/Å).
+RUST_CHECK_ENERGY_PER_ATOM = 1e-8
+RUST_CHECK_FORCE = 1e-6
 
 
 class _EAMForceEvaluator:
@@ -389,3 +394,68 @@ def dimer_force_query(
         return query(positions)
 
     return evaluate
+
+
+def rust_evaluator(
+    lammps_config: Any,
+    cell: np.ndarray,
+    pbc: np.ndarray,
+    types: Sequence[str] | np.ndarray,
+    movable: np.ndarray,
+    species: Sequence[str],
+) -> tuple[Any, Optional[str]]:
+    """Build the Rust EAM evaluator of the search potential, or say why it cannot.
+
+    Returns
+    -------
+    tuple
+        The :class:`~pykmc.engine.rust_eam.FixedBackgroundEAM` on ``types`` in
+        ``cell`` with forces on ``movable``, and None; or None and the reason
+        (the library is not built, the pair style or potential is one it does
+        not support, or the cell is not fully periodic and orthorhombic with
+        the cutoff plus skin under half its shortest length).
+
+    """
+    from .rust_eam import FixedBackgroundEAM
+
+    try:
+        evaluator = FixedBackgroundEAM.from_config(
+            lammps_config, cell, pbc, types, movable, species=list(species)
+        )
+    except (RuntimeError, ValueError) as err:
+        return None, str(err)
+    return evaluator, None
+
+
+def rust_force_mismatch(
+    rust: ForceQuery,
+    lammps: tuple[float, np.ndarray],
+    positions: np.ndarray,
+    movable: np.ndarray,
+) -> tuple[Optional[str], float, float]:
+    """Compare Rust's energy and movable-atom forces at ``positions`` with LAMMPS's.
+
+    Returns
+    -------
+    tuple
+        None when both are within :data:`RUST_CHECK_ENERGY_PER_ATOM` (times the
+        atom count) and :data:`RUST_CHECK_FORCE`, else the reason; then the
+        absolute energy difference (eV) and the largest force component
+        difference on the movable atoms (eV/Å).
+
+    """
+    energy, forces = rust(positions)
+    reference_energy, reference_forces = lammps
+    d_energy = abs(float(energy) - float(reference_energy))
+    d_force = float(
+        np.max(np.abs(forces[movable] - reference_forces[movable]), initial=0.0)
+    )
+    limit = RUST_CHECK_ENERGY_PER_ATOM * len(positions)
+    if not (d_energy <= limit and d_force <= RUST_CHECK_FORCE):
+        return (
+            f"Rust and LAMMPS differ by {d_energy:.3g} eV (limit {limit:.3g}) and "
+            f"{d_force:.3g} eV/A (limit {RUST_CHECK_FORCE:g})",
+            d_energy,
+            d_force,
+        )
+    return None, d_energy, d_force
