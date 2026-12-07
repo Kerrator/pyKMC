@@ -274,8 +274,8 @@ class HTSTStrategy(RateConstantStrategy):
             indices=region.indices,
             invert=region.side == "outside",
         )
-        mask = frozen.mask(self._system.positions, self._system.types)
-        return np.flatnonzero(mask).astype(np.int64)
+        inside = frozen.compute(self._system.positions, self._system.types)
+        return np.asarray(inside.select("inside"), dtype=np.int64)
 
     def _jobs(
         self, events: list[list[RateRequest]]

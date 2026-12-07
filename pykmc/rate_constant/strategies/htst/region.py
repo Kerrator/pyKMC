@@ -75,7 +75,9 @@ def build_region(
         region = Region.create(
             "sphere", config=SphereParams(center_atom=center_index, radius=radius)
         )
-        return np.asarray(region.select(positions, cell=cell), dtype=np.int64)
+        return np.asarray(
+            region.compute(positions, cell=cell).select("inside"), dtype=np.int64
+        )
 
     present = sphere(r_present)
     displaced = np.searchsorted(present, sphere(r_displaced)).astype(np.int64)
