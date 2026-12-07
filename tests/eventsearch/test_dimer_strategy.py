@@ -26,6 +26,7 @@ from pykmc.initializer import Initializer
 from pykmc.kmc import KMC
 from pykmc.result import SEARCH_DETAIL_FIELDS, ErrorType
 from pykmc.search_rules import move_atom
+from ..conftest import make_rate_constant
 
 INPUT = Path(__file__).parents[1] / "data" / "input.in"
 CELL = np.diag([10.0, 10.0, 10.0])
@@ -706,7 +707,7 @@ def test_only_first_order_saddles_reach_the_catalogue(
     search._cell = cell
     search.system = System(types=types, positions=start, cell=cell, pbc=pbc)
     search.results = [dimer_search_result(raw, request, delr_threshold=0.5)]
-    table = ReferenceEventTable(config)
+    table = ReferenceEventTable(config, make_rate_constant(config))
     table.add_events(search.get_successes_results())
 
     barriers = list(table.table["energy_barrier"]) if not table.table.empty else []

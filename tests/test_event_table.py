@@ -24,6 +24,8 @@ from pykmc.result import (
 )
 from pykmc.search_rules import move_atom
 
+from .conftest import make_rate_constant
+
 
 def _build_trivial_series(
     config: Config, system: System
@@ -33,7 +35,7 @@ def _build_trivial_series(
     This exercises the graph/symmetry/type-storage path without going through
     barrier validation, which is unrelated to colouring.
     """
-    table = ReferenceEventTable(config)
+    table = ReferenceEventTable(config, make_rate_constant(config))
     pos = system.positions
     return table._build_event_series(
         min1_positions=pos,
@@ -180,7 +182,7 @@ class TestGreyDedupSpeciesGating:
         types = list(system_binary_fcc.types)
         swapped = ["Fe" if t == "Ni" else "Ni" for t in types]
 
-        table = ReferenceEventTable(config)
+        table = ReferenceEventTable(config, make_rate_constant(config))
         fwd, _ = table._build_event_series(
             min1_positions=pos,
             saddle_positions=pos,
@@ -242,7 +244,7 @@ class TestGreyDedupSpeciesGating:
         types = list(system_binary_fcc.types)
         swapped = ["Fe" if t == "Ni" else "Ni" for t in types]
 
-        table = ReferenceEventTable(config)
+        table = ReferenceEventTable(config, make_rate_constant(config))
         fwd, _ = table._build_event_series(
             min1_positions=pos,
             saddle_positions=pos,
@@ -308,7 +310,9 @@ def test_translated_saddle_is_a_duplicate(
     """Real IRA registers a translated saddle with the same topology and nearby barrier."""
     pytest.importorskip("ira_mod")
     config_system_single_type.psr.matching_score_thr = 0.3
-    table = ReferenceEventTable(config_system_single_type)
+    table = ReferenceEventTable(
+        config_system_single_type, make_rate_constant(config_system_single_type)
+    )
     table.table = pd.DataFrame([recorded_saddle_row])
     candidate = recorded_saddle_row.copy()
     candidate["saddle_positions"] = candidate.saddle_positions + [3.0, -1.0, 2.0]
@@ -325,7 +329,9 @@ def test_rejected_registration_with_same_topology_is_a_new_event(
 ) -> None:
     """A failed match between the supplied saddles leaves a distinct event."""
     config_system_single_type.psr.matching_score_thr = 0.3
-    table = ReferenceEventTable(config_system_single_type)
+    table = ReferenceEventTable(
+        config_system_single_type, make_rate_constant(config_system_single_type)
+    )
     table.table = pd.DataFrame([recorded_saddle_row])
     candidate = recorded_saddle_row.copy()
     candidate["saddle_positions"] = np.roll(candidate.saddle_positions, 1, axis=0)
@@ -450,7 +456,7 @@ class TestBackwardEventKey:
         start, saddle, end, x, y, types, (dEf, dEb) = getattr(self, event)(
             system_binary_fcc
         )
-        table = ReferenceEventTable(config)
+        table = ReferenceEventTable(config, make_rate_constant(config))
 
         from_start = self._search(
             system_binary_fcc, start, saddle, end, x, (dEf, dEb), types
@@ -496,7 +502,7 @@ class TestBackwardEventKey:
         if thr is not None:
             config.eventsearch.self_reverse_energy_thr = thr
         start, saddle, end, x, y, types = self._shift(system_binary_fcc)
-        table = ReferenceEventTable(config)
+        table = ReferenceEventTable(config, make_rate_constant(config))
 
         out = self._search(system_binary_fcc, start, saddle, end, x, barriers, types)
         first = table.add_events([out])[0]
@@ -527,7 +533,9 @@ class TestBackwardEventKey:
         start, saddle, end, x, y, types, barriers = self._concerted(system_binary_fcc)
         out = self._search(system_binary_fcc, start, saddle, end, x, barriers, types)
 
-        fwd, bwd = ReferenceEventTable(config)._build_event_series(
+        fwd, bwd = ReferenceEventTable(
+            config, make_rate_constant(config)
+        )._build_event_series(
             min1_positions=out.min1_positions,
             saddle_positions=out.saddle_positions,
             min2_positions=out.min2_positions,
@@ -670,7 +678,8 @@ class TestActiveAddEventsRateConstant:
     ) -> None:
         """The rate uses the reference prefactor and the active barrier's Boltzmann factor."""
         config = config_system_single_type
-        reference_table = ReferenceEventTable(config)
+        rate_constant = make_rate_constant(config)
+        reference_table = ReferenceEventTable(config, rate_constant)
         reference_table.table = pd.DataFrame({"idx_ref": [0, 1], "k_pref": [2.0, 4.0]})
         events = [
             EventRefinementOutput(
@@ -684,7 +693,7 @@ class TestActiveAddEventsRateConstant:
             for dE, num_reference_event in ((0.5, 1), (0.3, 0))
         ]
 
-        active_table = ActiveEventTable(config)
+        active_table = ActiveEventTable(config, rate_constant)
         active_table.add_events(events, reference_table)
 
         kT = constants.KB * config.rateconstant.T
@@ -730,7 +739,7 @@ class TestSearchDetailsDoNotReachTheTable:
 
         tables = []
         for ev in (event(), detailed):
-            table = ReferenceEventTable(config)
+            table = ReferenceEventTable(config, make_rate_constant(config))
             results = table.add_events([ev])
             assert [r.is_ok() for r in results] == [True]
             tables.append(table.table)
@@ -790,7 +799,9 @@ def test_event_series_matches_full_system_neighbors_list(
     assert len(set(ids)) == 3
     assert sorted(forward) != sorted(backward)
 
-    fwd, bwd = ReferenceEventTable(config)._build_event_series(
+    fwd, bwd = ReferenceEventTable(
+        config, make_rate_constant(config)
+    )._build_event_series(
         min1_positions=min1,
         saddle_positions=saddle,
         min2_positions=min2,

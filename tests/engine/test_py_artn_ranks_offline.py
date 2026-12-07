@@ -22,6 +22,7 @@ from pykmc.eventsearch import EventSearch
 from pykmc.utils.geometry import translate
 from tests.eventsearch.test_dimer_strategy import _raw
 from tests.test_dimer import NO_PBC, OPEN_CELL, curved_valley, valley_start
+from tests.conftest import make_rate_constant
 
 
 class ThreadComm:
@@ -558,7 +559,7 @@ def test_assembled_periodic_endpoints_reach_the_catalogue(
     manager.submit.return_value = future
     search = EventSearch.create("py_artn", config=config)
     search.execute([mover], system, manager, Mock())
-    table = ReferenceEventTable(config)
+    table = ReferenceEventTable(config, make_rate_constant(config))
     (added,) = table.add_events(search.get_successes_results())
     assert added.is_ok()
     row = table.table.iloc[0]
