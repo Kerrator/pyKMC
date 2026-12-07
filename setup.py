@@ -53,8 +53,18 @@ class BuildRustEAM(build_ext):
     """Build each requested crate with Cargo; ctypes loads the library, not import."""
 
     def get_ext_filename(self, fullname: str) -> str:
-        """Place the library in the package directory under its Cargo name."""
-        return os.path.join(*fullname.split(".")[:-1], CRATES[fullname][1])
+        """Place the library in the package directory under its Cargo name.
+
+        build_ext passes the full extension name or only its last part
+        (get_ext_fullpath), so the crate is found by the last part.
+        """
+        *package, name = fullname.split(".")
+        (library,) = [
+            library
+            for key, (_, library, _, _) in CRATES.items()
+            if key.split(".")[-1] == name
+        ]
+        return os.path.join(*package, library)
 
     def build_extension(self, ext: Extension) -> None:
         """Run ``cargo build --release`` and copy the library next to the package."""
