@@ -36,6 +36,7 @@ nav:
       - Best Practices: best_practices.md
       - HTST prefactors: htst.md
   - Troubleshooting: troubleshooting.md
+  - Known Issues: known_issues.md
   - KMC Parameters: parameters.md
   - Developer Guide: 
       - Strategy pattern : dev_strategy_pattern.md
