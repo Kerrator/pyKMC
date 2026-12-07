@@ -1,8 +1,28 @@
 {
   "ruff_version": "0.15.4",
+  "sizes": {
+    "pykmc_code_lines": 16838,
+    "pykmc_docstring_lines": 7885,
+    "tests_lines": 26150,
+    "scripts_lines": 2838,
+    "test_functions": 717,
+    "config_keys": 200
+  },
   "counts": {
     "__init__.py": {
       "D104": 1
+    },
+    "benchmarks/atomic_environment/atomic_environment.py": {
+      "ERA001": 2
+    },
+    "benchmarks/minimization/minimization.py": {
+      "ERA001": 1
+    },
+    "benchmarks/point_set_registration/analyse_point_set_registration.py": {
+      "ERA001": 1
+    },
+    "benchmarks/point_set_registration/point_set_registration.py": {
+      "ERA001": 1
     },
     "pykmc/__init__.py": {
       "D104": 1
@@ -12,7 +32,8 @@
     },
     "pykmc/_core/discovery.py": {
       "ANN001": 1,
-      "D413": 1
+      "D413": 1,
+      "PERF203": 1
     },
     "pykmc/_core/registrable.py": {
       "ANN003": 2,
@@ -26,7 +47,8 @@
       "D100": 1,
       "D202": 1,
       "D205": 1,
-      "D212": 1
+      "D212": 1,
+      "PLR0913": 3
     },
     "pykmc/atomic_environment.py": {
       "ANN001": 2,
@@ -38,7 +60,9 @@
       "D410": 1,
       "D411": 1,
       "D413": 1,
-      "D415": 1
+      "D415": 1,
+      "ERA001": 1,
+      "PLR0913": 1
     },
     "pykmc/basins/__init__.py": {
       "D104": 1
@@ -47,6 +71,8 @@
       "ANN001": 24,
       "ANN201": 11,
       "ANN202": 1,
+      "ARG002": 2,
+      "C901": 1,
       "D100": 1,
       "D101": 2,
       "D102": 6,
@@ -56,7 +82,14 @@
       "D400": 6,
       "D401": 1,
       "D403": 4,
-      "D415": 6
+      "D415": 6,
+      "ERA001": 9,
+      "PIE790": 2,
+      "PLR0912": 1,
+      "PLR0913": 3,
+      "PLR0915": 1,
+      "RET505": 3,
+      "SIM103": 1
     },
     "pykmc/basins/connectivity.py": {
       "ANN001": 11,
@@ -66,7 +99,9 @@
       "D212": 6,
       "D400": 1,
       "D413": 10,
-      "D415": 1
+      "D415": 1,
+      "PLR0913": 1,
+      "RET505": 1
     },
     "pykmc/basins/detection.py": {
       "ANN201": 1,
@@ -76,7 +111,10 @@
       "D400": 2,
       "D413": 1,
       "D415": 2,
-      "D417": 1
+      "D417": 1,
+      "ERA001": 1,
+      "PIE790": 1,
+      "RET505": 1
     },
     "pykmc/basins/exit_time_solver.py": {
       "ANN001": 1,
@@ -85,42 +123,60 @@
       "D212": 4,
       "D400": 3,
       "D413": 4,
-      "D415": 3
+      "D415": 3,
+      "RET508": 1
     },
     "pykmc/basins/exploration.py": {
       "D100": 1,
       "D202": 1,
       "D205": 2,
       "D212": 4,
-      "D413": 4
+      "D413": 4,
+      "ERA001": 2,
+      "PIE790": 1
     },
     "pykmc/basins/selection.py": {
       "D100": 1,
       "D202": 5,
       "D212": 6,
       "D412": 1,
-      "D413": 6
+      "D413": 6,
+      "RET504": 1
     },
     "pykmc/basins/utils.py": {
       "D100": 1,
       "D202": 1,
       "D205": 1,
       "D212": 2,
-      "D413": 2
+      "D413": 2,
+      "PLR0913": 2
     },
     "pykmc/bias.py": {
       "ANN001": 8,
+      "ARG002": 5,
       "D102": 3,
-      "D413": 7
+      "D413": 7,
+      "PIE790": 2,
+      "PLR0913": 6
     },
     "pykmc/config.py": {
       "ANN001": 9,
       "ANN201": 1,
       "ANN206": 8,
+      "C901": 2,
       "D102": 8,
       "D400": 1,
       "D401": 1,
-      "D415": 1
+      "D415": 1,
+      "PLR0912": 2,
+      "SIM102": 1
+    },
+    "pykmc/dimer.py": {
+      "C901": 2,
+      "PLR0911": 1,
+      "PLR0912": 1,
+      "PLR0913": 5,
+      "PLR0915": 1
     },
     "pykmc/engine/__init__.py": {
       "D104": 1
@@ -133,16 +189,51 @@
       "D212": 3,
       "D413": 2
     },
+    "pykmc/engine/dimer_forces.py": {
+      "C901": 1,
+      "PLR0913": 4
+    },
+    "pykmc/engine/dimer_search.py": {
+      "BLE001": 1,
+      "PLR0913": 8,
+      "S110": 1,
+      "SIM105": 1
+    },
     "pykmc/engine/lammps.py": {
       "ANN001": 19,
       "ANN002": 1,
       "ANN003": 1,
       "ANN201": 3,
       "ANN202": 1,
+      "C901": 2,
       "D100": 1,
       "D102": 11,
       "D212": 2,
-      "D413": 3
+      "D413": 3,
+      "ERA001": 3,
+      "PLR0912": 1,
+      "PLR0913": 2,
+      "PLR0915": 2,
+      "RET503": 1,
+      "RET505": 3,
+      "SIM105": 1,
+      "SIM118": 1
+    },
+    "pykmc/engine/py_artn_ranks.py": {
+      "ARG002": 3,
+      "C901": 1,
+      "PLR0912": 1,
+      "PLR0913": 3,
+      "PLR0915": 1
+    },
+    "pykmc/engine/py_artn_search.py": {
+      "PLR0913": 9
+    },
+    "pykmc/engine/rust_eam.py": {
+      "ARG005": 1,
+      "C901": 1,
+      "PLR0912": 1,
+      "PLR0913": 2
     },
     "pykmc/environments/__init__.py": {
       "D104": 1
@@ -151,56 +242,104 @@
       "ANN001": 2,
       "ANN201": 4,
       "D103": 4,
-      "D202": 1
+      "D202": 1,
+      "ERA001": 1,
+      "SIM103": 2
     },
     "pykmc/environments/graph_nauty.py": {
-      "D417": 2
+      "D417": 2,
+      "ERA001": 12,
+      "PERF401": 2,
+      "SIM108": 1,
+      "SIM118": 1
+    },
+    "pykmc/event_cache.py": {
+      "C901": 3,
+      "PLR0911": 2,
+      "PLR0912": 2,
+      "PLR0913": 9,
+      "PLR0915": 1
+    },
+    "pykmc/event_recycling.py": {
+      "ARG002": 1
     },
     "pykmc/event_table.py": {
       "ANN001": 1,
+      "C901": 1,
       "D202": 3,
       "D400": 3,
       "D413": 1,
       "D415": 3,
-      "D417": 1
+      "D417": 1,
+      "ERA001": 3,
+      "PERF401": 1,
+      "PLR0911": 1,
+      "PLR0913": 2,
+      "RET504": 1,
+      "RET505": 4
+    },
+    "pykmc/eventsearch/strategies/base.py": {
+      "ARG002": 2
+    },
+    "pykmc/eventsearch/strategies/dimer.py": {
+      "BLE001": 1
     },
     "pykmc/factory.py": {
       "D100": 1,
-      "D413": 1
+      "D413": 1,
+      "PLR0913": 1
+    },
+    "pykmc/force_predictor.py": {
+      "PLR0911": 1
     },
     "pykmc/info_simulation.py": {
       "ANN001": 7,
+      "C901": 1,
       "D202": 2,
       "D400": 2,
-      "D415": 2
+      "D415": 2,
+      "ERA001": 1
     },
     "pykmc/kmc.py": {
       "ANN001": 4,
       "ANN201": 1,
       "ANN202": 2,
+      "C901": 2,
       "D102": 1,
       "D200": 1,
       "D212": 1,
       "D400": 1,
-      "D415": 1
+      "D415": 1,
+      "ERA001": 6,
+      "PLR0911": 1,
+      "PLR0912": 1,
+      "PLR0915": 1,
+      "RET508": 1
     },
     "pykmc/log.py": {
+      "BLE001": 1,
       "D102": 2,
       "D400": 2,
       "D413": 2,
       "D415": 2,
-      "D417": 1
+      "D417": 1,
+      "ERA001": 1,
+      "PLR0913": 1,
+      "RET504": 1,
+      "RET506": 1
     },
     "pykmc/manager/__init__.py": {
       "D104": 1
     },
     "pykmc/manager/factory.py": {
       "D100": 1,
-      "D413": 1
+      "D413": 1,
+      "PLR0913": 1
     },
     "pykmc/manager/manager.py": {
       "ANN003": 4,
       "ANN204": 1,
+      "BLE001": 1,
       "D100": 1,
       "D101": 1,
       "D413": 5
@@ -208,34 +347,54 @@
     "pykmc/manager/session.py": {
       "ANN003": 1,
       "D100": 1,
-      "D102": 4
+      "D102": 4,
+      "RET503": 1
     },
     "pykmc/manager/worker.py": {
       "ANN001": 1,
       "ANN202": 1,
+      "BLE001": 3,
       "D100": 1,
       "D101": 3,
       "D102": 1,
       "D105": 1,
       "D401": 1,
       "D413": 2,
-      "D417": 1
+      "D417": 1,
+      "PLR0913": 1,
+      "S110": 1,
+      "SIM105": 1,
+      "SIM108": 1
+    },
+    "pykmc/neighbors_list.py": {
+      "PIE790": 1
     },
     "pykmc/psr/__init__.py": {
       "D104": 1
     },
     "pykmc/psr/psr.py": {
       "ANN001": 16,
-      "ANN003": 1
+      "ANN003": 1,
+      "PLR0913": 2
     },
     "pykmc/psr/strategies/__init__.py": {
       "D104": 1
     },
     "pykmc/psr/strategies/base.py": {
-      "ANN001": 4
+      "ANN001": 4,
+      "PLR0913": 1
     },
     "pykmc/psr/strategies/ira.py": {
-      "ANN001": 4
+      "ANN001": 4,
+      "BLE001": 1,
+      "PLR0913": 1
+    },
+    "pykmc/py_artn.py": {
+      "ARG001": 1,
+      "C901": 1,
+      "PLR0912": 1,
+      "PLR0913": 5,
+      "PLR0915": 2
     },
     "pykmc/rate_constant/__init__.py": {
       "D104": 1
@@ -246,22 +405,48 @@
     "pykmc/rate_constant/strategies/__init__.py": {
       "D104": 1
     },
+    "pykmc/rate_constant/strategies/htst/__init__.py": {
+      "BLE001": 4,
+      "C901": 1,
+      "PLR0915": 1
+    },
+    "pykmc/rate_constant/strategies/htst/lammps_extension.py": {
+      "BLE001": 3,
+      "C901": 1,
+      "PLR0911": 1,
+      "PLR0912": 1,
+      "PLR0913": 3,
+      "SIM105": 2
+    },
+    "pykmc/rate_constant/strategies/htst/region.py": {
+      "PLR0913": 1
+    },
     "pykmc/reconstruction.py": {
       "ANN001": 7,
       "ANN201": 1,
+      "ARG002": 1,
       "D101": 1,
       "D202": 1,
       "D205": 1,
       "D400": 1,
       "D413": 1,
       "D415": 1,
-      "D417": 1
+      "D417": 1,
+      "ERA001": 5,
+      "PLR0913": 1,
+      "RET505": 2
     },
     "pykmc/refinement.py": {
       "ANN001": 1,
+      "C901": 2,
       "D202": 1,
       "D413": 1,
-      "D417": 2
+      "D417": 2,
+      "ERA001": 1,
+      "PLR0912": 2,
+      "PLR0913": 4,
+      "PLR0915": 2,
+      "RET505": 2
     },
     "pykmc/region/__init__.py": {
       "D104": 1
@@ -276,7 +461,12 @@
       "D210": 1,
       "D400": 3,
       "D413": 1,
-      "D415": 3
+      "D415": 3,
+      "ERA001": 1,
+      "RET505": 1
+    },
+    "pykmc/search_rules.py": {
+      "PLR0913": 2
     },
     "pykmc/utils/__init__.py": {
       "D104": 1
@@ -288,12 +478,44 @@
       "D212": 1,
       "D400": 1,
       "D415": 1,
-      "D419": 3
+      "D419": 3,
+      "RET503": 1,
+      "RET505": 3
     },
     "pykmc/utils/geometry.py": {
       "ANN001": 7,
       "ANN201": 2,
-      "D103": 2
+      "D103": 2,
+      "RET504": 1
+    },
+    "scripts/examples_ratchet.py": {
+      "ARG001": 1,
+      "C901": 9,
+      "PLR0911": 1,
+      "PLR0912": 5,
+      "PLR0913": 2,
+      "PLR0915": 4,
+      "SIM115": 1
+    },
+    "scripts/generate_parameters_doc.py": {
+      "PERF401": 1,
+      "RET505": 2
+    },
+    "utils/analyse/analyse_catalog.py": {
+      "ERA001": 9
+    },
+    "utils/analyse/visualize_results.py": {
+      "PERF401": 1
+    },
+    "utils/generate_initial_configs/NiCo_fcc_monovacancy.py": {
+      "ERA001": 1
+    },
+    "utils/generate_initial_configs/Ni_fcc_bivacancy.py": {
+      "ERA001": 1
+    },
+    "utils/generate_initial_configs/Ni_fcc_interstitial.py": {
+      "PERF401": 2,
+      "PIE808": 3
     }
   }
 }
