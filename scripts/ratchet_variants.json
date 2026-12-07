@@ -686,6 +686,27 @@
       ],
       "record_saddles": true
     },
+    "Fe_bcc_3457at_sia+dimer": {
+      "about": "Three seeded KMC steps on the relaxed Fe self-interstitial with the local-system dimer, DAV and pARTn refinement. Records the catalogued saddle coordinates and dimer search data.",
+      "base": "Fe_bcc_3457at_sia",
+      "set": {
+        "EventSearch": {
+          "style": "dimer"
+        },
+        "pARTn": {
+          "zseed": 1
+        },
+        "Dimer": {
+          "dav": "True",
+          "local_system": "True"
+        }
+      },
+      "seeds": [
+        20261118,
+        20261119
+      ],
+      "record_saddles": true
+    },
     "Fe_bcc_1998at_divacancy+py_artn+event_cache+search+recycle+audit": {
       "about": "Two vacancies in bcc Fe (FeP_mm, eam/fs) with the test settings of the fast Python ARTn stack: Python ARTn search and refinement on the active volume (py_artn_forces = av), the event cache with its defaults plus the search source, audit on, and recycling on. The vacancies start 13.0 A apart, so recycling carries refined rows (RT) between steps and the cache serves hits after step 1. It is the one entry that runs recycling, and recycling together with the cache. Every audited hit must be within 2.5 meV of its fresh refinement.",
       "base": "Fe_bcc_1998at_divacancy",
