@@ -113,11 +113,15 @@ def _pop_force_backend(options: dict[str, Any]) -> str:
     return backend
 
 
-def _state_digest(positions: np.ndarray, cell: np.ndarray) -> bytes:
-    """Return a digest of a state's starting positions and cell."""
+def _state_digest(
+    positions: np.ndarray, types: np.ndarray, cell: np.ndarray, atoms: int
+) -> bytes:
+    """Return a digest of a state: positions, species, cell and checked atom count."""
     digest = hashlib.blake2b(digest_size=16)
     digest.update(np.ascontiguousarray(positions, dtype=float).tobytes())
+    digest.update("\0".join(str(t) for t in types).encode())
     digest.update(np.ascontiguousarray(cell, dtype=float).tobytes())
+    digest.update(int(atoms).to_bytes(8, "little"))
     return digest.digest()
 
 
@@ -524,7 +528,7 @@ class DimerSearchExtension(EngineExtension):
         if backend == "rust":
             start = _wrap(local_positions, lattice, pbc)
             rust = self._rust_query(
-                positions,
+                (positions, types),
                 lattice,
                 pbc,
                 types[ids],
@@ -727,7 +731,7 @@ class DimerSearchExtension(EngineExtension):
                 raise
 
         return self._rust_query(
-            positions,
+            (positions, types),
             lattice,
             pbc,
             types,
@@ -739,7 +743,7 @@ class DimerSearchExtension(EngineExtension):
 
     def _rust_query(
         self,
-        state: np.ndarray,
+        state: tuple[np.ndarray, np.ndarray],
         cell: np.ndarray,
         pbc: np.ndarray,
         types: np.ndarray,
@@ -750,20 +754,26 @@ class DimerSearchExtension(EngineExtension):
     ) -> Any:
         """Return the Rust evaluator of these atoms, or None where LAMMPS is used.
 
-        ``state`` (full-cell starting positions) and ``cell`` identify the
-        state; ``start`` is the evaluated atoms' starting geometry and
-        ``lammps`` returns LAMMPS's energy and forces there. The first call of
-        a state runs the check; its verdict holds for the state's later
-        searches on this worker. Every fallback is logged.
+        ``state`` (full-cell starting positions and species), ``cell`` and the
+        evaluated atom count identify the state; ``start`` is the evaluated
+        atoms' starting geometry and ``lammps`` returns LAMMPS's energy and
+        forces there. The first call of a state on this worker runs the check;
+        its verdict holds for the worker's later searches of the state (each
+        worker checks the states it sees). Every fallback is logged.
         """
+        digest = _state_digest(*state, cell, len(start))
+        known = self._rust_check is not None and self._rust_check[0] == digest
+        if known and self._rust_check[1] is not None:
+            # This state already failed the check here: skip the build.
+            self._record("mismatch", self._rust_check[1])
+            return None
         rust, reason = rust_evaluator(
             self.engine.config, cell, pbc, types, mask, species
         )
         if rust is None:
             self._record("unavailable", reason)
             return None
-        digest = _state_digest(state, cell)
-        if self._rust_check is None or self._rust_check[0] != digest:
+        if not known:
             try:
                 reason, d_energy, d_force = rust_force_mismatch(
                     rust, lammps(), start, mask

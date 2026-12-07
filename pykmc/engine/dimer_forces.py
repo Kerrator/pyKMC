@@ -412,8 +412,8 @@ def rust_evaluator(
         The :class:`~pykmc.engine.rust_eam.FixedBackgroundEAM` on ``types`` in
         ``cell`` with forces on ``movable``, and None; or None and the reason
         (the library is not built, the pair style or potential is one it does
-        not support, or the cell is not fully periodic and orthorhombic with
-        the cutoff plus skin under half its shortest length).
+        not support or cannot read, or the cell is not fully periodic and
+        orthorhombic with the cutoff plus skin under half its shortest length).
 
     """
     from .rust_eam import FixedBackgroundEAM
@@ -422,8 +422,8 @@ def rust_evaluator(
         evaluator = FixedBackgroundEAM.from_config(
             lammps_config, cell, pbc, types, movable, species=list(species)
         )
-    except (RuntimeError, ValueError) as err:
-        return None, str(err)
+    except (OSError, RuntimeError, ValueError) as err:
+        return None, f"{type(err).__name__}: {err}"
     return evaluator, None
 
 

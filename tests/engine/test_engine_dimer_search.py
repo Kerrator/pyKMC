@@ -247,6 +247,33 @@ class TestDimerSearchSerial:
         private = engine._extensions["DimerSearchExtension"]._force_engine
         assert not private.lmp.has_id("fix", "f_dimer_displace")
 
+    @pytest.mark.parametrize("local", [False, True])
+    def test_rust_forces_find_the_lammps_hop(self, engine, vacancy, local):
+        """Rust forces find LAMMPS's hop: barrier within 1e-6 eV, saddle within 1e-5 A.
+
+        Gap: no ratchet entry runs the dimer on the Rust backend.
+        """
+        from pykmc.engine import rust_eam
+
+        if not rust_eam.library_path().is_file():
+            pytest.skip("needs the Rust EAM library, built with PYKMC_BUILD_RUST_EAM=1")
+        options = {**OPTIONS, "dav": True, "local_system": local}
+        movable = _frozen_movable(vacancy)
+        lammps = _search(engine, vacancy, options=options, movable=movable)
+        rust = _search(
+            engine,
+            vacancy,
+            options={**options, "force_backend": "rust"},
+            movable=movable,
+        )
+        assert lammps.success and rust.success
+        barrier = lammps.e_saddle - lammps.e_start
+        assert rust.e_saddle - rust.e_start == pytest.approx(barrier, abs=1e-6)
+        saddle = _minimum_image(
+            rust.saddle_positions - lammps.saddle_positions, vacancy.cell
+        )
+        assert np.abs(saddle).max() < 1e-5
+
     def test_reused_forces_on_rotated_tilted_slab(self, vacancy, monkeypatch):
         """Compare queries across rebuilds, repeated frames and periodic jumps."""
         cell = np.array(vacancy.cell)
@@ -509,6 +536,15 @@ class TestDimerSearchSerial:
                 )
         finally:
             _close(engine)
+        records = engine._extensions["DimerSearchExtension"].force_backend_log
+        if "mismatch" in key:
+            # The check measured the skew and the search fell back.
+            check = records[0]
+            assert not check["passed"]
+            assert check["force_diff"] == pytest.approx(1e-3, rel=1e-3)
+        elif backend == "rust":
+            passed = [r["passed"] for r in records if r["event"] == "check"]
+            assert passed == ([] if slab else [True])
         if local:
             assert result.reason == "left_active_volume" and not result.success
             assert result.force_calls_total == 3 and result.e_start == 0.0

@@ -531,7 +531,8 @@ class DimerConfig(BaseModel):
         "fully periodic and orthorhombic, the search runs on LAMMPS and a warning says "
         "why. On the first configuration of each state a worker sees, one LAMMPS call "
         "checks Rust's energy and forces; if they differ, that state's searches on the "
-        "worker run on LAMMPS. Cannot be combined with `eam_force_crop`.",
+        "worker run on LAMMPS. The LAMMPS-side checks of `local_system` and "
+        "`reuse_neighbor_list` still apply. Cannot be combined with `eam_force_crop`.",
     )
     local_system_margin: float = Field(
         default=0.5,
