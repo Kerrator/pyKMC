@@ -54,7 +54,12 @@ def _bcc_with_two_vacancies() -> tuple[np.ndarray, np.ndarray, list[int], np.nda
     return positions, np.eye(3) * CELLS * A, movers, hop
 
 
-def test_failed_cached_event_is_purged_and_counted() -> None:
+@pytest.mark.parametrize(
+    ("source", "identified"), [(None, False), ("refined", False), ("refined", True)]
+)
+def test_failed_cached_event_is_purged_and_counted(
+    source: str | None, identified: bool
+) -> None:
     """A cached event that fails endpoint validation leaves the cache and is counted.
 
     Before: the event stored at one vacancy is a hit at the lattice-translated
@@ -94,17 +99,29 @@ def test_failed_cached_event_is_purged_and_counted() -> None:
     np.testing.assert_allclose(hit.displacements, [0.5 * hop])
     assert lookup(movers[1], hop * np.array([1.0, 1.0, -1.0])) is None
 
-    cache.execution_failed(reference)
+    cache.execution_failed(reference, source, hit.entry_id if identified else None)
 
     assert lookup(movers[1], hop) is None
     info = cache.take_step_info()
     assert (info["failed_cached"], info["purged"], info["entries"]) == (1, 1, 0)
-    assert not any(key.startswith("failed_cached_") for key in info)
+    by_source = {k: v for k, v in info.items() if k.startswith("failed_cached_")}
+    assert by_source == ({"failed_cached_refined": 1} if source else {})
+    assert info.get("purged_collateral") == (0 if identified else None)
+    assert info.get("purged_unattributed") == (None if identified else 1)
 
 
-@pytest.mark.parametrize("source", ["refined", "search", "reverse", "reverse_hit"])
+@pytest.mark.parametrize(
+    ("source", "replaced"),
+    [
+        ("refined", False),
+        ("search", False),
+        ("reverse", False),
+        ("reverse_hit", False),
+        ("search", True),
+    ],
+)
 def test_failed_cached_row_counts_the_entry_that_served_it(
-    config_Cu, monkeypatch, source
+    config_Cu, monkeypatch, source, replaced
 ) -> None:
     """Failure counts the selected hit's source and purges every entry of its reference.
 
@@ -137,6 +154,11 @@ def test_failed_cached_row_counts_the_entry_that_served_it(
         event.dE_forward = hit.barrier
         events.append(event)
     active = sim.add_active_events(events)
+    if replaced:
+        # The active rows still hold their original saddles. Even an identical
+        # search stored after a purge is a different entry from the one that served.
+        cache.purge([7])
+        cache.store(7, site, site.indices, field, saddle, 0.65, source)
     monkeypatch.setattr(sim, "_select_event", lambda table: (0, 1.0, 1.0))
 
     def validate(idx, table):
@@ -151,7 +173,13 @@ def test_failed_cached_row_counts_the_entry_that_served_it(
     result, _, _, idx, refs, topologies = sim.reconstruction(active)
     assert (result.ok_value(), idx, refs, topologies) == (0.70, 0, [7], ["vacancy"])
     info = cache.take_step_info()
-    assert (info["failed_cached"], info["purged"], info["entries"]) == (1, 2, 0)
+    assert (info["failed_cached"], info["purged"], info["entries"]) == (
+        1,
+        3 if replaced else 2,
+        0,
+    )
+    assert info["purged_collateral"] == 1
+    assert "purged_unattributed" not in info
     by_source = {k: v for k, v in info.items() if k.startswith("failed_cached_")}
     assert by_source == {f"failed_cached_{source}": 1}
 

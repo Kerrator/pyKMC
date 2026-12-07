@@ -840,7 +840,11 @@ class KMC:
             sources = [event.cache_source for event in added]
             if any(sources):
                 table = self.active_table.table
-                table.loc[table.index[first:], "cache_source"] = sources
+                rows = table.index[first:]
+                table.loc[rows, "cache_source"] = sources
+                table.loc[rows, "cache_entry_id"] = pd.array(
+                    [event.cache_entry_id for event in added], dtype="Int64"
+                )
         return self.active_table
 
     def _select_event(
@@ -904,7 +908,9 @@ class KMC:
                 num_ref_event = failed.at["num_reference_event"]
                 if self.event_cache is not None and failed.at["refined"] == "C":
                     self.event_cache.execution_failed(
-                        num_ref_event, failed.get("cache_source")
+                        num_ref_event,
+                        failed.get("cache_source"),
+                        failed.get("cache_entry_id"),
                     )
                 self.loggers.info(
                     "log",

@@ -105,6 +105,7 @@ from collections import Counter
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from functools import cached_property
+from itertools import count
 from typing import Any, Iterable, NamedTuple, Optional
 
 import numpy as np
@@ -834,6 +835,8 @@ class Entry:
         `centre` plus `RCUT_SLACK` if that is larger. 0 = not set: such an
         entry pairs only through :meth:`EventCache._pair`, which does not use
         it.
+    entry_id : Optional[int]
+        Identifier assigned on storage, unique for the lifetime of this cache.
 
     """
 
@@ -850,6 +853,7 @@ class Entry:
     copy: Optional[int] = None
     centre: np.ndarray = dataclass_field(default_factory=lambda: np.zeros(3))
     radius: float = 0.0
+    entry_id: Optional[int] = None
 
 
 @dataclass
@@ -870,6 +874,8 @@ class Hit:
         The source of the entry that gave the hit (:class:`Entry`).
     turned : bool
         Whether lookup applied a turn to the stored saddle displacements.
+    entry_id : Optional[int]
+        Identifier of the entry that supplied this hit.
 
     """
 
@@ -878,6 +884,7 @@ class Hit:
     displacements: np.ndarray
     source: str = "refined"
     turned: bool = False
+    entry_id: Optional[int] = None
 
 
 class AuditError(NamedTuple):
@@ -974,6 +981,7 @@ class EventCache:
             if self.pbc[axis]:
                 self.narrowest = min(self.narrowest, width)
         self.entries: dict[int, list[Entry]] = {}
+        self._entry_ids = count()
         # Per reference row, the entries that get no turns (`orientation = any`)
         self.without_turns: Counter = Counter()
         self.counts: Counter = Counter()
@@ -2149,6 +2157,7 @@ class EventCache:
             displacements=displacements,
             source=entry.source,
             turned=turn is not None,
+            entry_id=entry.entry_id,
         )
 
     def store(
@@ -2256,6 +2265,7 @@ class EventCache:
             copy=copy if source == "search" else None,
             centre=centre,
             radius=radius,
+            entry_id=next(self._entry_ids),
         )
         if self.orientation == "any":
             entry.turns = self._turns(entry)
@@ -2321,18 +2331,30 @@ class EventCache:
         self.counts["purged"] += removed
         return removed
 
-    def execution_failed(self, reference: int, source: str | None = None) -> None:
+    def execution_failed(
+        self, reference: int, source: str | None = None, entry_id: int | None = None
+    ) -> None:
         """Count a cached event that failed endpoint validation; drop its entries.
 
         A row carrying its lookup source also increments `failed_cached_<source>`.
-        An older row without source information contributes only to the total.
         The entries of its reference row go at once: the row is purged after
         the selection loop, and no entry may outlive it.
+
+        `purged_collateral` counts removed entries other than the one that
+        served the failed row. With no serving ID, all removals from that
+        failure count separately as `purged_unattributed`.
         """
         self.counts["failed_cached"] += 1
         if isinstance(source, str):
             self.counts[f"failed_cached_{source}"] += 1
-        self.purge([reference])
+        entries = self.entries.get(int(reference), [])
+        removed = self.purge([reference])
+        if isinstance(entry_id, (int, np.integer)):
+            self.counts["purged_collateral"] += sum(
+                entry.entry_id != entry_id for entry in entries
+            )
+        else:
+            self.counts["purged_unattributed"] += removed
 
     def record_audit(
         self,
@@ -2380,6 +2402,9 @@ class EventCache:
                 "audit_failed",
             )
         }
+        for key in ("purged_collateral", "purged_unattributed"):
+            if key in self.counts:
+                info[key] = int(self.counts[key])
         if self.orientation == "any":
             # Hits that needed a turn. Not a `same` run's misses: that run
             # stores the turned copies this one refuses as duplicates.

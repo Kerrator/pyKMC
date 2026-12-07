@@ -180,6 +180,8 @@ class EventRefinementOutput:
         Source of the cache entry that supplied this row's saddle and barrier.
     shell_positions : Optional[np.ndarray]
         Positions of the `neighbors` atoms in the state the event was refined in.
+    cache_entry_id : Optional[int]
+        Identifier of the serving entry in this run's event cache.
     """
 
     central_atom_index: int
@@ -194,6 +196,7 @@ class EventRefinementOutput:
     outer_saddle_displacements: Optional[np.ndarray] = None
     cache_source: Optional[str] = None
     shell_positions: Optional[np.ndarray] = None
+    cache_entry_id: Optional[int] = None
 
 
 @dataclass
