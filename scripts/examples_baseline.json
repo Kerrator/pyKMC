@@ -2963,6 +2963,280 @@
         }
       }
     },
+    "Fe_bcc_1999at_monovacancy+dimer+event_cache+search+audit": {
+      "steps": 3,
+      "runs": 3,
+      "first_barrier": 0.651,
+      "searches": 210,
+      "search_successes": 183,
+      "refinements": 108,
+      "refinement_successes": 108,
+      "counters": {
+        "energy_1": {
+          "value": -8019.233489,
+          "tolerance": 1e-05,
+          "runs": 3
+        },
+        "k_ratio_1": {
+          "value": 7.99946,
+          "tolerance": 0.001,
+          "runs": 3
+        },
+        "nmoved_1": {
+          "value": 10,
+          "tolerance": 2.0,
+          "runs": 3
+        },
+        "drmax_1": {
+          "value": 1.17,
+          "tolerance": 0.02,
+          "runs": 3
+        },
+        "force_calls_per_search": {
+          "value": 1233.81,
+          "tolerance": 61.878281,
+          "runs": 3
+        },
+        "refinement_attempts": {
+          "value": 18,
+          "tolerance": 93.530744,
+          "runs": 3
+        },
+        "refinements_run": {
+          "value": 6,
+          "tolerance": 3.0,
+          "runs": 3
+        },
+        "cache_hits": {
+          "value": 12,
+          "tolerance": 3.0,
+          "runs": 3
+        },
+        "cache_misses": {
+          "value": 6,
+          "tolerance": 3.0,
+          "runs": 3
+        },
+        "cache_worst_audit_error": {
+          "value": 2.36e-05,
+          "tolerance": 0.0002,
+          "runs": 3
+        }
+      },
+      "wall_seconds": 46.2,
+      "observations": [
+        {
+          "seed": 1,
+          "first_barrier": 0.651,
+          "ranks": 6,
+          "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.8, 6 ranks",
+          "kept": true
+        },
+        {
+          "seed": 2,
+          "first_barrier": 0.651,
+          "ranks": 6,
+          "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.8, 6 ranks",
+          "kept": true
+        },
+        {
+          "seed": 3,
+          "first_barrier": 0.651,
+          "ranks": 6,
+          "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.8, 6 ranks",
+          "kept": true
+        }
+      ],
+      "platform": "Darwin arm64, Python 3.13.7, LAMMPS (22 Jul 2025), mpirun (Open MPI) 5.0.8, 6 ranks",
+      "seeds": {
+        "1": {
+          "exact": true,
+          "first_barrier": 0.651,
+          "record": {
+            "rows": [
+              "1 8.086643e-04 8.086643e-04 -8019.2334889 0.6509701 0 1.159259e-10 9.274448e-10 1.17 2.09 10",
+              "2 1.179548e-12 8.086643e-04 -8019.7863369 0.0969226 1 2.353808e-01 4.707599e-01 1.17 2.09 10",
+              "3 2.199914e-03 3.008578e-03 -8019.2334889 0.6509707 0 1.159233e-10 9.274448e-10 1.17 2.09 10"
+            ],
+            "searches": 70,
+            "search_successes": 63,
+            "refinements": 72,
+            "refinement_successes": 72,
+            "force_calls": 88192,
+            "cache": {
+              "hits": 11,
+              "misses": 7,
+              "stored": 7,
+              "stored_outer_dropped": 7,
+              "not_stored_outside": 0,
+              "not_stored_duplicate": 0,
+              "not_stored_full": 0,
+              "failed_cached": 0,
+              "purged": 0,
+              "audited": 11,
+              "audit_failed": 0,
+              "hits_after_step_1": 10,
+              "worst_audit_error": 1.9694990442076232e-05,
+              "entries": 10,
+              "largest_outside_displacement": 0.002021,
+              "hits_search": 4,
+              "search_stored": 3,
+              "search_stored_outer_dropped": 3,
+              "search_not_stored_outside": 0,
+              "search_not_stored_duplicate": 8,
+              "search_not_stored_full": 0,
+              "search_not_stored_centre": 52,
+              "search_not_stored_null": 0,
+              "search_not_stored_minimum": 0,
+              "search_not_stored_energy": 0,
+              "search_not_stored_unmatched": 0,
+              "search_hits_by_step": [
+                1,
+                2,
+                1
+              ],
+              "search_stored_by_step": [
+                1,
+                2,
+                0
+              ],
+              "refinements_run_by_step": [
+                7,
+                0,
+                0
+              ],
+              "worst_search_audit_error": 1.9694990442076232e-05
+            },
+            "refinements_run": 7
+          },
+          "kept": true
+        },
+        "2": {
+          "exact": true,
+          "first_barrier": 0.651,
+          "record": {
+            "rows": [
+              "1 2.055639e-04 2.055639e-04 -8019.2334890 0.6509654 0 1.159467e-10 9.275110e-10 1.17 2.09 10",
+              "2 6.566658e-12 2.055639e-04 -8019.7863369 0.0969222 1 2.353844e-01 4.707737e-01 1.17 2.09 10",
+              "3 1.409364e-03 1.614928e-03 -8019.2334890 0.6509638 0 1.159541e-10 9.275110e-10 1.17 2.09 10"
+            ],
+            "searches": 70,
+            "search_successes": 60,
+            "refinements": 18,
+            "refinement_successes": 18,
+            "force_calls": 85342,
+            "cache": {
+              "hits": 13,
+              "misses": 5,
+              "stored": 5,
+              "stored_outer_dropped": 5,
+              "not_stored_outside": 0,
+              "not_stored_duplicate": 0,
+              "not_stored_full": 0,
+              "failed_cached": 0,
+              "purged": 0,
+              "audited": 13,
+              "audit_failed": 0,
+              "hits_after_step_1": 10,
+              "worst_audit_error": 2.439932450215565e-05,
+              "entries": 10,
+              "largest_outside_displacement": 0.001939,
+              "hits_search": 8,
+              "search_stored": 5,
+              "search_stored_outer_dropped": 5,
+              "search_not_stored_outside": 0,
+              "search_not_stored_duplicate": 6,
+              "search_not_stored_full": 0,
+              "search_not_stored_centre": 49,
+              "search_not_stored_null": 0,
+              "search_not_stored_minimum": 0,
+              "search_not_stored_energy": 0,
+              "search_not_stored_unmatched": 0,
+              "search_hits_by_step": [
+                3,
+                2,
+                3
+              ],
+              "search_stored_by_step": [
+                3,
+                2,
+                0
+              ],
+              "refinements_run_by_step": [
+                5,
+                0,
+                0
+              ],
+              "worst_search_audit_error": 2.439932450215565e-05
+            },
+            "refinements_run": 5
+          },
+          "kept": true
+        },
+        "3": {
+          "exact": true,
+          "first_barrier": 0.651,
+          "record": {
+            "rows": [
+              "1 9.738732e-04 9.738732e-04 -8019.2334890 0.6509657 0 1.159457e-10 9.274821e-10 1.17 2.09 10",
+              "2 7.663281e-12 9.738732e-04 -8019.7863369 0.0969229 1 2.353781e-01 4.707653e-01 1.17 2.09 10",
+              "3 3.412400e-04 1.315113e-03 -8019.2334890 0.6509711 0 1.159211e-10 9.274821e-10 1.17 2.09 10"
+            ],
+            "searches": 70,
+            "search_successes": 60,
+            "refinements": 18,
+            "refinement_successes": 18,
+            "force_calls": 86367,
+            "cache": {
+              "hits": 12,
+              "misses": 6,
+              "stored": 6,
+              "stored_outer_dropped": 6,
+              "not_stored_outside": 0,
+              "not_stored_duplicate": 0,
+              "not_stored_full": 0,
+              "failed_cached": 0,
+              "purged": 0,
+              "audited": 12,
+              "audit_failed": 0,
+              "hits_after_step_1": 10,
+              "worst_audit_error": 2.3581555069540627e-05,
+              "entries": 10,
+              "largest_outside_displacement": 0.001941,
+              "hits_search": 6,
+              "search_stored": 4,
+              "search_stored_outer_dropped": 4,
+              "search_not_stored_outside": 0,
+              "search_not_stored_duplicate": 6,
+              "search_not_stored_full": 0,
+              "search_not_stored_centre": 50,
+              "search_not_stored_null": 0,
+              "search_not_stored_minimum": 0,
+              "search_not_stored_energy": 0,
+              "search_not_stored_unmatched": 0,
+              "search_hits_by_step": [
+                2,
+                2,
+                2
+              ],
+              "search_stored_by_step": [
+                2,
+                2,
+                0
+              ],
+              "refinements_run_by_step": [
+                6,
+                0,
+                0
+              ],
+              "worst_search_audit_error": 2.3581555069540627e-05
+            },
+            "refinements_run": 6
+          },
+          "kept": true
+        }
+      }
+    },
     "Fe_bcc_1999at_monovacancy+py_artn+event_cache+any+audit": {
       "steps": 3,
       "runs": 3,

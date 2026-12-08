@@ -1,7 +1,11 @@
+import configparser
+import re
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
-from pykmc.config import EventCacheConfig, EventSearchConfig
+from pykmc.config import Config, EventCacheConfig, EventSearchConfig
 
 
 def test_active_volume_requires_rmov_and_rbuff():
@@ -43,3 +47,153 @@ def test_event_cache_any_orientation_refuses_a_midpoint_or_mapped_centre():
             lookup_centre=lookup_centre,
         )
         assert (config.centre, config.lookup_centre) == (centre, lookup_centre)
+
+
+_INPUT = Path(__file__).parent / "data" / "input.in"
+_DIMER_AUDIT = {
+    "EventSearch": {
+        "style": "dimer",
+        "refine_style": "py_artn",
+        "active_volume": "True",
+        "rmov": "9.0",
+        "rbuff": "7.0",
+    },
+    "Dimer": {"start_radius": "3.0"},
+    "EventCache": {"enabled": "True", "search": "True", "audit": "True"},
+}
+_PY_ARTN = {
+    "EventSearch": {"style": "py_artn", "refine_style": "py_artn"},
+    "EventCache": {"enabled": "True", "search": "True"},
+}
+_DIMER_NEEDS = "[EventCache] search = True with [EventSearch] style = dimer needs "
+
+
+def _merged(keys: list[dict]) -> dict[str, dict]:
+    """The keys of each dict by section, a later dict's value replacing an earlier one."""
+    merged: dict[str, dict] = {}
+    for update in keys:
+        for section, values in update.items():
+            merged.setdefault(section, {}).update(values)
+    return merged
+
+
+def _config_with(tmp_path: Path, *keys: dict) -> Config:
+    """Read `tests/data/input.in` with the keys of each dict set, by section."""
+    parser = configparser.ConfigParser()
+    parser.optionxform = str
+    parser.read(_INPUT)
+    for section, values in _merged(list(keys)).items():
+        found = [s for s in parser.sections() if s.strip() == section]
+        if not found:
+            parser.add_section(section)
+        for key, value in values.items():
+            parser[found[0] if found else section][key] = value
+    path = tmp_path / "input.in"
+    with path.open("w") as handle:
+        parser.write(handle)
+    return Config.from_ini_file(str(path))
+
+
+@pytest.mark.parametrize(
+    ("keys", "refusal"),
+    [
+        # Dimer search entries: audit only, centred, at the move atom, converged.
+        ([_DIMER_AUDIT], None),
+        ([_DIMER_AUDIT, {"EventSearch": {"refine_style": "partn"}}], None),
+        (
+            [_DIMER_AUDIT, {"EventCache": {"audit": "False"}}],
+            _DIMER_NEEDS + "[EventCache] audit = True",
+        ),
+        (
+            [_DIMER_AUDIT, {"EventCache": {"centre": "midpoint"}}],
+            _DIMER_NEEDS + "[EventCache] centre = move_atom",
+        ),
+        (
+            [_DIMER_AUDIT, {"EventCache": {"orientation": "any"}}],
+            _DIMER_NEEDS + "[EventCache] orientation = same",
+        ),
+        (
+            [_DIMER_AUDIT, {"EventCache": {"reverse": "True"}}],
+            _DIMER_NEEDS + "[EventCache] reverse = False",
+        ),
+        (
+            [_DIMER_AUDIT, {"EventSearch": {"active_volume": "False"}}],
+            _DIMER_NEEDS + "[EventSearch] active_volume",
+        ),
+        (
+            [_DIMER_AUDIT, {"Dimer": {"seakmc_acceptance": "True"}}],
+            _DIMER_NEEDS + "[Dimer] seakmc_acceptance = False",
+        ),
+        (
+            [_DIMER_AUDIT, {"Dimer": {"convergence": "norm"}}],
+            _DIMER_NEEDS + "[Dimer] convergence = max_component",
+        ),
+        # forc_thr differs from r_forc_thr, so a check on the wrong key fails.
+        (
+            [
+                _DIMER_AUDIT,
+                {"Dimer": {"force_tolerance": "0.002"}},
+                {"pARTn": {"forc_thr": "0.01", "r_forc_thr": "0.001"}},
+            ],
+            _DIMER_NEEDS + "[Dimer] force_tolerance <= [pARTn] r_forc_thr: "
+            "a search converged less than a refinement cannot stand for one",
+        ),
+        (
+            [
+                _DIMER_AUDIT,
+                {"Dimer": {"force_tolerance": "0.001"}},
+                {"pARTn": {"forc_thr": "0.0005", "r_forc_thr": "0.002"}},
+            ],
+            None,
+        ),
+        (
+            [_DIMER_AUDIT, {"pARTn": {"r_forc_thr": "nan"}}],
+            _DIMER_NEEDS + "[Dimer] force_tolerance <= [pARTn] r_forc_thr: "
+            "a search converged less than a refinement cannot stand for one",
+        ),
+        # Without search, or with the cache off, a dimer run is not checked.
+        (
+            [_DIMER_AUDIT, {"EventCache": {"search": "False", "audit": "False"}}],
+            None,
+        ),
+        ([_DIMER_AUDIT, {"EventCache": {"enabled": "False", "audit": "False"}}], None),
+        # The py_artn rule is unchanged.
+        ([_PY_ARTN], None),
+        (
+            [_PY_ARTN, {"EventSearch": {"style": "partn"}}],
+            "[EventCache] search = True needs [EventSearch] style = py_artn "
+            "and refine_style = py_artn",
+        ),
+        (
+            [_PY_ARTN, {"EventSearch": {"refine_style": "partn"}}],
+            "[EventCache] search = True needs [EventSearch] style = py_artn "
+            "and refine_style = py_artn",
+        ),
+        (
+            [_PY_ARTN, {"pARTn": {"forc_thr": "0.002"}}],
+            "[EventCache] search = True needs [pARTn] forc_thr <= r_forc_thr: "
+            "a search converged less than a refinement cannot stand for one",
+        ),
+    ],
+)
+def test_event_cache_search_refuses_a_search_that_cannot_stand_for_a_refinement(
+    tmp_path: Path, keys: list[dict], refusal: str | None
+) -> None:
+    """`[EventCache] search` is accepted for py_artn searches refined by py_artn, and for dimer searches only under audit, on the active volume, at the move atom, with the same orientation, no reverse, and convergence at least as tight as a refinement; every other combination is refused with its own message.
+
+    Gap: the ratchet runs only accepted combinations, so no entry reaches a
+    refusal, and a refusal that slipped would let an unaudited or uncentred
+    dimer search stand for a refinement in a run that still finishes.
+    """
+    if refusal is None:
+        config = _config_with(tmp_path, *keys)
+        read = {
+            "EventSearch": config.eventsearch.model_dump(),
+            "EventCache": config.eventcache.model_dump(),
+        }
+        for section in read:
+            for key, value in _merged(keys).get(section, {}).items():
+                assert str(read[section][key]) == value
+        return
+    with pytest.raises(ValueError, match=re.escape(refusal)):
+        _config_with(tmp_path, *keys)
