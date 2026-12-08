@@ -1212,11 +1212,16 @@ class EventCacheConfig(BaseModel):
         description="Also store each event search of the step at its own move atom, "
         "under the reference row and copy it is, so the refinement of that row "
         "at that atom in the same step is a hit: the search's saddle and "
-        "barrier are used as they are. Needs [EventSearch] style = py_artn and "
-        "refine_style = py_artn with [pARTn] forc_thr <= r_forc_thr, so the "
-        "search is converged as a refinement would be. With the active volume "
-        "on, only a search centred on its move atom is stored: another search "
-        "moved other atoms than the refinement of that atom would.",
+        "barrier are used as they are. For [EventSearch] style = py_artn, it "
+        "needs refine_style = py_artn with [pARTn] forc_thr <= r_forc_thr, so "
+        "the search is converged as a refinement would be. With the active "
+        "volume on, only a search centred on its move atom is stored: another "
+        "search moved other atoms than the refinement of that atom would. "
+        "For style = dimer, with either refine_style, it is allowed for audit "
+        "only: it needs `audit`, [EventSearch] active_volume (so only a "
+        "centred search is stored), centre = move_atom, orientation = same, "
+        "reverse = False, and [Dimer] convergence = max_component, "
+        "seakmc_acceptance = False and force_tolerance <= [pARTn] r_forc_thr.",
     )
     reverse: bool = Field(
         default=False,
@@ -1740,7 +1745,13 @@ class Config(BaseModel):
                 "the KOKKOS search instance: set [Lammps] min_style = cg with -sf kk "
                 "in search_cmdargs, or [EventSearch] py_artn_forces = full"
             )
-        if self.eventcache.enabled and self.eventcache.search:
+        if (
+            self.eventcache.enabled
+            and self.eventcache.search
+            and self.eventsearch.style == "dimer"
+        ):
+            self._check_dimer_search_cache()
+        elif self.eventcache.enabled and self.eventcache.search:
             # A stored search stands for the refinement of its own site, so
             # both must be the same calculation.
             if (
@@ -1772,6 +1783,37 @@ class Config(BaseModel):
                 if getattr(self.dimer, option):
                     validate_dimer_eam_style(search_pair_style(self.lammps), option)
         return self
+
+    def _check_dimer_search_cache(self) -> None:
+        """Refuse `[EventCache] search` with a dimer search outside its audit-only scope.
+
+        A dimer search is not the refiner's calculation, so its entry is
+        allowed only with `audit`, at the move atom, on the active volume
+        (where only a search centred on its move atom is stored), and
+        converged at least as tightly as a refinement.
+        """
+        cache, dimer = self.eventcache, self.dimer
+        needs = "[EventCache] search = True with [EventSearch] style = dimer needs"
+        if not cache.audit:
+            raise ValueError(f"{needs} [EventCache] audit = True")
+        if cache.centre != "move_atom":
+            raise ValueError(f"{needs} [EventCache] centre = move_atom")
+        if cache.orientation != "same":
+            raise ValueError(f"{needs} [EventCache] orientation = same")
+        if cache.reverse:
+            raise ValueError(f"{needs} [EventCache] reverse = False")
+        if not self.eventsearch.active_volume:
+            raise ValueError(f"{needs} [EventSearch] active_volume")
+        if dimer.seakmc_acceptance:
+            raise ValueError(f"{needs} [Dimer] seakmc_acceptance = False")
+        if dimer.convergence != "max_component":
+            raise ValueError(f"{needs} [Dimer] convergence = max_component")
+        # Written so that a NaN threshold is refused, not passed.
+        if not dimer.force_tolerance <= self.partn.r_forc_thr:
+            raise ValueError(
+                f"{needs} [Dimer] force_tolerance <= [pARTn] r_forc_thr: "
+                "a search converged less than a refinement cannot stand for one"
+            )
 
     @model_validator(mode="after")
     def check_event_search_active_volume(self) -> "Config":
