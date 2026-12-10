@@ -851,7 +851,7 @@ class Entry:
     copy: Optional[int] = None
     centre: np.ndarray = dataclass_field(default_factory=lambda: np.zeros(3))
     radius: float = 0.0
-    sofi_ops: Optional[np.ndarray] = None
+    canon_op: Optional[np.ndarray] = None
 
 
 @dataclass
@@ -1010,12 +1010,12 @@ class EventCache:
         self.largest_outside = 0.0
         # Volume-level SOFI state (populated only when `symmetry = sofi`)
         self._atom_sofi_ops: dict[int, np.ndarray] = {}
-        self._step_sofi_ops: np.ndarray = np.eye(3, dtype=float)[None, :, :]
         self._sofi_calls: int = 0
         self._sofi_group_sizes: list[int] = []
         self._sofi_point_groups: list[str] = []
         self._sofi_time_s: float = 0.0
         self._sofi_refusals: Counter = Counter()
+        self.last_sofi_refusals: dict[str, int] = {}
 
     def __len__(self) -> int:
         """Return the number of stored entries."""
@@ -2061,8 +2061,8 @@ class EventCache:
         from .symmetries import compute_volume_symmetries
 
         self._atom_sofi_ops = {}
-        eye = np.eye(3, dtype=float)[None, :, :]
-        self._step_sofi_ops = eye
+        call_refusals: Counter = Counter()
+        self.last_sofi_refusals = {}
 
         if defect_atoms is not None:
             defects = np.asarray(defect_atoms, dtype=int)
@@ -2073,13 +2073,16 @@ class EventCache:
             )
             if len(defects) == len(env_list) and len(env_list) > 0:
                 self._sofi_refusals["all_atoms_noncrystal"] += 1
+                self.last_sofi_refusals = {"all_atoms_noncrystal": 1}
                 return []
         else:
             self._sofi_refusals["no_defect_atoms"] += 1
+            self.last_sofi_refusals = {"no_defect_atoms": 1}
             return []
 
         if len(defects) == 0:
             self._sofi_refusals["no_defect_atoms"] += 1
+            self.last_sofi_refusals = {"no_defect_atoms": 1}
             return []
 
         volumes = compute_volume_symmetries(
@@ -2091,45 +2094,29 @@ class EventCache:
             cut_radius=self.sofi_cut_radius,
             sym_thr=self.sofi_sym_thr,
         )
-        all_groups: list[np.ndarray] = []
         for vol in volumes:
             if vol.elapsed_s > 0.0 or vol.refusal is None:
                 self._sofi_calls += 1
                 self._sofi_time_s += vol.elapsed_s
             if vol.refusal is not None:
                 self._sofi_refusals[vol.refusal] += 1
+                call_refusals[vol.refusal] += 1
                 continue
             self._sofi_group_sizes.append(vol.n_sym)
             self._sofi_point_groups.append(vol.point_group)
-            all_groups.append(vol.matrices)
             for atom in vol.cut_atoms:
                 self._atom_sofi_ops[int(atom)] = vol.matrices
             for atom in vol.defect_atoms:
                 self._atom_sofi_ops[int(atom)] = vol.matrices
-        if all_groups:
-            self._step_sofi_ops = self._merge_sofi_ops(*all_groups)
+        self.last_sofi_refusals = dict(call_refusals)
         return volumes
 
-    @staticmethod
-    def _merge_sofi_ops(*groups: Optional[np.ndarray]) -> np.ndarray:
-        """Return deduplicated orthogonal matrices across ``groups``, identity first."""
-        unique = [np.eye(3, dtype=float)]
-        for group in groups:
-            if group is None:
-                continue
-            for mat in group:
-                if any(np.max(np.abs(mat - prev)) <= 1e-4 for prev in unique):
-                    continue
-                unique.append(np.asarray(mat, dtype=float))
-        return np.asarray(unique, dtype=float)
-
     def _ops_for_sphere(self, sphere: Sphere) -> np.ndarray:
-        """Return the active SOFI matrices for ``sphere``'s defect volume."""
+        """Return the active SOFI matrices for ``sphere``'s own defect volume."""
+        eye = np.eye(3, dtype=float)[None, :, :]
         if sphere.central_atom >= 0:
-            return self._atom_sofi_ops.get(
-                sphere.central_atom, np.eye(3, dtype=float)[None, :, :]
-            )
-        return self._step_sofi_ops
+            return self._atom_sofi_ops.get(sphere.central_atom, eye)
+        return eye
 
     def _canonical_sofi_op(
         self,
@@ -2173,8 +2160,15 @@ class EventCache:
         final_displacements: np.ndarray,
         memo: dict,
     ) -> Optional[tuple[Sphere, np.ndarray, Optional[np.ndarray]]]:
-        """Match ``entry`` against ``around`` over the volume SOFI group."""
-        ops = self._merge_sofi_ops(self._ops_for_sphere(around), entry.sofi_ops)
+        """Match ``entry`` against ``around`` over the site's own volume SOFI group."""
+        ops = self._ops_for_sphere(around)
+        # Never mix op sets across clusters: only add the entry's single inverse
+        # canonicalizer when absent, so a canonicalized entry still matches its
+        # own original (unrotated) orientation if a later state falls back to C1.
+        if entry.canon_op is not None:
+            inv_canon = entry.canon_op.T
+            if not any(np.max(np.abs(inv_canon - mat)) <= 1e-4 for mat in ops):
+                ops = np.concatenate([ops, inv_canon[None, :, :]], axis=0)
         tol = self.position_tol
         eye = np.eye(3, dtype=float)
 
@@ -2551,17 +2545,18 @@ class EventCache:
         entry_field = field
         entry_saddle = saddle_displacements[moved].copy()
         entry_centre = centre
-        entry_sofi_ops: Optional[np.ndarray] = None
+        entry_canon_op: Optional[np.ndarray] = None
         if self.symmetry == "sofi":
-            entry_sofi_ops = self._ops_for_sphere(sphere)
-            if source != "search" and len(entry_sofi_ops) > 1:
+            site_ops = self._ops_for_sphere(sphere)
+            if source != "search" and len(site_ops) > 1:
                 canon_op = self._canonical_sofi_op(
-                    entry_positions, entry_field, entry_sofi_ops
+                    entry_positions, entry_field, site_ops
                 )
                 entry_positions = entry_positions @ canon_op
                 entry_field = entry_field @ canon_op
                 entry_saddle = entry_saddle @ canon_op
                 entry_centre = entry_centre @ canon_op
+                entry_canon_op = canon_op
         entry = Entry(
             num_reference_event=int(reference),
             positions=entry_positions,
@@ -2575,7 +2570,7 @@ class EventCache:
             copy=copy if source == "search" else None,
             centre=entry_centre,
             radius=radius,
-            sofi_ops=entry_sofi_ops,
+            canon_op=entry_canon_op,
         )
         if self.orientation == "any":
             entry.turns = self._turns(entry)

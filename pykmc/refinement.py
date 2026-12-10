@@ -356,6 +356,12 @@ class Refinement:
                 self.system.types,
                 self.atomic_environment.atomic_environment_list,
             )
+            if self.event_cache.last_sofi_refusals:
+                self.loggers.info(
+                    "log",
+                    f"\t :=> EventCache SOFI refusals (C1 fallback): "
+                    f"{self.event_cache.last_sofi_refusals}",
+                )
         self._frozen = None
         if self.config.frozen_atoms is not None:
             # No refinement, executed event or cache hit may move one

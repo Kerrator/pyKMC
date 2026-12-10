@@ -8,6 +8,7 @@ from typing import Optional
 
 import ira_mod
 import numpy as np
+from scipy.spatial import cKDTree
 
 from .utils.geometry import minimum_image
 
@@ -118,6 +119,22 @@ def _identity_first_unique(matrices: np.ndarray, tol: float = 1e-4) -> np.ndarra
     return np.asarray(unique, dtype=float)
 
 
+def _maps_cut_within_tol(
+    rel_cut: np.ndarray,
+    cut_types: np.ndarray,
+    tree: cKDTree,
+    mat: np.ndarray,
+    tol: float,
+) -> bool:
+    """Return whether ``mat`` maps ``rel_cut`` bijectively onto itself within ``tol``."""
+    dists, idx = tree.query(rel_cut @ mat.T, distance_upper_bound=tol + 1e-6)
+    if not np.all(np.isfinite(dists)):
+        return False
+    if len(np.unique(idx)) != len(rel_cut):
+        return False
+    return bool(np.all(cut_types[idx] == cut_types))
+
+
 def _refused_volume(
     origin: np.ndarray,
     defect_atoms: np.ndarray,
@@ -208,7 +225,11 @@ def compute_volume_symmetries(
         ]
 
     narrowest = _narrowest_periodic_width(cell_arr, pbc_arr)
-    clusters = _cluster_defect_atoms(pos, defect_arr, cell_arr, pbc_arr, cut_radius)
+    # Link at 2 * cut_radius so any two defect atoms whose cut spheres could
+    # share an atom merge into one volume, guaranteeing disjoint cluster cuts.
+    clusters = _cluster_defect_atoms(
+        pos, defect_arr, cell_arr, pbc_arr, 2.0 * cut_radius
+    )
     if not clusters:
         return []
 
@@ -252,7 +273,8 @@ def compute_volume_symmetries(
             results.append(_refused_volume(origin, cl_idx, cut_atoms, "too_few_atoms"))
             continue
 
-        cut_types = types_arr[cut_atoms].tolist()
+        cut_types_arr = types_arr[cut_atoms]
+        cut_types = cut_types_arr.tolist()
         t0 = time.perf_counter()
         try:
             sym = sofi.compute(
@@ -262,13 +284,19 @@ def compute_volume_symmetries(
                 float(sym_thr),
                 origin=np.zeros(3, dtype=float),
             )
-        except ValueError:
+        except ValueError as err:
+            msg = str(err).lower()
+            reason = (
+                "sofi_overflow"
+                if any(tok in msg for tok in ("exceed", "400", "list size", "overflow"))
+                else "sofi_failed"
+            )
             results.append(
                 _refused_volume(
                     origin,
                     cl_idx,
                     cut_atoms,
-                    "sofi_overflow",
+                    reason,
                     elapsed_s=time.perf_counter() - t0,
                 )
             )
@@ -306,10 +334,25 @@ def compute_volume_symmetries(
             continue
 
         unique_mats = _identity_first_unique(mats)
-        if len(unique_mats) not in VALID_POINT_GROUP_ORDERS:
+        if (
+            len(unique_mats) != n_sym
+            or len(unique_mats) not in VALID_POINT_GROUP_ORDERS
+        ):
             results.append(
                 _refused_volume(
                     origin, cl_idx, cut_atoms, "invalid_group_order", elapsed_s=elapsed
+                )
+            )
+            continue
+
+        cut_tree = cKDTree(rel_cut)
+        if not all(
+            _maps_cut_within_tol(rel_cut, cut_types_arr, cut_tree, mat, float(sym_thr))
+            for mat in unique_mats
+        ):
+            results.append(
+                _refused_volume(
+                    origin, cl_idx, cut_atoms, "cut_mapping_failed", elapsed_s=elapsed
                 )
             )
             continue
@@ -322,11 +365,34 @@ def compute_volume_symmetries(
                 cut_atoms=cut_atoms,
                 matrices=unique_mats,
                 point_group=str(sym.pg),
-                n_sym=len(unique_mats),
+                n_sym=n_sym,
                 max_dhausdorff=max_dh,
                 elapsed_s=elapsed,
                 refusal=None,
             )
+        )
+
+    # Guard against any floating-point boundary overlap between accepted cuts.
+    atom_owner: dict[int, int] = {}
+    overlapping: set[int] = set()
+    for idx, vol in enumerate(results):
+        if vol.refusal is not None:
+            continue
+        for atom in vol.cut_atoms:
+            key = int(atom)
+            if key in atom_owner:
+                overlapping.add(atom_owner[key])
+                overlapping.add(idx)
+            else:
+                atom_owner[key] = idx
+    for idx in overlapping:
+        vol = results[idx]
+        results[idx] = _refused_volume(
+            vol.origin,
+            vol.defect_atoms,
+            vol.cut_atoms,
+            "overlapping_cuts",
+            elapsed_s=vol.elapsed_s,
         )
 
     return results
