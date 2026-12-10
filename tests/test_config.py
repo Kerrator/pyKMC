@@ -237,3 +237,69 @@ def test_event_cache_sofi_symmetry_validation() -> None:
         enabled=False, symmetry="sofi", orientation="any", lookup_centre="mapped"
     )
     assert disabled.symmetry == "sofi"
+
+
+def test_event_cache_sofi_refuses_graph_environment_style_and_init_agrees(
+    tmp_path: Path,
+) -> None:
+    """`Config` refuses `[EventCache] symmetry = sofi` with `[AtomicEnvironment] style = graph`, and `EventCache.__init__` enforces the same SOFI orientation, lookup-centre, and half-cell cut checks.
+
+    Gap: `style = graph` emits nauty hashes without `"crystal"` labels, so
+    without a startup refusal SOFI would silently skip every step; the
+    half-cell `sofi_cut_radius` check in `EventCache.__init__` is not reached
+    by schema validation or the examples ratchet.
+    """
+    import numpy as np
+
+    from pykmc.event_cache import EventCache
+
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            "[EventCache] symmetry = sofi requires an [AtomicEnvironment] style "
+            "that labels crystal atoms (cannot use style = graph)"
+        ),
+    ):
+        _config_with(
+            tmp_path,
+            {"AtomicEnvironment": {"style": "graph"}},
+            {"EventCache": {"enabled": "True", "symmetry": "sofi"}},
+        )
+
+    for style in ("cna/graph", "cna"):
+        cfg = _config_with(
+            tmp_path,
+            {"AtomicEnvironment": {"style": style}},
+            {"EventCache": {"enabled": "True", "symmetry": "sofi"}},
+        )
+        assert cfg.eventcache.symmetry == "sofi"
+
+    # EventCache.__init__ refuses incompatible combinations even if constructed
+    # directly with a disabled config, and enforces 2 * sofi_cut_radius < cell width.
+    cell = np.eye(3, dtype=float) * 20.0
+    pbc = np.array([True, True, True])
+    with pytest.raises(ValueError, match="symmetry = sofi requires orientation = same"):
+        EventCache(
+            EventCacheConfig(enabled=False, symmetry="sofi", orientation="any"),
+            saddle_disp_thr=0.001,
+            cell=cell,
+            pbc=pbc,
+        )
+    with pytest.raises(
+        ValueError, match="symmetry = sofi requires lookup_centre = stored"
+    ):
+        EventCache(
+            EventCacheConfig(enabled=False, symmetry="sofi", lookup_centre="mapped"),
+            saddle_disp_thr=0.001,
+            cell=cell,
+            pbc=pbc,
+        )
+    with pytest.raises(ValueError, match="sofi_cut_radius"):
+        EventCache(
+            EventCacheConfig(
+                enabled=True, radius=6.0, symmetry="sofi", sofi_cut_radius=10.0
+            ),
+            saddle_disp_thr=0.001,
+            cell=cell,
+            pbc=pbc,
+        )
