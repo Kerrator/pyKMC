@@ -45,3 +45,10 @@ Across pyKMC, the real value of volume-level SOFI splits into four items:
 2. **Within-step orbit deduplication in `Refinement.execute()`:** submitting one representative per volume SOFI orbit in cold steps (b) requires touching `Refinement.execute()`'s batching/future fan-out; approve scope before changing refinement scheduling.
 3. **Cut shape for extended loops:** union of spheres (`4.4` A) has small boundary margins (0.006-0.038 A) on the 37-SIA loop compared to a centroid sphere/cylinder (0.12-0.30 A); decide whether a `sofi_cut_style = union | sphere` option is warranted after measuring on rung 3.
 4. **Noisy start states (`sofi_sym_thr`):** rung-3 ARTn endpoints can sit 0.24 A off the relaxed loop (requiring `0.3` A); confirm whether `0.1` A default + user override up to `0.5` A is right, or whether auto-stepping should be avoided.
+
+## 6. ARTn push de-duplication (proposal, not implemented)
+
+- **Rule:** within one active volume, using the state's volume SOFI operations $G = \{M_g\}$, skip a candidate initial ARTn push *only* if a symmetry-equivalent push with **both the same direction and the same size** (the full push displacement vector / magnitude matching within tolerance after mapping by an operation $M_g \in G$) has already been tried for that state. Pushes along a symmetry-equivalent direction with a **different size** (different push magnitude) are *still sent*, because a larger or smaller push can escape into a different basin/saddle.
+- **Where it plugs in:** push generation in event search (`EventSearch`), keyed per KMC state (cleared whenever the minimum changes).
+- **What it needs:** (1) the per-state volume SOFI operations already computed by `pykmc.symmetries.compute_volume_symmetries`, and (2) explicit tolerances for "same direction" (angular or vector-component tolerance) and "same size" (push-magnitude tolerance).
+- **Status:** proposal only (no code); pending Stephen's confirmation before implementation.
