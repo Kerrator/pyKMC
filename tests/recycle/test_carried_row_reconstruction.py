@@ -28,6 +28,8 @@ from pykmc.refinement import Refinement
 from pykmc.psr import PSROutput
 from pykmc.result import Err, ErrorInfo, ErrorType, Ok
 
+from ..conftest import make_rate_constant
+
 _CELL = np.diag([20.0, 20.0, 20.0])
 # Positions indexed by absolute atom id; atom 0 is the central atom, atom 1 hops.
 _MIN = np.array(
@@ -114,8 +116,8 @@ class _RecordingReconstruction:
 
 def _config() -> SimpleNamespace:
     return SimpleNamespace(
-        control=SimpleNamespace(recycle=False, active_volume=False, refine_thr=0.5),
-        eventsearch=SimpleNamespace(refined_energy_thr=0.1),
+        control=SimpleNamespace(recycle=False, refine_thr=0.5),
+        eventsearch=SimpleNamespace(refined_energy_thr=0.1, active_volume=False),
         psr=SimpleNamespace(style="ira", matching_score_thr=0.4),
         ira=SimpleNamespace(),
         atomicenvironment=SimpleNamespace(atom_coloring_mode="full"),
@@ -185,7 +187,7 @@ def test_carried_row_is_reconstructed_on_its_own_atoms(
     kmc = KMC(config)
     kmc.system = system
     kmc.reference_table = SimpleNamespace(table=_reference_events())
-    kmc.active_table = ActiveEventTable(config)
+    kmc.active_table = ActiveEventTable(config, make_rate_constant(config))
     kmc.add_active_events(refinement.get_successes_results())
     assert len(kmc.active_table.table) == 1
 
