@@ -113,6 +113,10 @@ def _config_with(tmp_path: Path, *keys: dict) -> Config:
             _DIMER_NEEDS + "[EventCache] orientation = same",
         ),
         (
+            [_DIMER_AUDIT, {"EventCache": {"symmetry": "sofi"}}],
+            _DIMER_NEEDS + "[EventCache] symmetry = none",
+        ),
+        (
             [_DIMER_AUDIT, {"EventCache": {"reverse": "True"}}],
             _DIMER_NEEDS + "[EventCache] reverse = False",
         ),
@@ -197,3 +201,39 @@ def test_event_cache_search_refuses_a_search_that_cannot_stand_for_a_refinement(
         return
     with pytest.raises(ValueError, match=re.escape(refusal)):
         _config_with(tmp_path, *keys)
+
+
+def test_event_cache_sofi_symmetry_validation() -> None:
+    """An enabled `[EventCache]` with `symmetry = sofi` refuses `orientation = any`, `lookup_centre = mapped`, and out-of-range SOFI thresholds, while accepting `move_atom` or `midpoint` with `orientation = same` and `lookup_centre = stored`.
+
+    Gap: no examples-ratchet entry sets `symmetry = sofi`, so invalid SOFI
+    settings would only fail at runtime if not guarded in `EventCacheConfig`.
+    """
+    with pytest.raises(
+        ValidationError, match="symmetry = sofi requires orientation = same"
+    ):
+        EventCacheConfig(enabled=True, symmetry="sofi", orientation="any")
+    with pytest.raises(
+        ValidationError, match="symmetry = sofi requires lookup_centre = stored"
+    ):
+        EventCacheConfig(enabled=True, symmetry="sofi", lookup_centre="mapped")
+    for bad_thr in (0.0, -0.05, 0.51):
+        with pytest.raises(ValidationError):
+            EventCacheConfig(enabled=True, symmetry="sofi", sofi_sym_thr=bad_thr)
+    with pytest.raises(ValidationError):
+        EventCacheConfig(enabled=True, symmetry="sofi", sofi_cut_radius=0.0)
+
+    for centre in ("move_atom", "midpoint"):
+        cfg = EventCacheConfig(
+            enabled=True,
+            symmetry="sofi",
+            orientation="same",
+            centre=centre,
+            lookup_centre="stored",
+        )
+        assert (cfg.symmetry, cfg.centre) == ("sofi", centre)
+
+    disabled = EventCacheConfig(
+        enabled=False, symmetry="sofi", orientation="any", lookup_centre="mapped"
+    )
+    assert disabled.symmetry == "sofi"
