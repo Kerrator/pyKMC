@@ -671,6 +671,82 @@ class EventRecyclingConfig(BaseModel):
     )
 
 
+class EventCacheConfig(BaseModel):
+    """Event cache parameters (`pykmc.event_cache`)."""
+
+    enabled: bool = Field(
+        default=False,
+        description="Store each refined event with the atoms around it, and put it "
+        "into the active table with no refinement when the same reference event "
+        "meets the same atoms at another site. With `[frozen_atoms]`, a hit that "
+        "would move a frozen atom is refused and the event is refined.",
+    )
+    radius: float = Field(
+        default=10.0,
+        gt=0.0,
+        description="Angstroms. The atoms within this distance of the event's centre "
+        "are stored and compared. An event's own radius is raised to "
+        "[AtomicEnvironment] rcut plus the distance of its centre from the move "
+        "atom when that is larger, so no rcut atom is outside its sphere.",
+    )
+    position_tol: float = Field(
+        default=0.02,
+        gt=0.0,
+        description="Angstroms. A hit pairs every stored atom with a current atom of "
+        "the same species within this distance, and leaves no current atom unpaired "
+        "(with lookup_centre = stored; 'mapped' lets atoms near a sphere's surface "
+        "go unpaired).",
+    )
+    centre: Literal["move_atom", "midpoint"] = Field(
+        default="move_atom",
+        description="Centre of the compared sphere: 'move_atom' = the move atom at "
+        "the initial minimum; 'midpoint' = the mean, weighted by displacement, of the "
+        "initial and final positions of the atoms the reference event moves, as "
+        "mapped onto the site.",
+    )
+    lookup_centre: Literal["stored", "mapped"] = Field(
+        default="stored",
+        description="Where a lookup centres the site's sphere: 'stored' = on each "
+        "stored event's own centre, and every atom must pair; 'mapped' = on the "
+        "site's own centre, from the reference event mapped onto it. The two "
+        "centres differ a little, so an atom within position_tol, plus the distance "
+        "between the two centres, plus the difference of the two radii, of its own "
+        "sphere's surface may go unpaired, if the event's final positions do not "
+        "move it and its saddle does not move it by more than position_tol. Centres "
+        "over 0.1 A apart do not pair.",
+    )
+    orientation: Literal["same", "any"] = Field(
+        default="same",
+        description="Copies that match: 'same' = translation and periodic wrap only; "
+        "'any' = rotated and mirrored copies as well. 'any' needs centre = "
+        "move_atom and lookup_centre = stored.",
+    )
+    audit: bool = Field(
+        default=False,
+        description="Refine every hit anyway and record the difference between the "
+        "cached and the refined barrier. The run still uses the cached event.",
+    )
+    max_entries: int = Field(
+        default=10000,
+        gt=0,
+        description="Stored events at most; later events are not stored.",
+    )
+
+    @model_validator(mode="after")
+    def check_orientation_and_centre(self) -> "EventCacheConfig":
+        """Refuse `orientation = any` with a midpoint or mapped centre, as `EventCache` does."""
+        if (
+            self.enabled
+            and self.orientation == "any"
+            and (self.centre != "move_atom" or self.lookup_centre != "stored")
+        ):
+            raise ValueError(
+                f"[EventCache] orientation = any with centre = {self.centre}, "
+                f"lookup_centre = {self.lookup_centre}"
+            )
+        return self
+
+
 class RegionConfig(BaseModel):
     """Selects atoms by type, index, or geometric region (union semantics).
 
@@ -921,6 +997,17 @@ class BiasConfig(BaseModel):
         return v
 
 
+# INI sections that from_ini_file requires. The parameters doc uses the same
+# list: a section not named here is optional, even when the field has a default.
+REQUIRED_SECTIONS = (
+    "control",
+    "atomicenvironment",
+    "eventsearch",
+    "rateconstant",
+    "psr",
+)
+
+
 class Config(BaseModel):
     """Config for the KMC simulations."""
 
@@ -967,6 +1054,11 @@ class Config(BaseModel):
     eventrecycling: Optional[EventRecyclingConfig] = Field(
         default=None,
         description="Event recycling parameters. Required when control.recycle = True.",
+    )
+
+    eventcache: EventCacheConfig = Field(
+        default_factory=EventCacheConfig,
+        description="Event cache parameters. Off unless enabled = True.",
     )
 
     inactive_atoms: Optional[RegionConfig] = Field(
@@ -1025,14 +1117,7 @@ class Config(BaseModel):
         }
 
         # Check sections required
-        required_sections = [
-            "control",
-            "atomicenvironment",
-            "eventsearch",
-            "rateconstant",
-            "psr",
-        ]
-        for sec in required_sections:
+        for sec in REQUIRED_SECTIONS:
             if sec not in config_dict:
                 raise ValueError(f"Section [{sec}] mandatory in the INI file.")
 
