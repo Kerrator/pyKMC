@@ -1787,6 +1787,15 @@ class Config(BaseModel):
             )
         if (
             self.eventcache.enabled
+            and self.eventcache.symmetry == "sofi"
+            and self.atomicenvironment.style == "graph"
+        ):
+            raise ValueError(
+                "[EventCache] symmetry = sofi requires an [AtomicEnvironment] style "
+                "that labels crystal atoms (cannot use style = graph)"
+            )
+        if (
+            self.eventcache.enabled
             and self.eventcache.search
             and self.eventsearch.style == "dimer"
         ):
