@@ -350,6 +350,12 @@ class Refinement:
         existing_pairs = existing_pairs or set()
         self.results = []
         self._take_searches()
+        if self.event_cache is not None and self.event_cache.symmetry == "sofi":
+            self.event_cache.set_volume_symmetry(
+                self.system.positions,
+                self.system.types,
+                self.atomic_environment.atomic_environment_list,
+            )
         self._frozen = None
         if self.config.frozen_atoms is not None:
             # No refinement, executed event or cache hit may move one

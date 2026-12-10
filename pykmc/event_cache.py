@@ -756,6 +756,7 @@ class Sphere:
     positions: np.ndarray
     species: np.ndarray
     finite: bool = True
+    central_atom: int = -1
     _tree: Optional[cKDTree] = None
     _radii: Optional[np.ndarray] = None
     # centre = midpoint: the spheres cut from these atoms, by centre
@@ -850,6 +851,7 @@ class Entry:
     copy: Optional[int] = None
     centre: np.ndarray = dataclass_field(default_factory=lambda: np.zeros(3))
     radius: float = 0.0
+    sofi_ops: Optional[np.ndarray] = None
 
 
 @dataclass
@@ -951,6 +953,20 @@ class EventCache:
                 f"[EventCache] orientation = any with centre = {self.centre}, "
                 f"lookup_centre = {self.lookup_centre}"
             )
+        self.symmetry = config.symmetry
+        self.sofi_sym_thr = config.sofi_sym_thr
+        self.sofi_cut_radius = config.sofi_cut_radius
+        if self.symmetry == "sofi":
+            if self.orientation != "same":
+                raise ValueError(
+                    f"[EventCache] symmetry = sofi requires orientation = same "
+                    f"(got {self.orientation})"
+                )
+            if self.lookup_centre != "stored":
+                raise ValueError(
+                    f"[EventCache] symmetry = sofi requires lookup_centre = stored "
+                    f"(got {self.lookup_centre})"
+                )
         self.audit = config.audit
         self.max_entries = config.max_entries
         self.search = config.search
@@ -971,6 +987,15 @@ class EventCache:
                     f"[EventCache] radius {self.radius} A is not below half the cell "
                     f"width {width:.3f} A along periodic axis {axis}"
                 )
+            if (
+                self.symmetry == "sofi"
+                and self.pbc[axis]
+                and 2 * self.sofi_cut_radius >= width
+            ):
+                raise ValueError(
+                    f"[EventCache] sofi_cut_radius {self.sofi_cut_radius} A is not "
+                    f"below half the cell width {width:.3f} A along periodic axis {axis}"
+                )
             if self.pbc[axis]:
                 self.narrowest = min(self.narrowest, width)
         self.entries: dict[int, list[Entry]] = {}
@@ -983,6 +1008,14 @@ class EventCache:
         self.searched: list = []
         # Largest saddle displacement of an atom outside the sphere, this step
         self.largest_outside = 0.0
+        # Volume-level SOFI state (populated only when `symmetry = sofi`)
+        self._atom_sofi_ops: dict[int, np.ndarray] = {}
+        self._step_sofi_ops: np.ndarray = np.eye(3, dtype=float)[None, :, :]
+        self._sofi_calls: int = 0
+        self._sofi_group_sizes: list[int] = []
+        self._sofi_point_groups: list[str] = []
+        self._sofi_time_s: float = 0.0
+        self._sofi_refusals: Counter = Counter()
 
     def __len__(self) -> int:
         """Return the number of stored entries."""
@@ -1029,6 +1062,7 @@ class EventCache:
             indices=inside,
             positions=relative[inside],
             species=np.asarray(types)[inside],
+            central_atom=int(central_atom),
         )
 
     @staticmethod
@@ -1988,6 +2022,266 @@ class EventCache:
             pairing = self._pair(entry, sphere, field)
         return None if pairing is None else (sphere, pairing)
 
+    def set_volume_symmetry(
+        self,
+        positions: np.ndarray,
+        types: list | np.ndarray,
+        env_ids: Optional[Iterable[str]] = None,
+        defect_atoms: Optional[np.ndarray] = None,
+    ) -> list[Any]:
+        """Compute and attach volume-level SOFI symmetries for the current state.
+
+        No-op when ``symmetry == "none"``. When ``symmetry == "sofi"``, extracts
+        connected defect clusters from non-``"crystal"`` entries in ``env_ids``
+        (or explicit ``defect_atoms``), computes each cluster's point group via
+        :func:`pykmc.symmetries.compute_volume_symmetries`, and indexes its
+        orthogonal matrices by full-system atom index.
+
+        Parameters
+        ----------
+        positions : np.ndarray
+            Full-system atomic positions at the current minimum, (N, 3), A.
+        types : list or np.ndarray
+            Per-atom species labels, length N.
+        env_ids : Iterable[str], optional
+            Per-atom environment IDs from :class:`AtomicEnvironment`; atoms with
+            ``id != "crystal"`` are treated as defect atoms.
+        defect_atoms : np.ndarray, optional
+            Explicit full-system indices of defect atoms (overrides ``env_ids``).
+
+        Returns
+        -------
+        list[VolumeSymmetry]
+            Computed volume symmetry records (empty when ``symmetry != "sofi"``
+            or when refused before clustering).
+
+        """
+        if self.symmetry != "sofi":
+            return []
+        from .symmetries import compute_volume_symmetries
+
+        self._atom_sofi_ops = {}
+        eye = np.eye(3, dtype=float)[None, :, :]
+        self._step_sofi_ops = eye
+
+        if defect_atoms is not None:
+            defects = np.asarray(defect_atoms, dtype=int)
+        elif env_ids is not None:
+            env_list = list(env_ids)
+            defects = np.array(
+                [i for i, eid in enumerate(env_list) if eid != "crystal"], dtype=int
+            )
+            if len(defects) == len(env_list) and len(env_list) > 0:
+                self._sofi_refusals["all_atoms_noncrystal"] += 1
+                return []
+        else:
+            self._sofi_refusals["no_defect_atoms"] += 1
+            return []
+
+        if len(defects) == 0:
+            self._sofi_refusals["no_defect_atoms"] += 1
+            return []
+
+        volumes = compute_volume_symmetries(
+            positions,
+            types,
+            defects,
+            self.cell,
+            self.pbc,
+            cut_radius=self.sofi_cut_radius,
+            sym_thr=self.sofi_sym_thr,
+        )
+        all_groups: list[np.ndarray] = []
+        for vol in volumes:
+            if vol.elapsed_s > 0.0 or vol.refusal is None:
+                self._sofi_calls += 1
+                self._sofi_time_s += vol.elapsed_s
+            if vol.refusal is not None:
+                self._sofi_refusals[vol.refusal] += 1
+                continue
+            self._sofi_group_sizes.append(vol.n_sym)
+            self._sofi_point_groups.append(vol.point_group)
+            all_groups.append(vol.matrices)
+            for atom in vol.cut_atoms:
+                self._atom_sofi_ops[int(atom)] = vol.matrices
+            for atom in vol.defect_atoms:
+                self._atom_sofi_ops[int(atom)] = vol.matrices
+        if all_groups:
+            self._step_sofi_ops = self._merge_sofi_ops(*all_groups)
+        return volumes
+
+    @staticmethod
+    def _merge_sofi_ops(*groups: Optional[np.ndarray]) -> np.ndarray:
+        """Return deduplicated orthogonal matrices across ``groups``, identity first."""
+        unique = [np.eye(3, dtype=float)]
+        for group in groups:
+            if group is None:
+                continue
+            for mat in group:
+                if any(np.max(np.abs(mat - prev)) <= 1e-4 for prev in unique):
+                    continue
+                unique.append(np.asarray(mat, dtype=float))
+        return np.asarray(unique, dtype=float)
+
+    def _ops_for_sphere(self, sphere: Sphere) -> np.ndarray:
+        """Return the active SOFI matrices for ``sphere``'s defect volume."""
+        if sphere.central_atom >= 0:
+            return self._atom_sofi_ops.get(
+                sphere.central_atom, np.eye(3, dtype=float)[None, :, :]
+            )
+        return self._step_sofi_ops
+
+    def _canonical_sofi_op(
+        self,
+        positions: np.ndarray,
+        field: np.ndarray,
+        ops: np.ndarray,
+    ) -> np.ndarray:
+        """Pick a deterministic canonical SOFI matrix from ``ops`` for an entry."""
+        if len(ops) <= 1:
+            return np.eye(3, dtype=float)
+        lengths = np.linalg.norm(field, axis=1)
+        moved = np.flatnonzero(lengths > self.saddle_disp_thr)
+        sel = moved if len(moved) > 0 else np.arange(len(positions))
+        pos_sel = positions[sel]
+        fld_sel = field[sel]
+        eye = np.eye(3, dtype=float)
+        best_key: Optional[tuple] = None
+        best_op = eye
+        for op in ops:
+            rows = np.concatenate(
+                [_grid(fld_sel @ op, KEY_GRID), _grid(pos_sel @ op, KEY_GRID)], axis=1
+            )
+            if len(rows):
+                rows = rows[np.lexsort(rows.T[::-1])]
+            key = (
+                tuple(map(tuple, rows.tolist())),
+                int(np.linalg.det(op) < 0),
+                int(_grid(np.linalg.norm(op - eye), TURN_GRID)),
+                tuple(_grid(op.ravel(), TURN_GRID).tolist()),
+            )
+            if best_key is None or key < best_key:
+                best_key = key
+                best_op = op
+        return best_op
+
+    def _pair_sofi(
+        self,
+        entry: Entry,
+        around: Sphere,
+        neighbors: np.ndarray,
+        final_displacements: np.ndarray,
+        memo: dict,
+    ) -> Optional[tuple[Sphere, np.ndarray, Optional[np.ndarray]]]:
+        """Match ``entry`` against ``around`` over the volume SOFI group."""
+        ops = self._merge_sofi_ops(self._ops_for_sphere(around), entry.sofi_ops)
+        tol = self.position_tol
+        eye = np.eye(3, dtype=float)
+
+        # Fast check of unturned match first
+        unturned_cut = self._cut(around, entry.centre, entry.radius)
+        unturned_field = self._field(unturned_cut, neighbors, final_displacements, memo)
+        solutions: list[tuple[Solution, Sphere]] = []
+        if unturned_field is not None:
+            pairing = self._pair(entry, unturned_cut, unturned_field)
+            if pairing is not None:
+                sol = self._unturned(entry, unturned_cut, unturned_field, pairing)
+                if sol.prefix[:2] == (0, 0):
+                    return unturned_cut, sol.pairing, None
+                solutions.append((sol, unturned_cut))
+
+        if len(ops) <= 1:
+            if not solutions:
+                return None
+            best_sol, best_cut = solutions[0]
+            return best_cut, best_sol.pairing, None
+
+        # Pre-filter candidate ops by lead final displacement for move_atom centre
+        candidate_ops = ops[1:]
+        if self.centre == "move_atom":
+            if unturned_field is None:
+                return None
+            if len(entry.species) != len(around.species):
+                return None
+            lengths = np.linalg.norm(entry.final_displacements, axis=1)
+            lead_idx = int(np.argmax(lengths)) if len(lengths) else 0
+            lead_len = float(lengths[lead_idx]) if len(lengths) else 0.0
+            if lead_len > self.saddle_disp_thr:
+                site_moved = np.flatnonzero(
+                    np.linalg.norm(unturned_field, axis=1) > self.saddle_disp_thr
+                )
+                if len(site_moved) == 0:
+                    return None
+                margin = COPY_ATOL + max(
+                    0.05,
+                    self.sofi_sym_thr * lead_len / max(self.sofi_cut_radius, 1.0),
+                )
+                turned_leads = entry.final_displacements[lead_idx] @ candidate_ops
+                diff = np.abs(
+                    turned_leads[:, None, :] - unturned_field[site_moved][None, :, :]
+                )
+                keep = np.any(np.all(diff <= margin, axis=2), axis=1)
+                candidate_ops = candidate_ops[keep]
+
+        search_bound = max(tol, self.sofi_sym_thr)
+        for op in candidate_ops:
+            cut = self._cut(around, entry.centre @ op, entry.radius)
+            if len(cut.species) != len(entry.species):
+                continue
+            field = self._field(cut, neighbors, final_displacements, memo)
+            if field is None:
+                continue
+            turned_pos = entry.positions @ op
+            distances, pairing = cut.tree.query(
+                turned_pos, distance_upper_bound=search_bound
+            )
+            if not np.all(np.isfinite(distances)):
+                continue
+            if len(np.unique(pairing)) != len(pairing):
+                continue
+            if np.any(cut.species[pairing] != entry.species):
+                continue
+
+            use_op = op
+            pos_err = float(distances.max())
+            fld_err = float(
+                np.abs(entry.final_displacements @ use_op - field[pairing]).max()
+            )
+            if not (pos_err < tol and fld_err <= COPY_ATOL):
+                if search_bound <= tol:
+                    continue
+                fitted = self._refit(entry, cut, field, pairing, op)
+                pos_err = float(
+                    np.linalg.norm(
+                        entry.positions @ fitted - cut.positions[pairing], axis=1
+                    ).max()
+                )
+                fld_err = float(
+                    np.abs(entry.final_displacements @ fitted - field[pairing]).max()
+                )
+                if not (pos_err < tol and fld_err <= COPY_ATOL):
+                    continue
+                use_op = fitted
+
+            is_identity = bool(np.allclose(use_op, eye, atol=1e-6))
+            sol = self._solution(
+                entry,
+                eye if is_identity else use_op,
+                pairing,
+                (pos_err, fld_err),
+                turned=not is_identity,
+            )
+            solutions.append((sol, cut))
+
+        if not solutions:
+            return None
+        best_sol, best_cut = min(solutions, key=lambda item: item[0])
+        return (
+            best_cut,
+            best_sol.pairing,
+            best_sol.turn if best_sol.turned else None,
+        )
+
     def _find(
         self,
         reference: int,
@@ -2025,6 +2319,13 @@ class EventCache:
             if entry.site is not None and (
                 entry.site is not around or entry.copy != copy
             ):
+                continue
+            if self.symmetry == "sofi" and entry.site is None:
+                sofi_found = self._pair_sofi(
+                    entry, around, neighbors, final_displacements, memo
+                )
+                if sofi_found is not None:
+                    return entry, sofi_found[0], sofi_found[1], sofi_found[2]
                 continue
             if self.orientation != "any" or entry.site is not None:
                 found = self._match(entry, around, neighbors, final_displacements, memo)
@@ -2141,7 +2442,10 @@ class EventCache:
             self.counts[f"hits_{entry.source}"] += 1
         displacements = entry.saddle_displacements[kept].copy()
         if turn is not None:
-            self.counts["turned_hits"] += 1
+            if self.symmetry == "sofi":
+                self.counts["sofi_hits"] += 1
+            else:
+                self.counts["turned_hits"] += 1
             displacements = displacements @ turn
         return Hit(
             barrier=entry.barrier,
@@ -2243,19 +2547,35 @@ class EventCache:
         if np.any(outside):
             self.counts[f"{prefix}stored_outer_dropped"] += 1
             moved, local = moved[~outside], local[~outside]
+        entry_positions = own.positions.copy()
+        entry_field = field
+        entry_saddle = saddle_displacements[moved].copy()
+        entry_centre = centre
+        entry_sofi_ops: Optional[np.ndarray] = None
+        if self.symmetry == "sofi":
+            entry_sofi_ops = self._ops_for_sphere(sphere)
+            if source != "search" and len(entry_sofi_ops) > 1:
+                canon_op = self._canonical_sofi_op(
+                    entry_positions, entry_field, entry_sofi_ops
+                )
+                entry_positions = entry_positions @ canon_op
+                entry_field = entry_field @ canon_op
+                entry_saddle = entry_saddle @ canon_op
+                entry_centre = entry_centre @ canon_op
         entry = Entry(
             num_reference_event=int(reference),
-            positions=own.positions.copy(),
+            positions=entry_positions,
             species=own.species.copy(),
-            final_displacements=field,
+            final_displacements=entry_field,
             saddle_atoms=local,
-            saddle_displacements=saddle_displacements[moved].copy(),
+            saddle_displacements=entry_saddle,
             barrier=float(barrier),
             source=source,
             site=sphere if source == "search" else None,
             copy=copy if source == "search" else None,
-            centre=centre,
+            centre=entry_centre,
             radius=radius,
+            sofi_ops=entry_sofi_ops,
         )
         if self.orientation == "any":
             entry.turns = self._turns(entry)
@@ -2387,6 +2707,19 @@ class EventCache:
             # Entries now in the store that get no turns (no seeds: no two
             # atoms out of line with the centre): served as they stand only.
             info["entries_without_turns"] = sum(self.without_turns.values())
+        if self.symmetry == "sofi":
+            info["sofi_hits"] = int(self.counts["sofi_hits"])
+            info["sofi_calls"] = int(self._sofi_calls)
+            info["sofi_group_sizes"] = list(self._sofi_group_sizes)
+            info["sofi_point_groups"] = list(self._sofi_point_groups)
+            info["sofi_time_ms"] = round(self._sofi_time_s * 1000.0, 3)
+            if self._sofi_refusals:
+                info["sofi_refusals"] = dict(self._sofi_refusals)
+            self._sofi_calls = 0
+            self._sofi_group_sizes = []
+            self._sofi_point_groups = []
+            self._sofi_time_s = 0.0
+            self._sofi_refusals = Counter()
         for key in WHEN_NONZERO:
             if key not in SEARCH_KEYS and self.counts[key]:
                 info[key] = int(self.counts[key])

@@ -1247,6 +1247,30 @@ class EventCacheConfig(BaseModel):
         "difference of the two minima, so the error of the hit goes into it. No "
         "effect without `reverse`.",
     )
+    symmetry: Literal["none", "sofi"] = Field(
+        default="none",
+        description="Volume-level symmetry for the cache: 'none' = off (default); "
+        "'sofi' = compute the defect volume's point group once per step via IRA "
+        "SOFI, canonicalize stored entries over its orbit, and map cached events "
+        "back through the matching SOFI operation on lookup. Requires "
+        "orientation = same and lookup_centre = stored.",
+    )
+    sofi_sym_thr: float = Field(
+        default=0.1,
+        gt=0.0,
+        le=0.5,
+        description="Angstroms. Hausdorff distance tolerance passed to IRA SOFI "
+        "when symmetry = sofi (about 6x the per-component position noise; capped "
+        "at 0.5 A to avoid merging distinct structures or hitting SOFI's "
+        "400-operation cap).",
+    )
+    sofi_cut_radius: float = Field(
+        default=4.4,
+        gt=0.0,
+        description="Angstroms. Radius of the union-of-spheres cut around each "
+        "defect (non-crystal) atom used to build a defect volume for SOFI "
+        "(e.g. 4.4 A sits in the bcc Fe 3NN/4NN gap).",
+    )
 
     @model_validator(mode="after")
     def check_orientation_and_centre(self) -> "EventCacheConfig":
@@ -1260,6 +1284,22 @@ class EventCacheConfig(BaseModel):
                 f"[EventCache] orientation = any with centre = {self.centre}, "
                 f"lookup_centre = {self.lookup_centre}"
             )
+        return self
+
+    @model_validator(mode="after")
+    def check_sofi_settings(self) -> "EventCacheConfig":
+        """Refuse `[EventCache] symmetry = sofi` with incompatible orientation or lookup centre."""
+        if self.enabled and self.symmetry == "sofi":
+            if self.orientation != "same":
+                raise ValueError(
+                    f"[EventCache] symmetry = sofi requires orientation = same "
+                    f"(got {self.orientation})"
+                )
+            if self.lookup_centre != "stored":
+                raise ValueError(
+                    f"[EventCache] symmetry = sofi requires lookup_centre = stored "
+                    f"(got {self.lookup_centre})"
+                )
         return self
 
 
@@ -1800,6 +1840,8 @@ class Config(BaseModel):
             raise ValueError(f"{needs} [EventCache] centre = move_atom")
         if cache.orientation != "same":
             raise ValueError(f"{needs} [EventCache] orientation = same")
+        if cache.symmetry != "none":
+            raise ValueError(f"{needs} [EventCache] symmetry = none")
         if cache.reverse:
             raise ValueError(f"{needs} [EventCache] reverse = False")
         if not self.eventsearch.active_volume:
