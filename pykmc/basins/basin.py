@@ -71,19 +71,14 @@ class BasinsGenericEvents:
         reference_table,
         known_environments,
         manager,
-        rate_constant: RateConstant = None,
+        rate_constant: RateConstant,
         loggers: LogKMC = None,
     ) -> None:
         self.config = config  # Config object with basins parameters
         self.explorer = None  # object to explore a state in the basin
         self.reference_table = reference_table  # Object with reference generic events
         self.manager = manager  # object to do external task (minimize, refine)
-        # computes the rate constant of refined events, built from the config if None
-        if rate_constant is None:
-            rate_constant = RateConstant.create(
-                config.rateconstant.style, config=config.rateconstant
-            )
-        self.rate_constant = rate_constant
+        self.rate_constant = rate_constant  # rate constant of refined events
         self.loggers = loggers  # simulation loggers, nothing is logged if None
 
         self.connectivity_table = None  # Dataframe of basin connexion state
@@ -566,7 +561,7 @@ class BasinsGenericEvents:
                     "rcut", row["central_atom"]
                 )
 
-                if self.config.control.active_volume == True:
+                if self.config.eventsearch.active_volume:
                     # add a job to manager queue
                     future2 = self.manager.partn_refine(
                         config=self.config,
@@ -576,6 +571,8 @@ class BasinsGenericEvents:
                         types=tmp_system.types.copy(),
                         saddle_idx=neighbors.copy(),
                         saddle_positions=saddle_positions.copy(),
+                        rmov=self.config.eventsearch.rmov,
+                        rbuff=self.config.eventsearch.rbuff,
                     )
                 # Move system do saddle positions
                 else:
@@ -607,7 +604,7 @@ class BasinsGenericEvents:
             if not result_sad.is_ok():
                 return result_sad
             E_sad = result_sad.ok_value().E_saddle
-            if self.config.control.active_volume == True:
+            if self.config.eventsearch.active_volume:
                 dE = E_sad
             else:
                 dE = E_sad - E_min

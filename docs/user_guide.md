@@ -185,10 +185,23 @@ The event is added to the reference table only if it satisfies all the following
 - $dE_{backward}$ > `emin_event` 
 - it is not highly asymmetric: the event is rejected if both $dE_{forward}$ > `energy_asymmetry` x `backward_emin_event` and $dE_{backward}$ < `backward_emin_event`. 
 
+An event whose initial and final atomic environments have the same ID is stored as its own backward event when its two barriers differ by less than `self_reverse_energy_thr` (default 0.25 eV). Otherwise its backward event is stored as a second reference event.
+
 Once a reference event is reused, it is refined to adapt to the current atomic configuration. The refinement is considered successful if:
 - The central atom moves less than `refined_minimum_delr_thr` between the current position and the refined minimum.
 - The difference in energy barriers between the generic and refined events is less than `refined_energy_thr`.
 These thresholds ensure that the refined event remains consistent with the original.
+
+For large systems, event searches and refinements can be performed in an active volume around the central atom instead of the full system, by setting `active_volume = True` together with `rmov` (radius of the movable atoms) and `rbuff` (thickness of the fixed buffer around them):
+```INI
+[EventSearch]
+style = partn
+nsearch = 50
+active_volume = True
+rmov = 15
+rbuff = 6
+```
+When `active_volume = True`, `rmov` and `rbuff` are required and `rmov + rbuff` must be larger than `rcut`. With `active_volume = False` (default), they are ignored. See [Active volumes](active_volumes.md) for details.
 
 To further control the behavior of the selected event search algorithm (style), you must define a separate section matching the algorithm name. For instance, if you choose `style = partn` you must also include a `[pARTn]` section in your INI file to configure specific parameters for the pARTn method. 
 
