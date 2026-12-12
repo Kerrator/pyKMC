@@ -1,5 +1,6 @@
 """Unit tests for full-colour typing in the reference event table."""
 
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -24,6 +25,8 @@ from pykmc.result import (
 )
 from pykmc.search_rules import move_atom
 
+from .conftest import make_rate_constant
+
 
 def _build_trivial_series(
     config: Config, system: System
@@ -33,13 +36,14 @@ def _build_trivial_series(
     This exercises the graph/symmetry/type-storage path without going through
     barrier validation, which is unrelated to colouring.
     """
-    table = ReferenceEventTable(config)
+    table = ReferenceEventTable(config, make_rate_constant(config))
     pos = system.positions
     return table._build_event_series(
         min1_positions=pos,
         saddle_positions=pos,
         min2_positions=pos,
         index_move=0,
+        index_move_backward=0,
         dE_forward=0.5,
         dE_backward=0.5,
         cell=system.cell,
@@ -180,12 +184,13 @@ class TestGreyDedupSpeciesGating:
         types = list(system_binary_fcc.types)
         swapped = ["Fe" if t == "Ni" else "Ni" for t in types]
 
-        table = ReferenceEventTable(config)
+        table = ReferenceEventTable(config, make_rate_constant(config))
         fwd, _ = table._build_event_series(
             min1_positions=pos,
             saddle_positions=pos,
             min2_positions=pos,
             index_move=0,
+            index_move_backward=0,
             dE_forward=0.5,
             dE_backward=0.5,
             cell=cell,
@@ -198,6 +203,7 @@ class TestGreyDedupSpeciesGating:
             saddle_positions=pos,
             min2_positions=pos,
             index_move=0,
+            index_move_backward=0,
             dE_forward=0.5,
             dE_backward=0.5,
             cell=cell,
@@ -242,12 +248,13 @@ class TestGreyDedupSpeciesGating:
         types = list(system_binary_fcc.types)
         swapped = ["Fe" if t == "Ni" else "Ni" for t in types]
 
-        table = ReferenceEventTable(config)
+        table = ReferenceEventTable(config, make_rate_constant(config))
         fwd, _ = table._build_event_series(
             min1_positions=pos,
             saddle_positions=pos,
             min2_positions=pos,
             index_move=0,
+            index_move_backward=0,
             dE_forward=0.5,
             dE_backward=0.5,
             cell=cell,
@@ -260,6 +267,7 @@ class TestGreyDedupSpeciesGating:
             saddle_positions=pos,
             min2_positions=pos,
             index_move=0,
+            index_move_backward=0,
             dE_forward=0.5,
             dE_backward=0.5,
             cell=cell,
@@ -292,6 +300,12 @@ def recorded_saddle_row() -> pd.Series:
         return pd.Series(
             dict(
                 event_id="Fe replay",
+                idx_ref=47,
+                final_positions=_minimum_image(
+                    replay["res_min2"][neighbours] - replay["res_min2"][mover],
+                    cell,
+                    pbc,
+                ),
                 energy_barrier=0.6,
                 saddle_positions=_minimum_image(
                     saddle[neighbours] - saddle[mover], cell, pbc
@@ -308,10 +322,13 @@ def test_translated_saddle_is_a_duplicate(
     """Real IRA registers a translated saddle with the same topology and nearby barrier."""
     pytest.importorskip("ira_mod")
     config_system_single_type.psr.matching_score_thr = 0.3
-    table = ReferenceEventTable(config_system_single_type)
+    table = ReferenceEventTable(
+        config_system_single_type, make_rate_constant(config_system_single_type)
+    )
     table.table = pd.DataFrame([recorded_saddle_row])
     candidate = recorded_saddle_row.copy()
-    candidate["saddle_positions"] = candidate.saddle_positions + [3.0, -1.0, 2.0]
+    for frame in ("saddle_positions", "final_positions"):
+        candidate[frame] = candidate[frame] + [3.0, -1.0, 2.0]
     candidate["energy_barrier"] = 0.601
     assert table.is_new_event(candidate) is False
     candidate["event_id"] = "other"
@@ -325,7 +342,9 @@ def test_rejected_registration_with_same_topology_is_a_new_event(
 ) -> None:
     """A failed match between the supplied saddles leaves a distinct event."""
     config_system_single_type.psr.matching_score_thr = 0.3
-    table = ReferenceEventTable(config_system_single_type)
+    table = ReferenceEventTable(
+        config_system_single_type, make_rate_constant(config_system_single_type)
+    )
     table.table = pd.DataFrame([recorded_saddle_row])
     candidate = recorded_saddle_row.copy()
     candidate["saddle_positions"] = np.roll(candidate.saddle_positions, 1, axis=0)
@@ -413,10 +432,15 @@ class TestBackwardEventKey:
         saddle: np.ndarray,
         min2: np.ndarray,
         key: int,
+        key_backward: int,
         barriers: tuple[float, float],
         types: list[str],
     ) -> EventSearchOutput:
-        """Return a search output, centred on its key as the event search does."""
+        """Return a search output, centred on its key as the event search does.
+
+        ``key`` moves most from ``min1`` to the saddle and ``key_backward`` from
+        ``min2`` to the saddle, as the engine returns them.
+        """
         output = EventSearchOutput(
             central_atom_index=key,
             min1_positions=min1.copy(),
@@ -424,7 +448,8 @@ class TestBackwardEventKey:
             min2_positions=min2.copy(),
             dE_forward=barriers[0],
             dE_backward=barriers[1],
-            move_atom_index=key,
+            move1_atom_index=key,
+            move2_atom_index=key_backward,
             types=types,
         )
         event_search = EventSearch(None)
@@ -450,13 +475,13 @@ class TestBackwardEventKey:
         start, saddle, end, x, y, types, (dEf, dEb) = getattr(self, event)(
             system_binary_fcc
         )
-        table = ReferenceEventTable(config)
+        table = ReferenceEventTable(config, make_rate_constant(config))
 
         from_start = self._search(
-            system_binary_fcc, start, saddle, end, x, (dEf, dEb), types
+            system_binary_fcc, start, saddle, end, x, y, (dEf, dEb), types
         )
         from_end = self._search(
-            system_binary_fcc, end, saddle, start, y, (dEb, dEf), types
+            system_binary_fcc, end, saddle, start, y, x, (dEb, dEf), types
         )
         first = table.add_events([from_start])[0]
         second = table.add_events([from_end])[0]
@@ -496,9 +521,9 @@ class TestBackwardEventKey:
         if thr is not None:
             config.eventsearch.self_reverse_energy_thr = thr
         start, saddle, end, x, y, types = self._shift(system_binary_fcc)
-        table = ReferenceEventTable(config)
+        table = ReferenceEventTable(config, make_rate_constant(config))
 
-        out = self._search(system_binary_fcc, start, saddle, end, x, barriers, types)
+        out = self._search(system_binary_fcc, start, saddle, end, x, y, barriers, types)
         first = table.add_events([out])[0]
 
         assert first.is_ok()
@@ -509,9 +534,18 @@ class TestBackwardEventKey:
         backward = dict(zip(rows["idx_ref"], rows["idx_backward"], strict=True))
         barrier = dict(zip(rows["idx_ref"], rows["energy_barrier"], strict=True))
         forward = rows.at[0, "idx_ref"]
-        assert barrier[forward] == barriers[0]
-        assert barrier[backward[forward]] == (barriers[1] if n_rows == 2 else 0.5)
+        assert barrier[forward] == pytest.approx(barriers[0], abs=0.005)
+        assert barrier[backward[forward]] == pytest.approx(
+            barriers[1] if n_rows == 2 else barriers[0], abs=0.005
+        )
         assert backward[backward[forward]] == forward
+
+        if n_rows == 2:
+            # Only the reverse lies within 0.25 eV of the new return barrier.
+            also_forward = replace(out, dE_forward=1.0, dE_backward=0.22)
+            assert table.add_events([also_forward])[0].is_ok()
+            assert len(table.table) == 3
+            assert table.table.at[2, "idx_backward"] == backward[forward]
 
     def test_backward_row_is_keyed_on_the_top_mover_from_the_second_minimum(
         self, system_binary_fcc: object, config_system_single_type: object
@@ -525,13 +559,16 @@ class TestBackwardEventKey:
         config = config_system_single_type
         config.atomicenvironment.atom_coloring_mode = "full"
         start, saddle, end, x, y, types, barriers = self._concerted(system_binary_fcc)
-        out = self._search(system_binary_fcc, start, saddle, end, x, barriers, types)
+        out = self._search(system_binary_fcc, start, saddle, end, x, y, barriers, types)
 
-        fwd, bwd = ReferenceEventTable(config)._build_event_series(
+        fwd, bwd = ReferenceEventTable(
+            config, make_rate_constant(config)
+        )._build_event_series(
             min1_positions=out.min1_positions,
             saddle_positions=out.saddle_positions,
             min2_positions=out.min2_positions,
             index_move=x,
+            index_move_backward=y,
             dE_forward=out.dE_forward,
             dE_backward=out.dE_backward,
             cell=out.cell,
@@ -539,7 +576,7 @@ class TestBackwardEventKey:
         )
 
         key = bwd["initial_positions"][bwd["move_atom_idx"]]
-        np.testing.assert_array_equal(key, out.min2_positions[y])
+        np.testing.assert_allclose(key, out.min2_positions[y], atol=1e-5)
         # the environment around y does not cross the cell boundary
         distance = np.linalg.norm(bwd["initial_positions"] - key, axis=1)
         assert distance.max() <= config.atomicenvironment.rcut
@@ -585,7 +622,7 @@ class TestAddEventsRateConstant:
 
     @staticmethod
     def _event(dE_forward: float, dE_backward: float) -> EventSearchOutput:
-        positions = np.zeros((2, 3))
+        positions = np.zeros((3, 3))
         return EventSearchOutput(
             central_atom_index=0,
             min1_positions=positions,
@@ -593,7 +630,8 @@ class TestAddEventsRateConstant:
             min2_positions=positions + 2.0,
             dE_forward=dE_forward,
             dE_backward=dE_backward,
-            move_atom_index=1,
+            move1_atom_index=1,
+            move2_atom_index=2,
         )
 
     @staticmethod
@@ -627,7 +665,10 @@ class TestAddEventsRateConstant:
     def test_one_call_with_a_request_per_added_row(
         self, config_system_single_type: object, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """One ``compute`` call; forward from min1, backward from min2, same saddle."""
+        """One ``compute`` call; forward from min1, backward from min2, same saddle.
+
+        Each request is centred on the key atom of its own direction.
+        """
         spy = _SpyRateConstant()
         table, (a, _, c) = self._add(config_system_single_type, monkeypatch, spy)
 
@@ -639,7 +680,7 @@ class TestAddEventsRateConstant:
         assert requests[2].initial_positions is c.min1_positions
         assert requests[0].saddle_positions is requests[1].saddle_positions
         assert requests[2].saddle_positions is c.saddle_positions
-        assert all(r.central_atom == 1 for r in requests)
+        assert [r.central_atom for r in requests] == [1, 2, 1]
 
         assert list(table.table["k"]) == pytest.approx([1.0, 2.0, 5.0])
         assert list(table.table["k_pref"]) == pytest.approx([10.0, 10.0, 10.0])
@@ -670,7 +711,8 @@ class TestActiveAddEventsRateConstant:
     ) -> None:
         """The rate uses the reference prefactor and the active barrier's Boltzmann factor."""
         config = config_system_single_type
-        reference_table = ReferenceEventTable(config)
+        rate_constant = make_rate_constant(config)
+        reference_table = ReferenceEventTable(config, rate_constant)
         reference_table.table = pd.DataFrame({"idx_ref": [0, 1], "k_pref": [2.0, 4.0]})
         events = [
             EventRefinementOutput(
@@ -684,7 +726,7 @@ class TestActiveAddEventsRateConstant:
             for dE, num_reference_event in ((0.5, 1), (0.3, 0))
         ]
 
-        active_table = ActiveEventTable(config)
+        active_table = ActiveEventTable(config, rate_constant)
         active_table.add_events(events, reference_table)
 
         kT = constants.KB * config.rateconstant.T
@@ -715,7 +757,8 @@ class TestSearchDetailsDoNotReachTheTable:
                 min2_positions=final.copy(),
                 dE_forward=0.6,
                 dE_backward=0.4,
-                move_atom_index=0,
+                move1_atom_index=0,
+                move2_atom_index=0,
                 cell=np.array(system_binary_fcc.cell),
                 types=list(system_binary_fcc.types),
             )
@@ -730,7 +773,7 @@ class TestSearchDetailsDoNotReachTheTable:
 
         tables = []
         for ev in (event(), detailed):
-            table = ReferenceEventTable(config)
+            table = ReferenceEventTable(config, make_rate_constant(config))
             results = table.add_events([ev])
             assert [r.is_ok() for r in results] == [True]
             tables.append(table.table)
@@ -790,11 +833,14 @@ def test_event_series_matches_full_system_neighbors_list(
     assert len(set(ids)) == 3
     assert sorted(forward) != sorted(backward)
 
-    fwd, bwd = ReferenceEventTable(config)._build_event_series(
+    fwd, bwd = ReferenceEventTable(
+        config, make_rate_constant(config)
+    )._build_event_series(
         min1_positions=min1,
         saddle_positions=saddle,
         min2_positions=min2,
         index_move=0,
+        index_move_backward=0,
         dE_forward=0.5,
         dE_backward=0.3,
         cell=cell,

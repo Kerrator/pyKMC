@@ -13,6 +13,7 @@ from pykmc.psr.strategies.ira import IRAStrategy
 from pykmc.refinement import Refinement
 from pykmc.result import EventSearchOutput
 from pykmc.utils import geometry
+from ..conftest import make_rate_constant
 
 
 @dataclass
@@ -137,7 +138,8 @@ def test_backward_row_refines_across_a_half_cell_tie(
     saddle = (initial + final) / 2
     event = EventSearchOutput(
         central_atom_index=0,
-        move_atom_index=0,
+        move1_atom_index=0,
+        move2_atom_index=0,
         types=types,
         cell=cell,
         min1_positions=initial,
@@ -146,7 +148,7 @@ def test_backward_row_refines_across_a_half_cell_tie(
         dE_forward=0.55,
         dE_backward=0.45,
     )
-    catalogue = ReferenceEventTable(config)
+    catalogue = ReferenceEventTable(config, make_rate_constant(config))
     catalogue.add_events([event])
     forward = catalogue.table.iloc[0]
     backward = catalogue.table.set_index("idx_ref", drop=False).loc[

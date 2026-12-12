@@ -40,6 +40,7 @@ from .test_carried_row_reconstruction import (
     _config,
     _reference_events,
 )
+from ..conftest import make_rate_constant
 
 _RCUT = 6.5
 
@@ -216,7 +217,9 @@ def test_refinement_stores_the_shell_and_the_table_prunes_on_it(
     )
     refinement.execute(_reference_events(), _TOTAL_ENERGY)
     table = ActiveEventTable(
-        config, recycler=ShellDisplacementRecycling(shell_thr=0.005)
+        config,
+        make_rate_constant(config),
+        recycler=ShellDisplacementRecycling(shell_thr=0.005),
     )
     reference_table = SimpleNamespace(
         table=_reference_events()[["idx_ref"]].assign(k_pref=1.0)

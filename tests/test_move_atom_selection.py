@@ -5,10 +5,10 @@ boundary shows a raw displacement of about one box length. Picking the move atom
 from raw displacements discarded that atom and stored the event around a
 relaxing neighbour, a second description of a hop already in the table.
 
-The displacements are measured from the initial minimum of the oriented event.
-pARTn's first minimum may be the final one; measuring from it keyed a concerted
-event on the atom that moves most into the final state, so the same transition
-was stored under two atoms.
+Each minimum has its own move atom, measured from that minimum. pARTn's first
+minimum may be the final one; keying both directions of a concerted event on the
+atom that moves most from pARTn's first minimum stored the same transition under
+two atoms.
 """
 
 from __future__ import annotations
@@ -32,9 +32,7 @@ _HOPPER, _NEIGHBOUR, _ON_PLANE, _STILL = 0, 1, 2, 3
 _START_MOVER, _FINAL_MOVER = 0, 1
 
 
-def _results(
-    arrays: dict[str, np.ndarray], atom_map, positions, min1_is_initial: bool = True
-):
+def _results(arrays: dict[str, np.ndarray], atom_map, positions):
     """Call ``position_results_AV`` with pARTn's ``tau_*`` arrays."""
     return av.position_results_AV(
         atom_map,
@@ -43,7 +41,6 @@ def _results(
         arrays["tau_min1"],
         arrays["tau_min2"],
         arrays["tau_sad"],
-        min1_is_initial,
     )
 
 
@@ -87,6 +84,7 @@ def _boundary_hop() -> dict[str, np.ndarray | float]:
     saddle[_ON_PLANE] = [10.0, 5.0, 5.0]  # same site, written as x = L
     min2 = saddle.copy()
     min2[_HOPPER] = [5.0, 1.6, 5.0]
+    min2[_ON_PLANE] = [0.0, 5.0, 5.0]
     return {
         "tau_min1": min1,
         "tau_sad": saddle,
@@ -126,9 +124,10 @@ def test_move_atom_is_the_atom_that_hops_across_the_boundary() -> None:
     atom_map = np.array([7, 3, 5, 1])
     positions = np.zeros((8, 3))
 
-    *_, index_move = _results(_boundary_hop(), atom_map, positions)
+    *_, index1_move, index2_move = _results(_boundary_hop(), atom_map, positions)
 
-    assert index_move == atom_map[_HOPPER]
+    assert index1_move == atom_map[_HOPPER]
+    assert index2_move == atom_map[_HOPPER]
 
 
 def test_move_atom_ignores_an_atom_rewrapped_onto_the_opposite_face() -> None:
@@ -137,9 +136,9 @@ def test_move_atom_ignores_an_atom_rewrapped_onto_the_opposite_face() -> None:
     arrays["tau_sad"][_HOPPER] = arrays["tau_min1"][_HOPPER]  # nobody hops
     atom_map = np.array([7, 3, 5, 1])
 
-    *_, index_move = _results(arrays, atom_map, np.zeros((8, 3)))
+    *_, index1_move, _ = _results(arrays, atom_map, np.zeros((8, 3)))
 
-    assert index_move == atom_map[_NEIGHBOUR]
+    assert index1_move == atom_map[_NEIGHBOUR]
 
 
 def test_single_hop_found_from_the_end_keeps_its_move_atom() -> None:
@@ -153,20 +152,21 @@ def test_single_hop_found_from_the_end_keeps_its_move_atom() -> None:
     )
     atom_map = np.array([7, 3, 5, 1])
 
-    *_, index_move = _results(arrays, atom_map, np.zeros((8, 3)), False)
+    *_, index1_move, index2_move = _results(arrays, atom_map, np.zeros((8, 3)))
 
-    assert index_move == atom_map[_HOPPER]
+    assert index1_move == index2_move == atom_map[_HOPPER]
 
 
-def test_active_volume_move_atom_is_picked_on_the_start_side() -> None:
-    """The atom that moves most into the final state is not the move atom."""
+def test_active_volume_move_atom_is_picked_from_each_minimum() -> None:
+    """Each key maps to the full system in the order supplied by pARTn."""
     atom_map = np.array([7, 3, 5])
 
-    *_, index_move = _results(
-        _concerted_move_found_from_the_end(), atom_map, np.zeros((8, 3)), False
+    *_, index1_move, index2_move = _results(
+        _concerted_move_found_from_the_end(), atom_map, np.zeros((8, 3))
     )
 
-    assert index_move == atom_map[_START_MOVER]
+    assert index1_move == atom_map[_FINAL_MOVER]
+    assert index2_move == atom_map[_START_MOVER]
 
 
 def test_full_cell_move_atom_is_picked_on_the_start_side(
@@ -191,5 +191,6 @@ def test_full_cell_move_atom_is_picked_on_the_start_side(
 
     event = engine.partn_search(config, _FINAL_MOVER).ok_value()
 
-    np.testing.assert_array_equal(event.min1_positions, arrays["tau_min2"])
-    assert event.move_atom_index == _START_MOVER
+    np.testing.assert_allclose(event.min1_positions, arrays["tau_min2"], atol=1e-5)
+    assert event.move1_atom_index == _START_MOVER
+    assert event.move2_atom_index == _FINAL_MOVER

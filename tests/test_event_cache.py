@@ -24,6 +24,7 @@ from pykmc.event_table import ActiveEventTable
 from pykmc.kmc import KMC
 from pykmc.refinement import Refinement
 from pykmc.result import Err, ErrorInfo, ErrorType, Ok
+from .conftest import make_rate_constant
 
 A = 2.855  # bcc Fe lattice parameter, A
 CELLS = 8  # 8 x 8 x 8 cubic cells: 1024 sites, 22.84 A, two vacancies 11.42 A apart
@@ -137,7 +138,7 @@ def test_failed_cached_row_counts_the_entry_that_served_it(
     sim = KMC(config_Cu)
     sim.event_cache = cache
     sim.loggers = SimpleNamespace(info=lambda *args: None)
-    sim.active_table = ActiveEventTable(config_Cu)
+    sim.active_table = ActiveEventTable(config_Cu, make_rate_constant(config_Cu))
     sim.reference_table = SimpleNamespace(
         table=pd.DataFrame({"idx_ref": [7], "event_id": ["vacancy"], "k_pref": [1.0]})
     )

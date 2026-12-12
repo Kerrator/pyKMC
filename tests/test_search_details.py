@@ -41,7 +41,7 @@ PBC = np.array([True, True, True])
 def _output() -> EventSearchOutput:
     positions = np.zeros((3, 3))
     return EventSearchOutput(
-        0, positions, positions + 0.1, positions + 0.2, 0.5, 0.3, 1
+        0, positions, positions + 0.1, positions + 0.2, 0.5, 0.3, 1, 2
     )
 
 
@@ -58,7 +58,8 @@ def _result(delr1: float, delr2: float, error: tuple = (0, "")) -> object:
             min1_positions=start,
             saddle_positions=start + 0.1,
             min2_positions=start + 0.2,
-            move_atom_index=1,
+            move1_atom_index=1,
+            move2_atom_index=2,
         ),
         delr_threshold=0.5,
     )

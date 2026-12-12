@@ -217,8 +217,7 @@ def dimer_search_result(
     A failed search gives ``EVENT_NOT_FOUND`` with ``(1, reason)`` as details.
     A saddle whose minima are both farther than ``delr_threshold`` from the
     start gives ``EVENT_MINIMA_NOT_MATCH_POSITIONS``. Otherwise the event is
-    oriented by the shared rules and its move atom picked by the corrected
-    rule, from the oriented initial minimum.
+    oriented by the shared rules with one move atom for each minimum.
 
     Every result carries the optional details (:func:`add_search_details`):
     the backend name, the seed and the force calls up to the saddle (or the
@@ -250,8 +249,6 @@ def dimer_search_result(
         return raw.delr1, raw.delr2
 
     def read_endpoints() -> SearchEndpoints:
-        # The shared rules take the closer minimum as the initial state.
-        initial = raw.min1_positions if raw.delr1 < raw.delr2 else raw.min2_positions
         return SearchEndpoints(
             e_min1=raw.e_min1,
             e_saddle=raw.e_saddle,
@@ -259,8 +256,11 @@ def dimer_search_result(
             min1_positions=raw.min1_positions,
             saddle_positions=raw.saddle_positions,
             min2_positions=raw.min2_positions,
-            move_atom_index=move_atom(
-                initial, raw.saddle_positions, request.cell, request.pbc
+            move1_atom_index=move_atom(
+                raw.min1_positions, raw.saddle_positions, request.cell, request.pbc
+            ),
+            move2_atom_index=move_atom(
+                raw.min2_positions, raw.saddle_positions, request.cell, request.pbc
             ),
         )
 
