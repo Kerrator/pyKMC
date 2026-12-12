@@ -12,8 +12,7 @@ pyKMC does with them is the same whichever backend found them, and lives here:
   minimum is the closer one.
 
 The module also holds the plain-array steps a backend applies before those
-rules: the move-atom pick, from the minimum that orientation makes the initial
-state, and the mapping of active-volume results back to the full system. After
+rules: the move-atom picks from both minima, and the mapping of active-volume results back to the full system. After
 the rules, :func:`add_search_details` attaches a search's optional details
 (backend, seed, force calls, curvature, mode, failure reason), which go to the
 log and the info file only; :func:`partn_search_details` reads pARTn's.
@@ -65,8 +64,8 @@ class SearchEndpoints(NamedTuple):
         Positions of the saddle.
     min2_positions : np.ndarray
         Positions of the backend's second minimum.
-    move_atom_index : int
-        Atom picked by the backend's move-atom rule.
+    move1_atom_index, move2_atom_index : int
+        Full-system keys in the order the backend returned the minima.
 
     """
 
@@ -76,7 +75,8 @@ class SearchEndpoints(NamedTuple):
     min1_positions: np.ndarray
     saddle_positions: np.ndarray
     min2_positions: np.ndarray
-    move_atom_index: int
+    move1_atom_index: int
+    move2_atom_index: int
 
 
 def search_result(
@@ -104,7 +104,7 @@ def search_result(
         Returns the distances from the starting configuration to the
         backend's first and second minimum.
     read_endpoints : Callable[[], SearchEndpoints]
-        Returns the energies, positions and move atom of the search.
+        Returns the energies, positions and both move atoms of the search.
     delr_threshold : float
         Largest distance from the starting configuration at which a minimum
         counts as the start (``eventsearch.delr_thr``).
@@ -152,7 +152,8 @@ def search_result(
                 min1_positions=ends.min1_positions,
                 saddle_positions=ends.saddle_positions,
                 min2_positions=ends.min2_positions,
-                move_atom_index=ends.move_atom_index,
+                move1_atom_index=ends.move1_atom_index,
+                move2_atom_index=ends.move2_atom_index,
                 types=types,
                 e_initial=ends.e_min1,
                 e_saddle=ends.e_saddle,
@@ -167,7 +168,8 @@ def search_result(
             min1_positions=ends.min2_positions,
             saddle_positions=ends.saddle_positions,
             min2_positions=ends.min1_positions,
-            move_atom_index=ends.move_atom_index,
+            move1_atom_index=ends.move2_atom_index,
+            move2_atom_index=ends.move1_atom_index,
             types=types,
             e_initial=ends.e_min2,
             e_saddle=ends.e_saddle,
@@ -182,18 +184,15 @@ def move_atom(
     cell: np.ndarray,
     pbc: np.ndarray,
 ) -> int:
-    """Pick the atom that moves most from the initial minimum to the saddle.
+    """Pick the atom that moves most from the supplied minimum to the saddle.
 
-    Displacements are taken from the oriented initial minimum (the minimum at
-    the start, after orientation), with the minimum image on the periodic axes,
-    so a hop across the periodic boundary picks the hopping atom. A backend's
-    first minimum may be the final one; picking from it would key a concerted
-    event on the atom that moves most into the final state.
+    Use minimum-image displacements along the periodic axes. The two
+    minima can have different keys, which swap with them on orientation.
 
     Parameters
     ----------
     initial_positions : np.ndarray
-        Positions of the oriented initial minimum, (N, 3).
+        Positions of the supplied minimum, (N, 3).
     saddle_positions : np.ndarray
         Positions of the saddle, in the same atom order.
     cell : np.ndarray

@@ -26,6 +26,7 @@ from pykmc.kmc import KMC
 from pykmc.psr import PSROutput
 from pykmc.refinement import Refinement
 from pykmc.result import EventRefinementOutput, Ok
+from .conftest import make_rate_constant
 
 _CELL = np.diag([20.0, 20.0, 20.0])
 # Atom 0 is the central atom and atom 1 hops. Atoms 0-4 are the rcut neighbours.
@@ -179,7 +180,7 @@ def _refined_kmc(
     kmc.manager = manager
     kmc.neighbors_list = neighbors_list
     kmc.reference_table = SimpleNamespace(table=_reference_events())
-    kmc.active_table = ActiveEventTable(config)
+    kmc.active_table = ActiveEventTable(config, make_rate_constant(config))
     kmc.add_active_events(refinement.get_successes_results())
     assert len(kmc.active_table.table) == 1
     return kmc, manager
