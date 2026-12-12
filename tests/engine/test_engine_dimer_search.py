@@ -323,12 +323,23 @@ class TestDimerSearchSerial:
             _search(engine, vacancy, options={"reuse_neighbor_list": True})
 
     @pytest.mark.parametrize(
-        ("reuse", "slab"), [(False, False), (True, False), (True, True)]
+        ("reuse", "slab", "key"),
+        [
+            (False, False, "eam_force_crop"),
+            (True, False, "eam_force_crop"),
+            (True, True, "eam_force_crop"),
+            (True, True, "local_system"),
+        ],
     )
     def test_eam_crop_matches_full_forces_and_recovers_outside_guard(
-        self, eam_config, monkeypatch, reuse, slab
+        self, eam_config, monkeypatch, reuse, slab, key
     ):
-        """Check guarded and full evaluations, energy offsets and global atom types."""
+        """Cropped forces and energy changes are the full cell's; leaving the guard is handled.
+
+        ``eam_force_crop`` falls back to the full cell. ``local_system`` gives
+        the core a cut of the cell, never builds a full-cell instance, and ends
+        the search with ``left_active_volume``.
+        """
         from pathlib import Path
 
         from ase.build import bulk
@@ -402,18 +413,54 @@ class TestDimerSearchSerial:
             check()
             assert query_sizes[-1] == len(probe)
 
-        monkeypatch.setattr("pykmc.engine.dimer_search.run_dimer", check_frames)
+        def check_local(start, cell, pbc, mask, centre, seed, evaluate, **kwargs):
+            # The local system is a cut of the cell, in cell order, without the Fe atom.
+            index = {tuple(x): i for i, x in enumerate(positions)}
+            kept = np.array([index[tuple(x)] for x in start])
+            assert len(kept) < len(positions) and far not in kept
+            assert kept[centre] == central and np.all(np.diff(kept) > 0)
+            probe = start.copy()
+            full = positions.copy()
+            reference = engine.get_energy_and_forces(full)[0]
+
+            def check():
+                energy, forces = evaluate(probe)
+                full[kept] = probe
+                expected_energy, expected_forces = engine.get_energy_and_forces(full)
+                # Energies are relative to the start; forces are the full cell's.
+                np.testing.assert_allclose(
+                    energy, expected_energy - reference, atol=1e-8, rtol=0
+                )
+                np.testing.assert_allclose(
+                    forces[mask], expected_forces[kept][mask], atol=1e-9, rtol=0
+                )
+
+            check()
+            probe[centre, 0] -= 0.05
+            check()
+            # Cross a periodic face and leave the margin: the search ends.
+            probe[centre, 0] -= 5.0
+            check()
+            raise AssertionError("the query evaluated past the margin")
+
+        core = check_local if key == "local_system" else check_frames
+        monkeypatch.setattr("pykmc.engine.dimer_search.run_dimer", core)
         try:
-            for seed in (1, 2):
-                _search(
+            for seed in (1,) if key == "local_system" else (1, 2):
+                result = _search(
                     engine,
                     system,
                     seed=seed,
                     movable=[central],
-                    options={"eam_force_crop": True, "reuse_neighbor_list": reuse},
+                    options={key: True, "reuse_neighbor_list": reuse},
                 )
         finally:
             _close(engine)
+        if key == "local_system":
+            assert result.reason == "left_active_volume" and not result.success
+            assert result.force_calls_total == 3 and result.e_start == 0.0
+            # No full-cell instance: every query ran on the cut.
+            assert max(query_sizes) < len(positions)
 
     def test_frozen_atoms_stay_and_lammps_reports_zero_force(
         self, engine, vacancy, monkeypatch

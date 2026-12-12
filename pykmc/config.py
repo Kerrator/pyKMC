@@ -480,14 +480,41 @@ class DimerConfig(BaseModel):
         "two EAM interaction shells when the remaining atoms are frozen. "
         "Supported for the native eam/alloy and eam/fs pair styles.",
     )
+    local_system: bool = Field(
+        default=False,
+        description="Run each dimer search on a local system instead of the full cell: "
+        "the movable atoms and a fixed shell of two force cutoffs plus "
+        "`local_system_margin` around them, cut once per search (once per volume with "
+        "`angle_check`). No full-cell LAMMPS instance is built and no frozen group is "
+        "used. A search in which a movable atom moves more than the margin beyond the "
+        "movable atoms' starting radius around the central atom ends with "
+        "`left_active_volume`. Search energies are relative to the starting minimum "
+        "(0 at the start), not full-cell totals; barriers are unchanged. Supported for "
+        "the native eam/alloy and eam/fs pair styles; cannot be combined with "
+        "`eam_force_crop`.",
+    )
+    local_system_margin: float = Field(
+        default=0.5,
+        gt=0,
+        allow_inf_nan=False,
+        description="With `local_system`, how far (in Angstrom) a movable atom may move "
+        "beyond the movable atoms' starting radius around the central atom before the "
+        "search ends with `left_active_volume`. The local system's fixed shell is "
+        "widened by the same amount.",
+    )
 
     @model_validator(mode="after")
     def check_start_and_steps(self) -> "DimerConfig":
-        """Require `start_radius` for the 'local' start, and `trial_step` < `max_step`."""
+        """Require `start_radius` for the 'local' start and `trial_step` < `max_step`.
+
+        Also refuse `local_system` together with `eam_force_crop`.
+        """
         if self.start == "local" and self.start_radius is None:
             raise ValueError("start_radius is required when start is 'local'")
         if not self.trial_step < self.max_step:
             raise ValueError("trial_step must be smaller than max_step")
+        if self.local_system and self.eam_force_crop:
+            raise ValueError("local_system cannot be combined with eam_force_crop")
         return self
 
 
@@ -1185,11 +1212,16 @@ class EventCacheConfig(BaseModel):
         description="Also store each event search of the step at its own move atom, "
         "under the reference row and copy it is, so the refinement of that row "
         "at that atom in the same step is a hit: the search's saddle and "
-        "barrier are used as they are. Needs [EventSearch] style = py_artn and "
-        "refine_style = py_artn with [pARTn] forc_thr <= r_forc_thr, so the "
-        "search is converged as a refinement would be. With the active volume "
-        "on, only a search centred on its move atom is stored: another search "
-        "moved other atoms than the refinement of that atom would.",
+        "barrier are used as they are. For [EventSearch] style = py_artn, it "
+        "needs refine_style = py_artn with [pARTn] forc_thr <= r_forc_thr, so "
+        "the search is converged as a refinement would be. With the active "
+        "volume on, only a search centred on its move atom is stored: another "
+        "search moved other atoms than the refinement of that atom would. "
+        "For style = dimer, with either refine_style, it is allowed for audit "
+        "only: it needs `audit`, [EventSearch] active_volume (so only a "
+        "centred search is stored), centre = move_atom, orientation = same, "
+        "reverse = False, and [Dimer] convergence = max_component, "
+        "seakmc_acceptance = False and force_tolerance <= [pARTn] r_forc_thr.",
     )
     reverse: bool = Field(
         default=False,
@@ -1215,6 +1247,30 @@ class EventCacheConfig(BaseModel):
         "difference of the two minima, so the error of the hit goes into it. No "
         "effect without `reverse`.",
     )
+    symmetry: Literal["none", "sofi"] = Field(
+        default="none",
+        description="Volume-level symmetry for the cache: 'none' = off (default); "
+        "'sofi' = compute the defect volume's point group once per step via IRA "
+        "SOFI, canonicalize stored entries over its orbit, and map cached events "
+        "back through the matching SOFI operation on lookup. Requires "
+        "orientation = same and lookup_centre = stored.",
+    )
+    sofi_sym_thr: float = Field(
+        default=0.1,
+        gt=0.0,
+        le=0.5,
+        description="Angstroms. Hausdorff distance tolerance passed to IRA SOFI "
+        "when symmetry = sofi (about 6x the per-component position noise; capped "
+        "at 0.5 A to avoid merging distinct structures or hitting SOFI's "
+        "400-operation cap).",
+    )
+    sofi_cut_radius: float = Field(
+        default=4.4,
+        gt=0.0,
+        description="Angstroms. Radius of the union-of-spheres cut around each "
+        "defect (non-crystal) atom used to build a defect volume for SOFI "
+        "(e.g. 4.4 A sits in the bcc Fe 3NN/4NN gap).",
+    )
 
     @model_validator(mode="after")
     def check_orientation_and_centre(self) -> "EventCacheConfig":
@@ -1228,6 +1284,22 @@ class EventCacheConfig(BaseModel):
                 f"[EventCache] orientation = any with centre = {self.centre}, "
                 f"lookup_centre = {self.lookup_centre}"
             )
+        return self
+
+    @model_validator(mode="after")
+    def check_sofi_settings(self) -> "EventCacheConfig":
+        """Refuse `[EventCache] symmetry = sofi` with incompatible orientation or lookup centre."""
+        if self.enabled and self.symmetry == "sofi":
+            if self.orientation != "same":
+                raise ValueError(
+                    f"[EventCache] symmetry = sofi requires orientation = same "
+                    f"(got {self.orientation})"
+                )
+            if self.lookup_centre != "stored":
+                raise ValueError(
+                    f"[EventCache] symmetry = sofi requires lookup_centre = stored "
+                    f"(got {self.lookup_centre})"
+                )
         return self
 
 
@@ -1714,7 +1786,22 @@ class Config(BaseModel):
                 "the KOKKOS search instance: set [Lammps] min_style = cg with -sf kk "
                 "in search_cmdargs, or [EventSearch] py_artn_forces = full"
             )
-        if self.eventcache.enabled and self.eventcache.search:
+        if (
+            self.eventcache.enabled
+            and self.eventcache.symmetry == "sofi"
+            and self.atomicenvironment.style == "graph"
+        ):
+            raise ValueError(
+                "[EventCache] symmetry = sofi requires an [AtomicEnvironment] style "
+                "that labels crystal atoms (cannot use style = graph)"
+            )
+        if (
+            self.eventcache.enabled
+            and self.eventcache.search
+            and self.eventsearch.style == "dimer"
+        ):
+            self._check_dimer_search_cache()
+        elif self.eventcache.enabled and self.eventcache.search:
             # A stored search stands for the refinement of its own site, so
             # both must be the same calculation.
             if (
@@ -1742,11 +1829,43 @@ class Config(BaseModel):
                 )
             elif self.dimer.reuse_neighbor_list:
                 validate_dimer_neighbor_reuse(search_pair_style(self.lammps))
-            if self.dimer.eam_force_crop:
-                validate_dimer_eam_style(
-                    search_pair_style(self.lammps), "eam_force_crop"
-                )
+            for option in ("eam_force_crop", "local_system"):
+                if getattr(self.dimer, option):
+                    validate_dimer_eam_style(search_pair_style(self.lammps), option)
         return self
+
+    def _check_dimer_search_cache(self) -> None:
+        """Refuse `[EventCache] search` with a dimer search outside its audit-only scope.
+
+        A dimer search is not the refiner's calculation, so its entry is
+        allowed only with `audit`, at the move atom, on the active volume
+        (where only a search centred on its move atom is stored), and
+        converged at least as tightly as a refinement.
+        """
+        cache, dimer = self.eventcache, self.dimer
+        needs = "[EventCache] search = True with [EventSearch] style = dimer needs"
+        if not cache.audit:
+            raise ValueError(f"{needs} [EventCache] audit = True")
+        if cache.centre != "move_atom":
+            raise ValueError(f"{needs} [EventCache] centre = move_atom")
+        if cache.orientation != "same":
+            raise ValueError(f"{needs} [EventCache] orientation = same")
+        if cache.symmetry != "none":
+            raise ValueError(f"{needs} [EventCache] symmetry = none")
+        if cache.reverse:
+            raise ValueError(f"{needs} [EventCache] reverse = False")
+        if not self.eventsearch.active_volume:
+            raise ValueError(f"{needs} [EventSearch] active_volume")
+        if dimer.seakmc_acceptance:
+            raise ValueError(f"{needs} [Dimer] seakmc_acceptance = False")
+        if dimer.convergence != "max_component":
+            raise ValueError(f"{needs} [Dimer] convergence = max_component")
+        # Written so that a NaN threshold is refused, not passed.
+        if not dimer.force_tolerance <= self.partn.r_forc_thr:
+            raise ValueError(
+                f"{needs} [Dimer] force_tolerance <= [pARTn] r_forc_thr: "
+                "a search converged less than a refinement cannot stand for one"
+            )
 
     @model_validator(mode="after")
     def check_event_search_active_volume(self) -> "Config":

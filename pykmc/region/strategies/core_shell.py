@@ -90,10 +90,13 @@ class CoreShell(Sphere):
         self.config = config
 
     def contains(
-        self, positions: np.ndarray, cell: np.ndarray | None = None
+        self,
+        positions: np.ndarray,
+        cell: np.ndarray | None = None,
+        pbc: bool | Sequence[bool] | np.ndarray = True,
     ) -> np.ndarray:
         """Return True for positions in the core or the shell."""
-        return self.distances(positions, cell) <= self.outer_radius
+        return self.distances(positions, cell, pbc) <= self.outer_radius
 
     def labels(
         self, positions: np.ndarray, cell: np.ndarray | None = None
