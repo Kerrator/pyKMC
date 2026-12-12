@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pandas as pd
-from ase.geometry import find_mic
 from .rate_constant import RateConstant, RateRequest
 from .config import Config
 import numpy as np
@@ -24,7 +23,11 @@ from .result import (
     EventRefinementOutput,
 )
 from .psr import PointSetRegistration
-from .utils.geometry import compute_delr, per_atom_displacement, unwrap_relative_to
+from .utils.geometry import (
+    compute_delr,
+    per_atom_displacement,
+    unwrap_relative_to,
+)
 
 if TYPE_CHECKING:
     from .event_recycling import Recycling
@@ -85,9 +88,8 @@ class ReferenceEventTable:
     ----------
     config : Config
         The atomic simulations configuration.
-    rate_constant : RateConstant, optional
-        Computes the rate constant of new events. Default: built from
-        `[RateConstant]` of the configuration.
+    rate_constant : RateConstant
+        Computes the rate constant of new events.
     loggers : LogKMC, optional
         The simulation loggers. Default: nothing is logged.
 
@@ -96,14 +98,10 @@ class ReferenceEventTable:
     def __init__(
         self,
         config: Config,
-        rate_constant: RateConstant = None,
+        rate_constant: RateConstant,
         loggers: LogKMC = None,
     ) -> None:
         self.config = config
-        if rate_constant is None:
-            rate_constant = RateConstant.create(
-                config.rateconstant.style, config=config.rateconstant
-            )
         self.rate_constant = rate_constant
         self.loggers = loggers
         self._initialize_table()
@@ -132,7 +130,8 @@ class ReferenceEventTable:
                 min1_positions=ev.min1_positions,
                 saddle_positions=ev.saddle_positions,
                 min2_positions=ev.min2_positions,
-                move_atom_idx=ev.move_atom_index,
+                move1_atom_idx=ev.move1_atom_index,
+                move2_atom_idx=ev.move2_atom_index,
                 dE_forward=ev.dE_forward,
                 dE_backward=ev.dE_backward,
                 cell=ev.cell,
@@ -150,7 +149,7 @@ class ReferenceEventTable:
                         dE=ev.dE_forward,
                         initial_positions=ev.min1_positions,
                         saddle_positions=ev.saddle_positions,
-                        central_atom=ev.move_atom_index,
+                        central_atom=ev.move1_atom_index,
                     )
                 )
                 rows.append(added_rows[0])
@@ -162,7 +161,7 @@ class ReferenceEventTable:
                             dE=ev.dE_backward,
                             initial_positions=ev.min2_positions,
                             saddle_positions=ev.saddle_positions,
-                            central_atom=ev.move_atom_index,
+                            central_atom=ev.move2_atom_index,
                         )
                     )
                     rows.append(added_rows[1])
@@ -193,7 +192,8 @@ class ReferenceEventTable:
         min1_positions: np.ndarray,
         saddle_positions: np.ndarray,
         min2_positions: np.ndarray,
-        move_atom_idx: int,
+        move1_atom_idx: int,
+        move2_atom_idx: int,
         dE_forward: float,
         dE_backward: float,
         cell: np.ndarray,
@@ -209,8 +209,12 @@ class ReferenceEventTable:
             event's positions of the saddle point.
         min2_positions : np.ndarray
             event's positions of the second minimum.
-        move_atom_idx : int
-            index of the atom that move the most during the event.
+        move1_atom_idx : int
+            index of the atom that moves the most from the first minimum to the
+            saddle, the key of the forward event.
+        move2_atom_idx : int
+            index of the atom that moves the most from the second minimum to the
+            saddle, the key of the backward event.
         dE_forward : float
             Energy barrier of the foward event.
         dE_backward : float
@@ -286,7 +290,8 @@ class ReferenceEventTable:
                 min1_positions=min1_positions,
                 saddle_positions=saddle_positions,
                 min2_positions=min2_positions,
-                index_move=move_atom_idx,
+                index_move=move1_atom_idx,
+                index_move_backward=move2_atom_idx,
                 dE_forward=dE_forward,
                 dE_backward=dE_backward,
                 cell=cell,
@@ -307,20 +312,22 @@ class ReferenceEventTable:
 
                 # the backward event is not the forward one
                 else:
-                    # to the atomic environment of the forward event
-                    if self.is_new_event(dfevent=dfevent_backward):
-                        # backward is also new
-                        dfevent = pd.concat(
-                            [
-                                dfevent_forward.to_frame().T,
-                                dfevent_backward.to_frame().T,
-                            ],
-                            ignore_index=True,
-                        )
-                        return Ok(dfevent)  # return foward and backward event
-                    else:
-                        # backard is already known
-                        return Ok(dfevent_forward.to_frame().T)  # return only forward
+                    backward_ref = self._matching_idx_ref(dfevent_backward)
+                    if backward_ref is not None:
+                        # backward is already known: store the forward row
+                        # alone, linked to the stored backward row
+                        dfevent_forward["idx_backward"] = backward_ref
+                        return Ok(dfevent_forward.to_frame().T)
+
+                    # backward is also new: return forward and backward event
+                    dfevent = pd.concat(
+                        [
+                            dfevent_forward.to_frame().T,
+                            dfevent_backward.to_frame().T,
+                        ],
+                        ignore_index=True,
+                    )
+                    return Ok(dfevent)
 
             else:
                 return Err(
@@ -345,17 +352,21 @@ class ReferenceEventTable:
             if the event is in the table.
 
         """
+        return self._matching_idx_ref(dfevent) is None
+
+    def _matching_idx_ref(self, dfevent: pd.Series) -> int | None:
+        """Return the ``idx_ref`` of the first stored row the event matches, or None."""
         # Only select rows with same event_id as dfenvent :
         subset = self.table[self.table["event_id"] == dfevent["event_id"]]
         if len(subset) == 0:
-            return True
+            return None
 
         # if same  id, chekc if same dE
         tol = 0.25
         dE = dfevent["energy_barrier"]
         subset = subset[(subset["energy_barrier"] - dE).abs() <= tol]
         if len(subset) == 0:
-            return True
+            return None
 
         # if all same, check PSR  saddle_initial
         event_saddle = dfevent["saddle_positions"]
@@ -398,8 +409,29 @@ class ReferenceEventTable:
             if not result.is_ok():  # no match, or matching score > thr
                 continue
 
-            return False
-        return True
+            # also compare final positions
+            event_min2 = dfevent["final_positions"]
+            ref_min2 = ev["final_positions"]
+
+            result = PointSetRegistration.create(
+                self.config.psr.style, config=self.config.ira
+            ).match_and_check(
+                nat_event,
+                typ_event,
+                event_min2,
+                nat_ref,
+                typ_ref,
+                ref_min2,
+                self.config.psr.matching_score_thr,
+                candidate1=int(dfevent["move_atom_idx"]),
+                candidate2=int(ev["move_atom_idx"]),
+            )
+
+            if not result.is_ok():  # no match, or matching score > thr
+                continue
+
+            return int(ev["idx_ref"])
+        return None
 
     def get_valid_events(
         self, results_is_valid_event: list[Result[pd.Series, ErrorInfo]]
@@ -419,20 +451,20 @@ class ReferenceEventTable:
         """
         return [e.ok_value() for e in results_is_valid_event if e.is_ok()]
 
-    def add(self, dfevent: pd.Series) -> None:
-        """Add on event series to the table.
+    def add(self, dfevent: pd.DataFrame) -> None:
+        """Add the validated event rows to the reference table.
 
         Parameters
         ----------
-        dfevent : pd.Series
-            The event series.
+        dfevent : pd.DataFrame
+            The forward row and, if new and distinct, its backward row.
 
         """
-        # Check if only one or two events (if event is its own backard or not)
         ref = self.max_idx_ref()
         if len(dfevent) == 1:
             dfevent["idx_ref"] = ref
-            dfevent["idx_backward"] = ref
+            if dfevent.iloc[0].get("idx_backward", -1) == -1:
+                dfevent["idx_backward"] = ref
         else:
             dfevent.loc[0, "idx_ref"] = ref
             dfevent.loc[0, "idx_backward"] = ref + 1
@@ -463,6 +495,7 @@ class ReferenceEventTable:
         saddle_positions: np.ndarray,
         min2_positions: np.ndarray,
         index_move: int,
+        index_move_backward: int,
         dE_forward: float,
         dE_backward: float,
         cell: np.ndarray,
@@ -480,8 +513,12 @@ class ReferenceEventTable:
             event's positions of the second minimum.
         index_move : int
             index of the atom that moves the most from the first minimum to the
-            saddle, the key of the forward event. The backward event is keyed on
-            the atom that moves the most from the second minimum to the saddle.
+            saddle, the key of the forward event.
+        index_move_backward : int
+            index of the atom that moves the most from the second minimum to the
+            saddle, the key of the backward event: the atom a search started from
+            the second minimum keys the transition on, so that the same transition
+            found later from that end has the same event_id and is known.
         dE_forward : float
             Energy barrier of the foward event.
         dE_backward : float
@@ -505,12 +542,6 @@ class ReferenceEventTable:
         full = self.config.atomicenvironment.atom_coloring_mode == "full"
         # Only use element types for graph/symmetry computation in full coloring mode
         graph_types = types if full else None
-
-        # Key the backward event as a search started from the second minimum keys
-        # it, so that the same transition found later from that end has the same
-        # event_id and is known. Minimum image, as the positions are wrapped.
-        _, dist = find_mic(min2_positions - saddle_positions, cell, pbc=True)
-        index_move_backward = np.argmax(dist)
 
         # compute neighbors list for initial, saddle and final positions -> to compute graphs
         # Only the moving atom's rcut list and the rnei lists of the atoms in it are
@@ -692,7 +723,13 @@ class ReferenceEventTable:
             )
 
     def remove(self, idx_refs: list[int]) -> set[int]:
-        """Remove events with ind == idx_ref as well as its backward event
+        """Remove the events with ``idx_ref`` in ``idx_refs`` and their backward events.
+
+        Several forward rows can share one backward row: a new forward row whose
+        backward event is already known is linked to the stored row (see
+        :meth:`is_valid_new_event`). A backward row is therefore removed with its
+        forward row only if no remaining row still uses it, and the links of the
+        remaining rows are repaired.
 
         Parameters
         ----------
@@ -702,30 +739,57 @@ class ReferenceEventTable:
         Returns
         -------
         set[int]
-            The ``idx_ref`` values actually deleted: the requested ones together
-            with their backward siblings. The caller uses it to evict active rows
-            orphaned by the purge (see :meth:`ActiveEventTable.drop_orphans`).
+            The ``idx_ref`` values actually deleted. The caller uses it to evict
+            active rows orphaned by the purge (see :meth:`ActiveEventTable.drop_orphans`).
 
         """
-
-        idx_refs = set(idx_refs)  # make a set if there are doublons
-
-        backward_refs = set(
-            self.table.loc[self.table["idx_ref"].isin(idx_refs), "idx_backward"].astype(
-                int
+        # backward[row] = the row of its backward event, e.g. {10: 11, 11: 10, 20: 11}
+        backward = dict(
+            zip(
+                self.table["idx_ref"].astype(int),
+                self.table["idx_backward"].astype(int),
+                strict=True,
             )
-        )  # find set idx backwards
+        )
+        # used_by[row] = rows that have this row as backward event, e.g. {11: {10, 20}, 10: {11}}
+        # (a row that is its own backward event is left out)
+        used_by = {}
+        for ref, bwd in backward.items():
+            if ref != bwd:
+                used_by.setdefault(bwd, set()).add(ref)
 
-        all_refs = idx_refs | backward_refs  # all ref to remove
+        to_remove = {int(i) for i in idx_refs} & backward.keys()
+
+        # Step 1: remove each event's backward row too, unless another event
+        # that stays in the table also uses it as its backward event.
+        for ref in list(to_remove):
+            bwd = backward[ref]
+            still_used = used_by.get(bwd, set()) - to_remove
+            if not still_used:
+                to_remove.add(bwd)
+
+        # Step 2: a row that stays but whose backward row was removed must be fixed:
+        # - if another row that stays uses it as its backward event, link to that row;
+        # - otherwise it has no backward event left, so remove it too.
+        relink = {}
+        for ref, bwd in backward.items():
+            if ref in to_remove or bwd not in to_remove:
+                continue  # row removed, or its backward row is still there: nothing to fix
+            candidates = used_by.get(ref, set()) - to_remove
+            if candidates:
+                relink[ref] = min(candidates)
+            else:
+                to_remove.add(ref)
 
         # Only refs that were actually present count as removed.
         removed = set(
-            self.table.loc[self.table["idx_ref"].isin(all_refs), "idx_ref"].astype(int)
+            self.table.loc[self.table["idx_ref"].isin(to_remove), "idx_ref"].astype(int)
         )
-
-        self.table = self.table[~self.table["idx_ref"].isin(all_refs)].reset_index(
+        self.table = self.table[~self.table["idx_ref"].isin(to_remove)].reset_index(
             drop=True
-        )  # keep event not (~) in all refs
+        )
+        for ref, new_bwd in relink.items():
+            self.table.loc[self.table["idx_ref"] == ref, "idx_backward"] = new_bwd
 
         return removed
 
@@ -748,26 +812,21 @@ class ActiveEventTable:
     ----------
     config : Config
         The atomic simulations configuration.
+    rate_constant : RateConstant
+        Computes the rate constant of new events.
     event_dataframe : pd.DataFrame, optional
         An table with active event use to initialize the table. by default 'None'.
-    rate_constant : RateConstant, optional
-        Computes the rate constant of new events. Default: built from
-        `[RateConstant]` of the configuration.
 
     """
 
     def __init__(
         self,
         config: Config,
+        rate_constant: RateConstant,
         event_dataframe: pd.DataFrame = None,
         recycler: "Recycling | None" = None,
-        rate_constant: RateConstant = None,
     ):
         self.config = config
-        if rate_constant is None:
-            rate_constant = RateConstant.create(
-                config.rateconstant.style, config=config.rateconstant
-            )
         self.rate_constant = rate_constant
         # Optional recycling plugin. If attached, `prune_for_recycling` keeps
         # the rows the recycler selects between KMC steps. If None, the table
@@ -1116,7 +1175,8 @@ class ActiveEventTable:
         # For each group, check duplicated by computing delr
 
         for idx, subset in grouped:
-            pos_ref = np.array(self.table.loc[idx, "saddle_positions"])
+            sad_ref = np.array(self.table.loc[idx, "saddle_positions"])
+            min2_ref = np.array(self.table.loc[idx, "final_positions"])
             ids_ref = (
                 None
                 if neighbors_list is None
@@ -1125,16 +1185,23 @@ class ActiveEventTable:
             for jdx in subset.index:
                 if jdx <= idx:
                     continue  # dont compute twice
-                pos_comp = np.array(self.table.loc[jdx, "saddle_positions"])
+                sad_comp = np.array(self.table.loc[jdx, "saddle_positions"])
+                min2_comp = np.array(self.table.loc[jdx, "final_positions"])
                 if ids_ref is not None:
                     ids_comp = self._saddle_atom_ids(jdx, neighbors_list)
                     if not np.array_equal(ids_ref, ids_comp):
                         # a recycled row: compare atom by atom, not by position
                         if set(ids_ref.tolist()) != set(ids_comp.tolist()):
                             continue  # another environment, not a duplicate
-                        pos_comp = pos_comp[pd.Index(ids_comp).get_indexer(ids_ref)]
-                delr = compute_delr(pos_ref, pos_comp, cell)
-                if delr < self.config.psr.matching_score_thr:
+                        order = pd.Index(ids_comp).get_indexer(ids_ref)
+                        sad_comp = sad_comp[order]
+                        min2_comp = min2_comp[order]
+                delr_sad = compute_delr(sad_ref, sad_comp, cell)
+                delr_min2 = compute_delr(min2_ref, min2_comp, cell)
+                if (
+                    delr_sad < self.config.psr.matching_score_thr
+                    and delr_min2 < self.config.psr.matching_score_thr
+                ):
                     # print('Removing event with delr',delr)
                     duplicates.append(jdx)
 

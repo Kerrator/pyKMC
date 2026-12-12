@@ -147,17 +147,17 @@ AV_HOP_SEED = 3
 
 def _av_sets(system):  # noqa: ANN001, ANN202
     """The active volume's atoms and buffer, from the builder `partn_search` uses."""
-    from pykmc.region import CoreShellParams, RegionStrategy
+    from pykmc.region import CoreShellParams, Region
 
     rmov, rbuff = AV_RADII
-    movable, buffer = RegionStrategy.create(
+    av = Region.create(
         "core_shell",
         config=CoreShellParams(
             center_atom=system.central, core_radius=rmov, shell_thickness=rbuff
         ),
-    ).partition(system.positions, np.array(system.cell))
-    av_idx = np.flatnonzero(movable | buffer)
-    return av_idx, buffer[av_idx]
+    ).compute(system.positions, cell=np.array(system.cell))
+    av_idx = np.asarray(av.select("inside"))
+    return av_idx, np.isin(av_idx, av.select("shell"))
 
 
 class TestPyArtnSearchAVSerial:

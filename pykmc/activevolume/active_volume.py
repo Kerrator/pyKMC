@@ -1,6 +1,6 @@
 import numpy as np
 from ase.cell import Cell
-from ..region import CoreShellParams, RegionStrategy
+from ..region import CoreShellParams, Region
 from ..search_rules import map_to_full_system, move_atom
 
 
@@ -61,17 +61,20 @@ def partn_search_AV(
         LAMMPS ID of the central atom.
 
     """
-    av = RegionStrategy.create(
+    av = Region.create(
         "core_shell",
         config=CoreShellParams(
             center_atom=central_atom_idx, core_radius=rmov, shell_thickness=rbuff
         ),
-    )
-    movable, buffer = av.partition(positions, cell)
-    atom_map = np.flatnonzero(movable | buffer)
+    ).compute(positions, cell=cell)
+    atom_map = np.asarray(av.select("inside"))
+    # The shell of the region is the fixed buffer. atom_map is sorted and
+    # contains it: searchsorted gives the position of each buffer atom in the
+    # active volume.
+    buffer_ids = np.searchsorted(atom_map, av.select("shell")) + 1
 
     reset(engine, positions[atom_map], np.asarray(type)[atom_map], cell, species=type)
-    make_AV(engine, np.flatnonzero(buffer[atom_map]) + 1)
+    make_AV(engine, buffer_ids)
     return atom_map, np.flatnonzero(atom_map == central_atom_idx) + 1
 
 
@@ -167,8 +170,7 @@ def position_results_AV(
     min1positions,
     min2positions,
     saddlepositions,
-    min1_is_initial: bool,
-) -> [np.array, np.array, np.array, int]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, int, int]:
     """Map the active volume results of an event search back to the full system.
 
     ``min1positions``, ``min2positions`` and ``saddlepositions`` are the
@@ -177,29 +179,26 @@ def position_results_AV(
     of the active volume is atom ``atom_map[i]`` of the full system; the
     atoms outside the active volume keep their ``positions``.
 
+    The minima are in pARTn's order. The caller orients the event from the
+    minimum closer to the starting configuration, which may be the second one,
+    and swaps the two move atoms with the minima.
+
     Returns
     -------
     min1, min2, saddle : np.ndarray, shape (N, 3)
         Full-system positions at the two minima and at the saddle.
-    index_move : int
-        Full-system index of the atom that moves the most between the initial
-        minimum and the saddle.
+    index1_move, index2_move : int
+        Full-system keys for the two minima, in pARTn order.
 
     """
-    # the move atom is picked from the initial minimum on the active-volume
-    # arrays, then mapped to the full system; pARTn's first minimum may be the
-    # final one
-    index_move = move_atom(
-        min1positions if min1_is_initial else min2positions,
-        saddlepositions,
-        cell,
-        np.array([True, True, True]),
-    )
-    index_move_mapped = atom_map[index_move]
+    pbc = np.ones(3, dtype=bool)
+    key1 = move_atom(min1positions, saddlepositions, cell, pbc)
+    key2 = move_atom(min2positions, saddlepositions, cell, pbc)
 
     return (
         map_to_full_system(min1positions, atom_map, positions),
         map_to_full_system(min2positions, atom_map, positions),
         map_to_full_system(saddlepositions, atom_map, positions),
-        index_move_mapped,
+        int(atom_map[key1]),
+        int(atom_map[key2]),
     )

@@ -26,6 +26,7 @@ from pykmc.initializer import Initializer
 from pykmc.kmc import KMC
 from pykmc.result import SEARCH_DETAIL_FIELDS, ErrorType
 from pykmc.search_rules import move_atom
+from ..conftest import make_rate_constant
 
 INPUT = Path(__file__).parents[1] / "data" / "input.in"
 CELL = np.diag([10.0, 10.0, 10.0])
@@ -417,7 +418,7 @@ def test_move_atom_picks_the_hopper_across_the_periodic_boundary() -> None:
     result = dimer_search_result(raw, request, delr_threshold=0.5)
 
     assert result.is_ok()
-    assert result.ok_value().move_atom_index == 0
+    assert result.ok_value().move1_atom_index == 0
 
 
 def test_move_atom_on_a_non_periodic_axis_takes_the_raw_displacement() -> None:
@@ -455,7 +456,7 @@ def test_triclinic_mover_and_mode_use_the_oriented_minimum(swapped: bool) -> Non
     out = dimer_search_result(raw, request, delr_threshold=0.5).ok_value()
 
     # Atom 0's shortest displacement is (-3.14, 4.9, 0), length 5.82 Å.
-    assert out.move_atom_index == 1
+    assert (out.move1_atom_index, out.move2_atom_index) == (1, 0)
     np.testing.assert_array_equal(out.mode, -mode)
     np.testing.assert_array_equal(out.min1_positions, start)
 
@@ -476,7 +477,7 @@ def test_swapped_return_measures_from_the_oriented_initial_minimum() -> None:
     result = dimer_search_result(raw, request, delr_threshold=0.5)
 
     out = result.ok_value()
-    assert out.move_atom_index == 1
+    assert (out.move1_atom_index, out.move2_atom_index) == (1, 0)
     assert np.array_equal(out.min1_positions, start)
     assert np.array_equal(out.min2_positions, min1)
     assert out.dE_forward == pytest.approx(-9.4 - -9.8)
@@ -703,7 +704,7 @@ def test_only_first_order_saddles_reach_the_catalogue(
     search._cell = cell
     search.system = System(types=types, positions=start, cell=cell, pbc=pbc)
     search.results = [dimer_search_result(raw, request, delr_threshold=0.5)]
-    table = ReferenceEventTable(config)
+    table = ReferenceEventTable(config, make_rate_constant(config))
     table.add_events(search.get_successes_results())
 
     barriers = list(table.table["energy_barrier"]) if not table.table.empty else []

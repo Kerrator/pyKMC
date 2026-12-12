@@ -107,7 +107,8 @@ def test_kmc_reuses_strategy_and_preserves_each_search_batch() -> None:
                         min2_positions=positions + 0.2,
                         dE_forward=0.5,
                         dE_backward=0.4,
-                        move_atom_index=atom,
+                        move1_atom_index=atom,
+                        move2_atom_index=atom,
                     )
                 )
             )
@@ -134,7 +135,7 @@ def test_kmc_reuses_strategy_and_preserves_each_search_batch() -> None:
         successes = batch.get_successes_results()
         assert [out.central_atom_index for out in successes] == atoms
         for out in successes:
-            np.testing.assert_allclose(out.min1_positions[out.move_atom_index], center)
+            np.testing.assert_allclose(out.min1_positions[out.move1_atom_index], center)
             np.testing.assert_array_equal(out.cell, np.eye(3) * 2 * center)
     assert [c[0] for c in kmc.manager.calls] == ["partn_search"] * 3
     assert [c[1]["central_atom_idx"] for c in kmc.manager.calls] == [1, 0, 3]
@@ -225,7 +226,8 @@ def test_successes_are_centred_on_the_move_atom() -> None:
             min2_positions=min2.copy(),
             dE_forward=0.5,
             dE_backward=0.4,
-            move_atom_index=2,
+            move1_atom_index=2,
+            move2_atom_index=2,
         )
     )
     failed = Err(ErrorInfo(type=ErrorType.EVENT_NOT_FOUND, message="not found"))
