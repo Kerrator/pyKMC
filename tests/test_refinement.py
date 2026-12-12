@@ -85,7 +85,10 @@ def test_a_search_with_a_value_that_is_not_finite_claims_no_copy_and_is_not_stor
         elif broken:
             values[where][atom, 0] = bad
         return SimpleNamespace(
-            move_atom_index=atom, central_atom_index=central, **values
+            move1_atom_index=atom,
+            move2_atom_index=atom,
+            central_atom_index=central,
+            **values,
         )
 
     searches = [search(broken=True), search(broken=False)]
@@ -421,7 +424,8 @@ def test_a_copy_whose_mapped_saddle_is_not_finite_is_a_miss_and_claims_no_search
 
     def search() -> SimpleNamespace:
         return SimpleNamespace(
-            move_atom_index=atom,
+            move1_atom_index=atom,
+            move2_atom_index=atom,
             central_atom_index=atom,
             min1_positions=positions.copy(),
             min2_positions=after.copy(),
@@ -622,7 +626,8 @@ def test_a_row_whose_barrier_is_not_finite_leaves_another_rows_search_unclaimed(
     search_saddle = positions.copy()
     search_saddle[atom] += 0.5 * hop
     search = SimpleNamespace(
-        move_atom_index=atom,
+        move1_atom_index=atom,
+        move2_atom_index=atom,
         central_atom_index=atom,
         min1_positions=positions.copy(),
         min2_positions=after.copy(),
@@ -711,7 +716,8 @@ def test_a_copy_whose_mapped_saddle_is_not_finite_leaves_the_search_for_a_later_
     search_saddle = positions.copy()
     search_saddle[atom] += 0.5 * hop
     search = SimpleNamespace(
-        move_atom_index=atom,
+        move1_atom_index=atom,
+        move2_atom_index=atom,
         central_atom_index=atom,
         min1_positions=positions.copy(),
         min2_positions=after.copy(),

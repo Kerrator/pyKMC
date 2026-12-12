@@ -598,13 +598,13 @@ class Refinement:
                 continue
             if (
                 self.config.eventsearch.active_volume
-                and event.central_atom_index != event.move_atom_index
+                and event.central_atom_index != event.move1_atom_index
             ):
                 # Its active volume is not the one a refinement of the move
                 # atom has, so its barrier is not that refinement's.
                 self.event_cache.search_not_stored("centre")
                 continue
-            self._searched.setdefault(int(event.move_atom_index), []).append(
+            self._searched.setdefault(int(event.move1_atom_index), []).append(
                 SimpleNamespace(event=event, used=False, not_finite=False)
             )
 

@@ -634,7 +634,6 @@ class LammpsEngine(Engine):
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, 1)
 
-        print("Central Atom", central_atom_idx)
         if use_av:
             atom_map, central_lammps_id = partn_search_AV(
                 self, central_atom_idx, positions, cell, types, rmov, rbuff
@@ -702,33 +701,31 @@ class LammpsEngine(Engine):
         os.close(devnull)
 
         if self._is_rank0:
-            delr: list[float] = []
 
             def read_distances() -> tuple[float, float]:
-                delr[:] = artn.extract("delr_min1"), artn.extract("delr_min2")
-                return delr[0], delr[1]
+                return artn.extract("delr_min1"), artn.extract("delr_min2")
 
             def read_endpoints() -> SearchEndpoints:
                 E_sad = artn.extract("etot_sad")
                 E_min1 = artn.extract("etot_min1")
                 E_min2 = artn.extract("etot_min2")
-                # the shared rules take the closer minimum as the initial state;
-                # pARTn's first minimum may be the final one
-                min1_is_initial = delr[0] < delr[1]
                 min1positions = self._positions_from_lammps(artn.extract("tau_min1"))
                 min2positions = self._positions_from_lammps(artn.extract("tau_min2"))
                 saddlepositions = self._positions_from_lammps(artn.extract("tau_sad"))
                 if use_av:
-                    min1positions, min2positions, saddlepositions, index_move = (
-                        position_results_AV(
-                            atom_map,
-                            positions,
-                            cell,
-                            min1positions,
-                            min2positions,
-                            saddlepositions,
-                            min1_is_initial,
-                        )
+                    (
+                        min1positions,
+                        min2positions,
+                        saddlepositions,
+                        key1,
+                        key2,
+                    ) = position_results_AV(
+                        atom_map,
+                        positions,
+                        cell,
+                        min1positions,
+                        min2positions,
+                        saddlepositions,
                     )
                 else:
                     # minimum image: pARTn returns wrapped coordinates and
@@ -738,12 +735,9 @@ class LammpsEngine(Engine):
                     box = self._positions_from_lammps(
                         np.array([[lx, 0, 0], [xy, ly, 0], [xz, yz, lz]])
                     )
-                    index_move = move_atom(
-                        min1positions if min1_is_initial else min2positions,
-                        saddlepositions,
-                        box,
-                        np.array(periodicity, dtype=bool),
-                    )
+                    pbc = np.asarray(periodicity, dtype=bool)
+                    key1 = move_atom(min1positions, saddlepositions, box, pbc)
+                    key2 = move_atom(min2positions, saddlepositions, box, pbc)
                 return SearchEndpoints(
                     e_min1=E_min1,
                     e_saddle=E_sad,
@@ -751,7 +745,8 @@ class LammpsEngine(Engine):
                     min1_positions=min1positions,
                     saddle_positions=saddlepositions,
                     min2_positions=min2positions,
-                    move_atom_index=index_move,
+                    move1_atom_index=key1,
+                    move2_atom_index=key2,
                 )
 
             result = search_result(
