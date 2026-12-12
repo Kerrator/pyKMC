@@ -6,10 +6,15 @@ __all__ = [
     "push_towards",
     "compute_delr",
     "per_atom_displacement",
+    "minimum_image",
     "minimum_image_distance",
     "minimum_image_vector",
     "unwrap_relative_to",
 ]
+import functools
+import itertools
+from collections.abc import Sequence
+
 import ase.geometry
 import numpy as np
 
@@ -143,6 +148,147 @@ def per_atom_displacement(
     for i in range(3):
         disp[:, i] -= cell_lengths[i] * np.round(disp[:, i] / cell_lengths[i])
     return np.linalg.norm(disp, axis=1)
+
+
+def minimum_image(
+    vectors: np.ndarray,
+    cell: np.ndarray,
+    pbc: bool | Sequence[bool] | np.ndarray = True,
+) -> tuple[np.ndarray, np.ndarray | float]:
+    """Return the shortest periodic image of each separation vector.
+
+    Exact for every cell pyKMC accepts: orthorhombic or triclinic, in any
+    orientation and with any tilt, periodic along three, two, one or none of
+    the cell vectors. Same call and return as `ase.geometry.find_mic`.
+
+    Parameters
+    ----------
+    vectors : np.ndarray
+        Shape (3,) or (N, 3) separation vectors, e.g. ``positions - center``.
+        Not modified.
+    cell : np.ndarray
+        3x3 simulation cell (row-wise lattice vectors).
+    pbc : bool or sequence of 3 bool
+        Which cell vectors are periodic. A zero cell vector is never periodic.
+
+    Returns
+    -------
+    images : np.ndarray
+        Shape of `vectors`. Each vector moved by a sum of periodic cell
+        vectors to its shortest image. The component outside the span of the
+        periodic cell vectors is unchanged.
+    lengths : np.ndarray or float
+        Shape (N,), or a float for a single vector. Length of each image.
+
+    Notes
+    -----
+    A vector exactly halfway between two images has two shortest images; either
+    one may be returned.
+
+    Periodic cell vectors that lie along Cartesian axes are wrapped axis by
+    axis. Any other cell is first reduced to its shortest basis (done once per
+    cell and cached). Rounding the coordinates in that basis gives the shortest
+    image of every vector shorter than half the shortest lattice vector. The
+    others are compared with their neighbouring images until none is shorter:
+    for a reduced basis those neighbours are enough.
+
+    """
+    cell = np.ascontiguousarray(cell, dtype=float)
+    periodic = np.logical_and(pbc, cell.any(axis=1))
+    images = np.array(vectors, dtype=float, ndmin=2)
+
+    axes = np.flatnonzero(periodic)
+    if axes.size:
+        rows = cell[axes]
+        box = rows[np.arange(axes.size), axes]
+        if box.all() and np.count_nonzero(rows) == axes.size:
+            for axis, length in zip(axes, box, strict=True):
+                images[:, axis] -= length * np.round(images[:, axis] / length)
+        else:
+            _wrap_to_reduced_lattice(images, cell.tobytes(), tuple(periodic.tolist()))
+
+    lengths = np.linalg.norm(images, axis=1)
+    if np.ndim(vectors) == 1:
+        return images[0], float(lengths[0])
+    return images, lengths
+
+
+@functools.lru_cache(maxsize=32)
+def _reduced_lattice(
+    cell_bytes: bytes, periodic: tuple[bool, bool, bool]
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return the reduced periodic basis of a cell and its neighbour vectors.
+
+    Parameters
+    ----------
+    cell_bytes : bytes
+        The 3x3 float64 cell as bytes, so that the result can be cached.
+    periodic : tuple of 3 bool
+        Which cell vectors are periodic.
+
+    Returns
+    -------
+    basis : np.ndarray
+        Shape (d, 3). Minkowski-reduced basis of the d periodic cell vectors.
+    to_coordinates : np.ndarray
+        Shape (3, d). ``vectors @ to_coordinates`` are the coordinates, in
+        `basis`, of the part of each vector that lies in the span of `basis`.
+    neighbours : np.ndarray
+        Shape (3**d - 1, 3). Sums of the basis vectors with coefficients
+        -1, 0 or 1, without the zero vector.
+    neighbours_norm2 : np.ndarray
+        Shape (3**d - 1,). Squared lengths of `neighbours`.
+
+    """
+    cell = np.frombuffer(cell_bytes).reshape(3, 3)
+    mask = np.array(periodic)
+    basis = cell[mask]
+    if len(basis) > 1:
+        reduced, _ = ase.geometry.minkowski_reduce(
+            ase.geometry.complete_cell(cell), pbc=mask
+        )
+        basis = np.asarray(reduced)[mask]
+    coefficients = np.array(
+        [c for c in itertools.product((-1, 0, 1), repeat=len(basis)) if any(c)]
+    )
+    neighbours = coefficients @ basis
+    return (
+        basis,
+        np.linalg.pinv(basis),
+        neighbours,
+        np.einsum("ij,ij->i", neighbours, neighbours),
+    )
+
+
+def _wrap_to_reduced_lattice(
+    images: np.ndarray, cell_bytes: bytes, periodic: tuple[bool, bool, bool]
+) -> None:
+    """Move each vector to its shortest image, in place, for any cell.
+
+    Parameters
+    ----------
+    images : np.ndarray
+        Shape (N, 3) float vectors, overwritten with their shortest images.
+    cell_bytes : bytes
+        The 3x3 float64 cell as bytes.
+    periodic : tuple of 3 bool
+        Which cell vectors are periodic.
+
+    """
+    basis, to_coordinates, neighbours, neighbours_norm2 = _reduced_lattice(
+        cell_bytes, periodic
+    )
+    images -= np.round(images @ to_coordinates) @ basis
+
+    shortest2 = neighbours_norm2.min()
+    todo = np.flatnonzero(np.einsum("ij,ij->i", images, images) >= 0.25 * shortest2)
+    while todo.size:
+        # |v - n|^2 - |v|^2 for each neighbour n: negative where v - n is shorter
+        change = neighbours_norm2 - 2.0 * (images[todo] @ neighbours.T)
+        best = np.argmin(change, axis=1)
+        shorter = change[np.arange(todo.size), best] < -1e-12 * shortest2
+        todo, best = todo[shorter], best[shorter]
+        images[todo] -= neighbours[best]
 
 
 def unwrap_relative_to(
