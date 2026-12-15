@@ -10,6 +10,7 @@ from pykmc import (
     Config,
     Reconstruction,
 )
+import json
 import random
 from .result import (
     EventSearchOutput,
@@ -168,11 +169,9 @@ class KMC:
 
         else:  # read restart file
             self.loggers.info("log", ":=> Reading restart file")
-            restart_info = np.load(self.config.control.restart_file)
-            last_step = restart_info["last_step"]
-            total_time = restart_info["last_time"]
-            # Shift the logger start time so that Wall(s) and CPU(s) continue
-            self.loggers._start_wall_time -= restart_info["total_wall_time"]
+            last_step, total_time = self._load_restart_file(
+                self.config.control.restart_file
+            )
             self.loggers.info(
                 "log",
                 ":=> last step = {}, last_end_time = {}ps".format(
@@ -988,14 +987,42 @@ class KMC:
         with open(self.config.control.visited_environments_output, "wb") as file:
             pickle.dump(self.visited_environments, file)
 
+    def _load_restart_file(self, path: str) -> tuple[int, float]:
+        """Restore the KMC clock and available driver RNG state."""
+        with np.load(path, allow_pickle=False) as restart:
+            last_step = int(restart["last_step"])
+            last_time = float(restart["last_time"])
+            self.loggers._start_wall_time -= float(restart["total_wall_time"])
+            if "rng_state" in restart:
+                python_state, numpy_state = json.loads(restart["rng_state"].item())
+                version, values, gaussian = python_state
+                random.setstate((version, tuple(values), gaussian))
+                name, keys, position, has_gauss, cached_gauss = numpy_state
+                np.random.set_state(
+                    (
+                        name,
+                        np.asarray(keys, dtype=np.uint32),
+                        position,
+                        has_gauss,
+                        cached_gauss,
+                    )
+                )
+        return last_step, last_time
+
     def _save_restart_file(self, last_step, last_time):
-        """
-        Save end simulation informations
-        """
+        """Save the KMC clock and driver RNG state without pickled arrays."""
+        name, keys, position, has_gauss, cached_gauss = np.random.get_state()
+        rng_state = json.dumps(
+            (
+                random.getstate(),
+                (name, keys.tolist(), position, has_gauss, cached_gauss),
+            )
+        )
         np.savez(
             "restart_" + str(last_step) + ".npz",
             last_step=last_step,
             last_time=last_time,
+            rng_state=rng_state,
             total_wall_time=time.perf_counter() - self.loggers._start_wall_time,
         )
 

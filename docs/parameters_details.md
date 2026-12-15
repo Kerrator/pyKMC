@@ -30,7 +30,10 @@
   </details>
 - **`restart_file`** : `str`, optional
   <details><summary>Description</summary>
-  File with restart informations.
+  Checkpoint containing the KMC step, clock and Python/NumPy driver random states.
+  When present, the saved random states take precedence over the startup seed.
+  Older checkpoints without these states keep the startup behavior. Restoring the driver
+  streams does not restore pARTn worker RNGs or the active event table.
   </details>
 - **`reconstruction`** : `bool`, default = `True`
   <details><summary>Description</summary>

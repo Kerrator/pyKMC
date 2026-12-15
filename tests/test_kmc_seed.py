@@ -4,6 +4,7 @@ import random
 import textwrap
 from types import SimpleNamespace
 import numpy as np
+import pytest
 from pykmc.atomic_environment import AtomicEnvironment
 from pykmc.config import Config
 from pykmc.kmc import KMC
@@ -53,3 +54,56 @@ def test_new_environments_are_sorted():
     visited = {"env03", "env07"}
     new = AtomicEnvironment.get_new_environments(stub, visited)
     assert new == [i for i in ids if i not in visited]
+
+
+def test_restart_continues_driver_streams(tmp_path, monkeypatch):
+    """Restart resumes both driver streams, including cached Gaussian draws.
+
+    Gap: startup seeding tests and ratchets do not load a saved checkpoint.
+    """
+    monkeypatch.chdir(tmp_path)
+    config = _config_with_seed(tmp_path, "seed = 0\n")
+    kmc = KMC(config)
+    kmc.loggers = SimpleNamespace(_start_wall_time=0.0)
+    # A Gaussian draw leaves a cached value in each generator.
+    random.gauss(0, 1)
+    np.random.normal()
+    kmc._save_restart_file(7, 1.25)
+
+    expected = (
+        random.gauss(0, 1),
+        random.random(),
+        np.random.normal(),
+        *np.random.random(4),
+    )
+    config.control.restart_file = str(tmp_path / "restart_7.npz")
+    resumed = KMC(config)
+    resumed.loggers = SimpleNamespace(_start_wall_time=0.0)
+    step, time = resumed._load_restart_file(str(tmp_path / "restart_7.npz"))
+    assert step == 7
+    assert time == pytest.approx(1.25)
+    assert (
+        random.gauss(0, 1),
+        random.random(),
+        np.random.normal(),
+        *np.random.random(4),
+    ) == pytest.approx(expected)
+
+
+def test_legacy_restart_keeps_startup_streams(tmp_path):
+    """Old checkpoints restore clock information without changing RNG state.
+
+    Gap: current-format replay does not exercise legacy checkpoints.
+    """
+    config = _config_with_seed(tmp_path, "seed = 0\n")
+    archive = tmp_path / "legacy.npz"
+    np.savez(archive, last_step=5, last_time=0.5, total_wall_time=3.0)
+    config.control.restart_file = str(archive)
+    kmc = KMC(config)
+    kmc.loggers = SimpleNamespace(_start_wall_time=20.0)
+    step, time = kmc._load_restart_file(str(archive))
+    assert step == 5
+    assert time == pytest.approx(0.5)
+    assert kmc.loggers._start_wall_time == pytest.approx(17.0)
+    assert random.random() == pytest.approx(random.Random(0).random())
+    assert np.random.random() == pytest.approx(np.random.RandomState(0).random())
