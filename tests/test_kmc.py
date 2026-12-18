@@ -60,9 +60,9 @@ def test_kmc_logs_one_line_per_search_at_verbosity_2_and_no_records_at_0(
 def test_the_restart_file_takes_no_search_data(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The restart file takes no search data."""
+    """The restart file takes the clock and the run seed, no search data."""
     monkeypatch.chdir(tmp_path)
-    kmc = SimpleNamespace(loggers=SimpleNamespace(_start_wall_time=0.0))
+    kmc = SimpleNamespace(loggers=SimpleNamespace(_start_wall_time=0.0), seed=7)
 
     KMC._save_restart_file(kmc, 3, 1.5)
 
@@ -70,6 +70,7 @@ def test_the_restart_file_takes_no_search_data(
         "last_step",
         "last_time",
         "total_wall_time",
+        "seed",
     }
 
 

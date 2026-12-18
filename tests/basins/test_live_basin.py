@@ -1,11 +1,11 @@
 """Tests of pykmc.basins.live_basin: live basins held as one event, both clocks."""
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from pykmc import algorithms
 from pykmc.basins.chain_solver import ChainFactor, FirstPassageSampler
 from pykmc.basins.live_basin import (
     LiveBasin,
@@ -69,8 +69,8 @@ def test_basin_keeps_one_draw_against_bystanders(
         for i, wait in zip(picks, waits, strict=True)
         for u in ((cum[i] - rows[i] / 2) / total, -np.expm1(-wait * basin.tau * total))
     )
-    monkeypatch.setattr(algorithms.random, "random", lambda: next(draws))
-    fired = run_basin(basin, events, clock=clock)
+    rng = SimpleNamespace(random=lambda: next(draws))
+    fired = run_basin(basin, events, clock=clock, rng=rng)
     assert (fired.basin, fired.clock, fired.n_ordinary) == (basin, clock, n_ordinary)
     assert fired.time - 10.0 == pytest.approx(fires_at * basin.tau, rel=1e-9)
 
@@ -120,7 +120,7 @@ def test_basin_not_picked_keeps_its_draw(
             -np.expm1(-dt * sum(rows)),
         )
     )
-    monkeypatch.setattr(algorithms.random, "random", lambda: next(draws))
+    rng = SimpleNamespace(random=lambda: next(draws))
     resets = []
 
     def reset(basin, time):
@@ -129,7 +129,11 @@ def test_basin_not_picked_keeps_its_draw(
 
     events = [*EVENTS[:2], Ordinary(0.5, frozenset({3}))]  # SLOW's, bystander, FAST's
     fired = run_basins(
-        [SLOW, FAST], events, clock=clock, reset_to_entry=reset if reset_tau else None
+        [SLOW, FAST],
+        events,
+        clock=clock,
+        reset_to_entry=reset if reset_tau else None,
+        rng=rng,
     )
     kept = (
         SLOW if reset_tau is None else replace(SLOW, formed_at=times[0], tau=reset_tau)
@@ -184,9 +188,15 @@ def test_draw_that_would_not_hold_is_refused(events, weights, clock, t0, reason,
     with pytest.raises(ValueError, match=reason):
         basin = form_basin(sampler, np.random.default_rng(1), FOOTPRINT, ZONE, t0)
         if other is None:
-            run_basin(basin, events, clock=clock)
+            run_basin(basin, events, clock=clock, rng=np.random.default_rng(0))
         else:
-            run_basins([basin, other[0]], events, clock=clock, reset_to_entry=other[1])
+            run_basins(
+                [basin, other[0]],
+                events,
+                clock=clock,
+                reset_to_entry=other[1],
+                rng=np.random.default_rng(0),
+            )
 
 
 # #326: the first ordinary event swaps the exit rates (A 0.2 -> 2, B 2 -> 0.2).
@@ -309,7 +319,7 @@ def test_zone_event_restarts_the_basin_and_bystanders_do_not(
             -np.expm1(-dt * sum(rows)),
         )
     )
-    monkeypatch.setattr(algorithms.random, "random", lambda: next(draws))
+    rng = SimpleNamespace(random=lambda: next(draws))
     basin = LiveBasin(0, 10.0, 1, 1.0, FOOTPRINT, ZONE)
     seen = []
 
@@ -322,7 +332,9 @@ def test_zone_event_restarts_the_basin_and_bystanders_do_not(
         return r, [BYSTANDER]  # the disturber has fired; its own events go on
 
     events = [BYSTANDER, DISTURBER, EVENTS[0]]
-    fired, restarts = run_restarting(basin, events, clock=clock, on_disturb=on_disturb)
+    fired, restarts = run_restarting(
+        basin, events, clock=clock, on_disturb=on_disturb, rng=rng
+    )
     hit = 10.0 + sum(dt for _, _, dt in steps[: 1 if dissolve else 2])
     assert seen == [(basin, DISTURBER)]
     assert [r.time for r in restarts] == pytest.approx([hit], rel=1e-12)
@@ -361,7 +373,7 @@ def test_restart_at_another_time_is_refused(monkeypatch):
     Gap: the evidence toy restarts at the event time.
     """
     draws = iter([0.75, -np.expm1(-0.2 * 0.5)])
-    monkeypatch.setattr(algorithms.random, "random", lambda: next(draws))
+    rng = SimpleNamespace(random=lambda: next(draws))
     basin = LiveBasin(0, 10.0, 1, 1.0, FOOTPRINT, ZONE)
 
     def late(b, t, event):
@@ -369,7 +381,7 @@ def test_restart_at_another_time_is_refused(monkeypatch):
         return replace(r, time=t + 1.0), []
 
     with pytest.raises(ValueError, match="event time"):
-        run_restarting(basin, [DISTURBER], clock="queue", on_disturb=late)
+        run_restarting(basin, [DISTURBER], clock="queue", on_disturb=late, rng=rng)
 
 
 @pytest.mark.parametrize("clock", ["queue", "rate"])
@@ -388,7 +400,10 @@ def test_draw_records_its_route(chain, route, clock):
     sampler = FirstPassageSampler(*chain[:2], 0, chain[2])
     basin = form_basin(sampler, np.random.default_rng(1), FOOTPRINT, ZONE)
     assert basin.route == sampler.mode == route and basin.tau > 0
-    assert run_basin(basin, EVENTS, clock=clock).basin.route == route
+    assert (
+        run_basin(basin, EVENTS, clock=clock, rng=np.random.default_rng(0)).basin.route
+        == route
+    )
 
 
 @pytest.mark.parametrize(

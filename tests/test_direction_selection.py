@@ -77,12 +77,11 @@ def _select(
     **kwargs: object,
 ) -> tuple[tuple, pd.DataFrame]:
     """Run the strategy with the ordinary sampler; return the decision and table."""
-    uniforms = iter(_UNIFORMS)
-    monkeypatch.setattr("pykmc.algorithms.random.random", uniforms.__next__)
+    rng = SimpleNamespace(random=iter(_UNIFORMS).__next__)
     table = SimpleNamespace(table=rows)
     options: dict = dict(
         reconstruct=lambda i, active: paths[i],
-        select=lambda active: rejection_free(active.table["k"].to_numpy()),
+        select=lambda active: rejection_free(active.table["k"].to_numpy(), rng=rng),
         system=_system(),
         energy=_ENERGY,
         limits=_LIMITS,

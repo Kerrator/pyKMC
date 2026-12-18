@@ -140,15 +140,6 @@ class ControlConfig(BaseModel):
         description="Maximum physical (simulated) time in ps. If set, the simulation stops once this value is reached. Defaults to None (no time limit).",
     )
 
-    seed: Optional[int] = Field(
-        default=None,
-        description="Seed for Python's `random` module (and numpy). When set, KMC event "
-        "selection, timestep, and site choice become reproducible across runs. Leave unset "
-        "for non-deterministic behavior. Must be between 0 and 2**32 - 1.",
-        ge=0,
-        le=2**32 - 1,
-    )
-
 
 class AtomicEnvironmentConfig(BaseModel):
     """Atomic environments parameters."""
@@ -230,8 +221,9 @@ class EventSearchConfig(BaseModel):
         "active volume is enabled and the search instance requests a Kokkos GPU "
         "and can minimize under KOKKOS ([Lammps] min_style = cg with -sf kk), "
         "and to 'partn' otherwise. Both use the [pARTn] r_* parameters. Python ARTn "
-        "stops at the saddle and seeds each attempt from a child of the [Control] "
-        "seed stream. It ignores r_neigen values other than 1 and logs them.",
+        "stops at the saddle and seeds its first attempt with the refinement's seed "
+        "drawn from the step's generator ([Control] seed), and each retry with the "
+        "next integer. It ignores r_neigen values other than 1 and logs them.",
     )
     nsearch: int = Field(
         ...,

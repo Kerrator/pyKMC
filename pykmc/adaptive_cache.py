@@ -224,9 +224,8 @@ class AdaptiveCache:
         self.draw_rows: list[dict] | None = None
         self.counts: Counter[str] = Counter()
         self.stores: list[dict] = []
-        self.sampling = np.random.default_rng(
-            np.random.SeedSequence(config.control.seed, spawn_key=(353,))
-        )
+        # Comparison sampling: KMC sets a generator of the step's seed each step.
+        self.sampling: np.random.Generator | None = None
         # Requests of one minimum share each centre's arrays and periodic tree
         self.minimum: np.ndarray | None = None
         self.centres: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}

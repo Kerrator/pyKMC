@@ -1,9 +1,10 @@
-"""Constructing KMC with a seed must make Python's and numpy's RNG reproducible."""
+"""KMC draws from its own step generators, never from the global ones."""
 
 import random
 import textwrap
 from types import SimpleNamespace
 import numpy as np
+import pytest
 from pykmc.atomic_environment import AtomicEnvironment
 from pykmc.config import Config
 from pykmc.kmc import KMC
@@ -18,22 +19,11 @@ def _config_with_seed(tmp_path, seed_line):
     return Config.from_ini_file(str(ini))
 
 
-def test_seed_makes_random_reproducible(tmp_path):
-    config = _config_with_seed(tmp_path, "seed = 777\n")
-    KMC(config)
-    first = [random.random() for _ in range(5)]
-    first_np = np.random.random(5).tolist()
-    KMC(config)
-    second = [random.random() for _ in range(5)]
-    second_np = np.random.random(5).tolist()
-    assert first == second
-    assert first_np == second_np
-
-
-def test_no_seed_does_not_pin_rng(tmp_path):
-    # With no seed, KMC.__init__ must not call random.seed or np.random.seed (so a
-    # pre-set state survives).
-    config = _config_with_seed(tmp_path, "")
+@pytest.mark.parametrize("seed_line", ["", "seed = 777\n"])
+def test_kmc_leaves_the_global_generators_alone(tmp_path, seed_line):
+    # Every draw of a run comes from step_rng([Control] seed, step): KMC.__init__
+    # must not seed Python's or numpy's global generator, with or without a seed.
+    config = _config_with_seed(tmp_path, seed_line)
     random.seed(999)
     np.random.seed(999)
     sentinel = random.random()

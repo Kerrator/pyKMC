@@ -7,7 +7,6 @@ callers on a recording manager.
 """
 
 import logging
-import random
 from concurrent.futures import Future
 from pathlib import Path
 from types import SimpleNamespace
@@ -41,10 +40,11 @@ from pykmc.initializer import Initializer
 from pykmc.refinement import (
     Refinement,
     py_artn_refine_result,
-    refine_seed_stream,
+    draw_refine_seeds,
     submit_py_artn_refine,
 )
 from pykmc.result import ErrorType, EventRefinementOutput, Ok
+from pykmc.rng import draw_seed
 from pykmc.system import System
 from tests.engine.test_py_artn_ranks_offline import ThreadComm, parallel
 from tests.test_dimer import (
@@ -824,7 +824,7 @@ def test_gpu_default_and_explicit_force_regions_reach_the_worker(
     submit_py_artn_refine(
         manager,
         config,
-        refine_seed_stream(9),
+        np.random.default_rng(9),
         0,
         system.positions,
         system.cell,
@@ -853,7 +853,7 @@ def test_av_refinement_carries_the_frozen_atoms(
     submit_py_artn_refine(
         manager,
         config,
-        refine_seed_stream(9),
+        np.random.default_rng(9),
         0,
         POSITIONS,
         CELL,
@@ -906,16 +906,13 @@ def test_r_parameters_reach_the_core_under_its_names() -> None:
 # ---------------------------------------------------------------- seeds
 
 
-def test_refinement_seeds_repeat_from_the_run_seed_and_shift_no_search_seed() -> None:
-    """A child stream of [Control] seed: the same seeds each run, random untouched."""
-    random.seed(42)
-    searches = [random.getrandbits(32) for _ in range(3)]
-    random.seed(42)
-    first = refine_seed_stream(42).integers(0, 2**32, size=10)
-    again = refine_seed_stream(42).integers(0, 2**32, size=10)
-    assert [random.getrandbits(32) for _ in range(3)] == searches
-    np.testing.assert_array_equal(first, again)
-    assert not np.array_equal(first, refine_seed_stream(43).integers(0, 2**32, size=10))
+def test_refinement_seeds_are_one_task_seed_and_its_retries() -> None:
+    """One task seed from the step's generator, as a pARTn zseed, then one more per retry."""
+    config = _config("py_artn", False)
+    seeds = draw_refine_seeds(np.random.default_rng([42, 3]), config)
+    task = draw_seed(np.random.default_rng([42, 3]))
+    assert 1 <= task < 2**30
+    assert seeds == [task + n for n in range(config.partn.r_max_attempts)]
 
 
 # ---------------------------------------------------------------- callers
@@ -1065,7 +1062,7 @@ def _refinement_call(  # noqa: ANN202
         neighbors,
         SimpleNamespace(get_atoms_with_id=lambda event_id: [0]),
         manager,
-        refine_seeds=refine_seed_stream(9),
+        rng=np.random.default_rng(9),
     )
     refinement.get_total_refinements_todo = lambda df: (1, 1.0)
     refinement.get_rate_thr_refine = lambda df, k: 0.0
@@ -1094,9 +1091,8 @@ def test_refinement_routes_by_refine_style(
     np.testing.assert_array_equal(sent["saddle_idx"], NEIGHBORS)
     np.testing.assert_allclose(sent["saddle_positions"], SADDLE)
     assert sent["central_atom"] == 0 and sent["delr_sad_thr"] == 0.4
-    assert sent["seeds"] == [
-        int(s) for s in refine_seed_stream(9).integers(0, 2**32, size=5)
-    ]
+    task = draw_seed(np.random.default_rng(9))
+    assert sent["seeds"] == [task + n for n in range(5)]
     if py_artn_forces == "av":
         # The AV's own pre-relaxation holds its buffer; no radius is sent.
         assert sent["options"] == {**OPTIONS, "av_radii": (3.0, 3.0)}
@@ -1115,7 +1111,7 @@ def test_refinement_routes_by_refine_style(
 
 
 def test_refine_style_partn_keeps_the_partn_call(monkeypatch) -> None:  # noqa: ANN001
-    """The default route is unchanged: partn_refine with the saddle system."""
+    """The default route: partn_refine with the saddle system and a task seed of the step."""
     calls, results = _refinement_call("partn", False, monkeypatch)
 
     assert [op for op, _ in calls] == ["partn_refine"]
@@ -1126,7 +1122,9 @@ def test_refine_style_partn_keeps_the_partn_call(monkeypatch) -> None:  # noqa: 
         "positions",
         "types",
         "saddle_idx",
+        "zseed",
     }
+    assert sent["zseed"] == draw_seed(np.random.default_rng(9))
     expected = POSITIONS.copy()
     expected[NEIGHBORS] = SADDLE
     np.testing.assert_allclose(sent["positions"], expected)
@@ -1161,7 +1159,7 @@ def test_the_basin_maps_the_event_as_refinement_does(
     )
     basin = BasinsGenericEvents(
         config, SimpleNamespace(table=pd.DataFrame([_event()])), set(), manager,
-        rate_constant=rates, refine_seeds=refine_seed_stream(9),
+        rate_constant=rates, rng=np.random.default_rng(9),
     )  # fmt: skip
     basin._initialize(_system())
     neighbors = SimpleNamespace(get_neighbors=lambda kind, atom: NEIGHBORS.copy())
@@ -1216,22 +1214,12 @@ def test_the_basin_maps_the_event_as_refinement_does(
         assert moved_saddle.max() <= 1e-6 and moved_state.max() <= 1e-6
 
 
-def test_refine_style_py_artn_needs_the_run_seeds() -> None:
-    """Both callers refuse to draw seeds of their own."""
-    config = _config("py_artn", False)
-    with pytest.raises(ValueError, match="seeds"):
-        Refinement(config, None, None, None, None, None)
-    config.rateconstant = None
-    with pytest.raises(ValueError, match="seeds"):
-        BasinsGenericEvents(config, None, set(), None, rate_constant=object())
-
-
 def test_seeds_do_not_depend_on_the_workers() -> None:
     """Seeds are drawn at submit, in submit order, whatever runs the jobs."""
     sent = []
     for workers in (1, 4):
         manager = RecordingManager(workers)
-        stream = refine_seed_stream(5)
+        stream = np.random.default_rng(5)
         for atom in (0, 1, 2):
             submit_py_artn_refine(
                 manager, _config("py_artn", False), stream, atom, POSITIONS, CELL,

@@ -52,17 +52,17 @@ def test_seed_parsed(tmp_path):
     assert config.control.seed == 12345
 
 
-def test_seed_defaults_to_none(tmp_path):
+def test_seed_defaults_to_zero(tmp_path):
     ini_text = _MINIMAL_INI.replace("seed = 12345\n", "")
     ini = tmp_path / "input.in"
     ini.write_text(textwrap.dedent(ini_text))
     config = Config.from_ini_file(str(ini))
-    assert config.control.seed is None
+    assert config.control.seed == 0  # 0 draws a seed at run start
 
 
 @pytest.mark.parametrize("seed", [-1, 2**32])
 def test_seed_out_of_range_is_a_config_error(tmp_path, seed):
-    # np.random.seed only takes 0 to 2**32 - 1.
+    # [Control] seed takes 0 to 2**32 - 1.
     ini_text = _MINIMAL_INI.replace("seed = 12345\n", f"seed = {seed}\n")
     ini = tmp_path / "input.in"
     ini.write_text(textwrap.dedent(ini_text))

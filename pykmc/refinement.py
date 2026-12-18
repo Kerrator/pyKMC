@@ -32,7 +32,6 @@ if TYPE_CHECKING:
     from .event_cache import EventCache, Hit, Sphere
 
 # Spawn key of the refinement seeds' child of the [Control] seed.
-_REFINE_SPAWN_KEY = 1
 
 
 def displaced_outer_atoms(
@@ -50,23 +49,14 @@ def displaced_outer_atoms(
     return np.flatnonzero(displaced), displacements
 
 
-def refine_seed_stream(seed: Optional[int]) -> np.random.Generator:
-    """Return the Python ARTn refiner's seed stream, child 1 of `[Control] seed`.
+def draw_refine_seeds(rng: np.random.Generator, config: Config) -> list[int]:
+    """Draw the ``r_max_attempts`` seeds of one Python ARTn refinement.
 
-    It is not the run-wide `random` stream, so drawing refinement seeds shifts
-    no search seed. With no `[Control] seed` it is seeded from the OS.
+    One task seed comes from the step's generator, as for a pARTn refinement
+    (:func:`pykmc.rng.draw_seed`); attempt ``n`` uses that seed plus ``n``.
     """
-    return np.random.default_rng(
-        np.random.SeedSequence(seed, spawn_key=(_REFINE_SPAWN_KEY,))
-    )
-
-
-def draw_refine_seeds(seed_stream: np.random.Generator, config: Config) -> list[int]:
-    """Draw the ``r_max_attempts`` seeds of one Python ARTn refinement."""
-    return [
-        int(seed)
-        for seed in seed_stream.integers(0, 2**32, size=config.partn.r_max_attempts)
-    ]
+    seed = draw_seed(rng)
+    return [seed + attempt for attempt in range(config.partn.r_max_attempts)]
 
 
 def map_reference_event(
@@ -142,7 +132,7 @@ def map_reference_event(
 def submit_py_artn_refine(
     manager: Manager,
     config: Config,
-    seed_stream: np.random.Generator,
+    rng: np.random.Generator,
     central_atom_idx: int,
     positions: np.ndarray,
     cell: Any,
@@ -155,8 +145,8 @@ def submit_py_artn_refine(
 ) -> concurrent.futures.Future:
     """Submit one `py_artn_refine` operation and return its future `Result`.
 
-    The ``r_max_attempts`` seeds are drawn from `seed_stream` here, on rank 0
-    in submit order, so they do not depend on the worker count. The movable
+    The ``r_max_attempts`` seeds are drawn from the step's generator `rng`
+    here, on rank 0 in submit order, so they do not depend on the worker count. The movable
     atoms are the search's (within `rmov` with the active volume on, less
     `[frozen_atoms]`), and the pre-relaxation holds the others. With AV
     refinement forces the worker builds the active volume, `[frozen_atoms]`
@@ -175,7 +165,7 @@ def submit_py_artn_refine(
     pbc = np.broadcast_to(np.asarray(pbc, dtype=bool), (3,)).copy()
     system = SimpleNamespace(positions=positions, cell=cell, pbc=pbc, types=types)
     movable = movable_atom_indices(config, central_atom_idx, system)
-    seeds = draw_refine_seeds(seed_stream, config)
+    seeds = draw_refine_seeds(rng, config)
     options = py_artn_refine_options(config.partn)
     if getattr(config.eventsearch, "py_artn_force_backend", "lammps") == "rust":
         options["force_backend"] = "rust"
@@ -294,9 +284,6 @@ class Refinement:
         The atomic environment of the system.
     manager : Manager
         Manager that dispatches the refinements to the workers.
-    refine_seeds : Optional[np.random.Generator]
-        The refinement seed stream (:func:`refine_seed_stream`); needed with
-        `refine_style = py_artn`.
     event_cache : Optional[EventCache]
         The event cache, if `[EventCache] enabled`.
     rng : np.random.Generator, optional
@@ -313,7 +300,6 @@ class Refinement:
         neighbors_list: NeighborsList,
         atomic_environment: AtomicEnvironment,
         manager: Manager,
-        refine_seeds: Optional[np.random.Generator] = None,
         event_cache: "EventCache | AdaptiveCache | None" = None,
         rng: np.random.Generator | None = None,
     ) -> None:
@@ -324,7 +310,6 @@ class Refinement:
         self.atomic_environment = atomic_environment
         self.manager = manager
         self.rng = rng if rng is not None else np.random.default_rng()
-        self.refine_seeds = refine_seeds
         if is_adaptive_cache(event_cache):
             self.adaptive, self.event_cache = event_cache, None
         else:
@@ -337,8 +322,6 @@ class Refinement:
         self._searched: dict[int, list[SimpleNamespace]] = {}
         # With [frozen_atoms]: the step's frozen atoms
         self._frozen: Optional[np.ndarray] = None
-        if config.eventsearch.refine_style == "py_artn" and refine_seeds is None:
-            raise ValueError("refine_style = py_artn needs the run's refinement seeds")
 
     def execute(
         self,
@@ -928,10 +911,9 @@ class Refinement:
                     # TODO : but this is the third parameter here, and without AV, the third parameter is the saddle positions.
                     # TODO : and with AV, you only need to send saddle positions in the rcut, while without we send all saddle positions, this is just too confusing
                     if hit is not None and not self.event_cache.audit:
-                        if self.config.eventsearch.refine_style == "py_artn":
-                            # Draw the seeds the refinement would have used, so
-                            # the refinements that do run keep theirs.
-                            draw_refine_seeds(self.refine_seeds, self.config)
+                        # Draw the seed the refinement would have used, so the
+                        # draws that follow are those of a run without the hit.
+                        draw_seed(self.rng)
                         f = concurrent.futures.Future()
                         f.set_result(
                             Ok(
@@ -962,7 +944,7 @@ class Refinement:
                         f = submit_py_artn_refine(
                             self.manager,
                             self.config,
-                            self.refine_seeds,
+                            self.rng,
                             at_idx,
                             current_positions.copy(),
                             self.system.cell,

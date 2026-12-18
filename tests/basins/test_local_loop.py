@@ -10,7 +10,6 @@ import pytest
 
 import pykmc.basins.local_loop as loop_module
 import pykmc.kmc as kmc_module
-from pykmc import algorithms
 from pykmc.basins.chain_solver import FirstPassageSampler
 from pykmc.basins.live_basin import LiveBasin, Ordinary
 from pykmc import ActiveEventTable
@@ -66,8 +65,10 @@ def test_formation_holds_the_entry(monkeypatch, clock):
     assert basin.exit_state == int(exits[0])
     assert np.array_equal(held, positions)
     # An ordinary event before the basin does not replace the draw or the atoms.
-    monkeypatch.setattr(algorithms.random, "random", _draws(0.1, -np.expm1(-0.2)))
-    choice = compete_one_event(basin, [Ordinary(1.0, frozenset({9}))], clock, time)
+    rng = SimpleNamespace(random=_draws(0.1, -np.expm1(-0.2)))
+    choice = compete_one_event(
+        basin, [Ordinary(1.0, frozenset({9}))], clock, time, rng=rng
+    )
     assert choice.fires_basin is False
     assert basin.tau == pytest.approx(float(taus[0]), rel=1e-12)
     assert np.array_equal(held, positions)
@@ -86,8 +87,10 @@ def test_clock_follows_the_switch(monkeypatch, clock, index_u, time_u, fires_at,
     Gap: lint and the ratchet never race a live basin against an ordinary row.
     """
     basin = LiveBasin(0, 10.0, 1, 2.0, frozenset({1}), frozenset({1, 2}))
-    monkeypatch.setattr(algorithms.random, "random", _draws(index_u, time_u))
-    choice = compete_one_event(basin, [Ordinary(0.5, frozenset({5}))], clock, 10.0)
+    rng = SimpleNamespace(random=_draws(index_u, time_u))
+    choice = compete_one_event(
+        basin, [Ordinary(0.5, frozenset({5}))], clock, 10.0, rng=rng
+    )
     assert choice.fires_basin is True
     assert choice.time == pytest.approx(fires_at, rel=1e-12)
     assert choice.ktot == pytest.approx(total, rel=1e-12)
@@ -105,8 +108,8 @@ def test_footprint_event_is_not_selectable(monkeypatch, clock):
     """
     basin = LiveBasin(0, 0.0, 0, 2.0, frozenset({1}), frozenset({1, 4}))
     events = [Ordinary(10.0, frozenset({1})), Ordinary(0.5, frozenset({5}))]
-    monkeypatch.setattr(algorithms.random, "random", _draws(0.1, -np.expm1(-0.2)))
-    choice = compete_one_event(basin, events, clock, 0.0)
+    rng = SimpleNamespace(random=_draws(0.1, -np.expm1(-0.2)))
+    choice = compete_one_event(basin, events, clock, 0.0, rng=rng)
     assert choice.fires_basin is False
     assert choice.index == 1
     expected = 0.5 if clock == "queue" else 0.5 + 1.0 / basin.tau
@@ -576,7 +579,7 @@ def test_held_entry_is_the_reconstructed_minimum(
     sim.visited_environments = None
     sim.manager = None
     sim.rate_constant = None
-    sim.refine_seeds = None
+    sim.rng = None
     sim.config = SimpleNamespace(
         basin=SimpleNamespace(d_exit=None, whole_defect_volume_placeholder=False)
     )
@@ -643,7 +646,7 @@ def test_a_return_cycle_without_an_exit_is_not_published(
     sim.loggers = _RecordingLoggers()
     sim.total_energy = 0.0
     sim._one_event_trigger = 0
-    sim.manager = sim.rate_constant = sim.refine_seeds = None
+    sim.manager = sim.rate_constant = sim.rng = None
     sim.visited_environments = set()
     sim.reference_table = SimpleNamespace(
         table=pd.DataFrame(
@@ -724,7 +727,9 @@ def test_cache_hit_without_finals_is_not_in_the_catalogue() -> None:
     )
     events = sim._ordinary_from_table(table)  # type: ignore[arg-type]
     basin = LiveBasin(0, 0.0, 1, 2.0, frozenset({0}), frozenset({0}))
-    choice = compete_one_event(basin, events, "queue", 0.0)
+    choice = compete_one_event(
+        basin, events, "queue", 0.0, rng=np.random.default_rng(0)
+    )
     assert choice.ktot == pytest.approx(0.5)
 
 
@@ -737,7 +742,7 @@ def test_non_positive_draw_is_not_registered(monkeypatch: pytest.MonkeyPatch) ->
     sim.loggers = _RecordingLoggers()
     sim._lives = []
     sim._basin_stop = None
-    sim._basin_rng = np.random.default_rng(0)
+    sim.rng = np.random.default_rng(0)
     bad = LiveBasin(0, 1.0, 1, 0.0, frozenset({0}), frozenset({0}))
     monkeypatch.setattr(
         sim, "_defect_atoms", lambda explorer: (frozenset({0}), frozenset({0}))
@@ -946,9 +951,9 @@ def test_earliest_basin_fires_and_the_other_keeps_its_draw(
     started for this slice.
     """
     kept = (_SLOW.exit_state, _SLOW.tau, _SLOW.formed_at)
-    monkeypatch.setattr(algorithms.random, "random", _draws(index_u, time_u))
+    rng = SimpleNamespace(random=_draws(index_u, time_u))
     choice = compete_basins(
-        [_SLOW, _FAST], [Ordinary(0.5, frozenset({9}))], clock, 10.0
+        [_SLOW, _FAST], [Ordinary(0.5, frozenset({9}))], clock, 10.0, rng=rng
     )
     assert choice.fires_basin is True
     assert choice.basin_index == 1
@@ -968,8 +973,8 @@ def test_each_footprint_event_belongs_to_its_basin(
     Gap: lint and the ratchet never build a catalogue of two live basins.
     """
     events = [Ordinary(10.0, frozenset({1})), Ordinary(0.5, frozenset({9}))]
-    monkeypatch.setattr(algorithms.random, "random", _draws(0.1, -np.expm1(-0.1)))
-    choice = compete_basins([_SLOW, _FAST], events, clock, 10.0)
+    rng = SimpleNamespace(random=_draws(0.1, -np.expm1(-0.1)))
+    choice = compete_basins([_SLOW, _FAST], events, clock, 10.0, rng=rng)
     ordinary = 0.5
     basin_rows = 0.0 if clock == "queue" else 1.0 / _SLOW.tau + 1.0 / _FAST.tau
     assert choice.fires_basin is False
@@ -992,12 +997,12 @@ def test_rate_clock_refuses_a_non_finite_increment(
     loop's own finite-clock check does not see a step a live basin decides.
     """
     basin = LiveBasin(0, 0.0, 0, tau, frozenset({1}), frozenset({1}))
-    monkeypatch.setattr(algorithms.random, "random", _draws(0.5, 0.9))
+    rng = SimpleNamespace(random=_draws(0.5, 0.9))
     with pytest.raises(ValueError, match="No finite clock"):
         if several:
-            compete_basins([basin], [], "rate", 0.0)
+            compete_basins([basin], [], "rate", 0.0, rng=rng)
         else:
-            compete_one_event(basin, [], "rate", 0.0)
+            compete_one_event(basin, [], "rate", 0.0, rng=rng)
 
 
 @pytest.mark.parametrize("clock", ["rate", "queue"])
@@ -1009,7 +1014,9 @@ def test_event_touching_another_zone_is_refused(clock: str) -> None:
     kept = (_SLOW.tau, _SLOW.exit_state, _FAST.tau, _FAST.exit_state)
     event = Ordinary(1.0, frozenset({1, 4}))
     with pytest.raises(ValueError, match="influence zone"):
-        compete_basins([_SLOW, _FAST], [event], clock, 10.0)
+        compete_basins(
+            [_SLOW, _FAST], [event], clock, 10.0, rng=np.random.default_rng(0)
+        )
     assert (_SLOW.tau, _SLOW.exit_state, _FAST.tau, _FAST.exit_state) == kept
 
 
@@ -1089,7 +1096,7 @@ def test_holding_a_second_draw_keeps_the_first(monkeypatch: pytest.MonkeyPatch) 
     first = LiveOneEvent(_SLOW, 1, blank, blank, np.array([1]), 0.2, 1, 1.0, blank)
     sim._lives = [first]
     sim._basin_stop = None
-    sim._basin_rng = np.random.default_rng(0)
+    sim.rng = np.random.default_rng(0)
     sim.config = SimpleNamespace(
         basin=SimpleNamespace(one_event_clock_placeholder="queue"),
         control=SimpleNamespace(seed=0),

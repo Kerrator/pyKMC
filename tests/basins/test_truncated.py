@@ -258,7 +258,9 @@ def test_a_basin_truncated_at_its_entry_owns_its_exit_channels(
     assert live.central_atom in live.basin.footprint
     assert live.reference_key is not None
     exit_row = Ordinary(2.0, frozenset({live.central_atom}))
-    choice = compete_one_event(live.basin, [exit_row], clock, 1.0)
+    choice = compete_one_event(
+        live.basin, [exit_row], clock, 1.0, rng=np.random.default_rng(0)
+    )
     assert choice.fires_basin
     expected = 1.0 / live.basin.tau if clock == "rate" else 0.0
     assert choice.ktot == pytest.approx(expected, rel=1e-12)
@@ -287,7 +289,9 @@ def test_a_collapsed_duplicate_keeps_both_centres_in_the_footprint(
     expected = 1.0 / live.basin.tau if clock == "rate" else 0.0
     for centre in (0, 1):
         exit_row = Ordinary(2.0, frozenset({centre}))
-        choice = compete_one_event(live.basin, [exit_row], clock, 1.0)
+        choice = compete_one_event(
+            live.basin, [exit_row], clock, 1.0, rng=np.random.default_rng(0)
+        )
         assert choice.fires_basin
         assert choice.ktot == pytest.approx(expected, rel=1e-12)
 
@@ -316,7 +320,7 @@ def _hold_with_law(
         .rename(columns={"event_connexion": "idx_ref"})
         .assign(k_pref=1.0)
     )
-    sim._basin_rng = np.random.default_rng(1)
+    sim.rng = np.random.default_rng(1)
     sim._basin_stop = None
     sim.loggers = SimpleNamespace(info=lambda *_a, **_k: None)
     sim._hold_explored(basin, 1.0, 0.2, np.zeros((3, 3)))

@@ -314,6 +314,8 @@ def compete_one_event(
     events: list[Ordinary],
     clock: Clock,
     now: float,
+    *,
+    rng: np.random.Generator,
 ) -> CatalogueChoice:
     """Race one live basin against `events` for one step.
 
@@ -333,7 +335,7 @@ def compete_one_event(
     due = basin.formed_at + basin.tau
     if clock == "queue" and not kept:
         return CatalogueChoice(True, -1, due - now, due, 0.0)
-    index, delta_t, ktot = rejection_free(rates)
+    index, delta_t, ktot = rejection_free(rates, rng=rng)
     step, total = _finite_rate_clock(clock, delta_t, ktot)
     if clock == "rate" and int(index) >= len(kept):
         return CatalogueChoice(True, -1, step, now + step, total)
@@ -405,6 +407,8 @@ def compete_basins(
     events: list[Ordinary],
     clock: Clock,
     now: float,
+    *,
+    rng: np.random.Generator,
 ) -> CatalogueChoice:
     """Race the live basins against `events` for one step.
 
@@ -414,7 +418,7 @@ def compete_basins(
     than one, an event that touches another live zone is refused.
     """
     if len(basins) == 1:
-        choice = compete_one_event(basins[0], events, clock, now)
+        choice = compete_one_event(basins[0], events, clock, now, rng=rng)
         fired = 0 if choice.fires_basin else -1
         return replace(choice, basin_index=fired)
     if not basins:
@@ -433,7 +437,7 @@ def compete_basins(
     if clock == "queue" and not kept:
         return CatalogueChoice(True, -1, due - now, due, 0.0, earliest)
     rates = _catalogue(basins, kept, clock)
-    index, delta_t, ktot = rejection_free(rates)
+    index, delta_t, ktot = rejection_free(rates, rng=rng)
     step, total = _finite_rate_clock(clock, delta_t, ktot)
     if clock == "rate" and int(index) >= len(kept):
         return CatalogueChoice(
@@ -488,7 +492,6 @@ class LocalBasinLoop(StepHooks):
         self._lives: list[LiveOneEvent] = []
         self._basin_stop: str | None = None
         self._exit_applied = False
-        self._basin_rng: np.random.Generator | None = None
         self._now_ps: float | None = None
         self._one_event_trigger: int | None = None
         self._one_event_atom: int | None = None
@@ -574,7 +577,7 @@ class LocalBasinLoop(StepHooks):
                 result_reconstruction.ok_value().min1_positions,
                 self.system.types,
                 self.config.rateconstant.T,
-                self.refine_seeds,
+                self.rng,
                 self.reference_table.table,
             )
 
@@ -719,7 +722,7 @@ class LocalBasinLoop(StepHooks):
                 result.ok_value().min1_positions,
                 self.system.types,
                 self.config.rateconstant.T,
-                self.refine_seeds,
+                self.rng,
                 self.reference_table.table,
             )
         self.loggers.info("log", "\t :=> One-event basin: draw once and hold it.")
@@ -772,7 +775,7 @@ class LocalBasinLoop(StepHooks):
             self.manager,
             rate_constant=self.rate_constant,
             loggers=self.loggers,
-            refine_seeds=self.refine_seeds,
+            rng=self.rng,
         )
         if self.config.basin is not None and self.config.basin.d_exit is not None:
             explorer.trigger_idx = self._one_event_trigger
@@ -863,10 +866,8 @@ class LocalBasinLoop(StepHooks):
         return held_time, entry
 
     def _draw_rng(self) -> np.random.Generator:
-        """Return the numpy generator used for one-event draws."""
-        if self._basin_rng is None:
-            self._basin_rng = np.random.default_rng(self.config.control.seed)
-        return self._basin_rng
+        """Return the numpy generator used for one-event draws: the step's."""
+        return self.rng
 
     def _log_basin_volume(self, explorer: BasinsGenericEvents, ok: bool) -> None:
         """Log the held whole-defect volume when that option is on."""
@@ -1063,7 +1064,11 @@ class LocalBasinLoop(StepHooks):
             events = self._ordinary_from_table(active_table)
             try:
                 choice = compete_basins(
-                    [item.basin for item in self._lives], events, clock, now_ps
+                    [item.basin for item in self._lives],
+                    events,
+                    clock,
+                    now_ps,
+                    rng=self.rng,
                 )
             except ValueError as exc:
                 self._basin_stop = str(exc)

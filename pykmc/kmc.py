@@ -11,7 +11,6 @@ from pykmc import (
     Reconstruction,
 )
 from functools import partial
-import random
 from typing import TYPE_CHECKING
 from .result import (
     Err,
@@ -54,7 +53,6 @@ from .refinement import (
     Refinement,
     is_adaptive_cache,
     map_reference_event,
-    refine_seed_stream,
 )
 from .log import Colors
 import time
@@ -117,12 +115,6 @@ class KMC:
 
     def __init__(self, config: Config) -> None:
         self.config = config
-        if self.config.control.seed is not None:
-            random.seed(self.config.control.seed)
-            np.random.seed(self.config.control.seed)
-        # The Python ARTn refiner's seeds: a child of the run seed that draws nothing
-        # from the run-wide stream above.
-        self.refine_seeds = refine_seed_stream(self.config.control.seed)
         self.loggers = None
         self.system = None
         self.manager = None
@@ -284,6 +276,10 @@ class KMC:
         for step in range(last_step, nkmc_steps + last_step):
             start_real = time.time()
             self.rng = step_rng(self.seed, step)
+            if is_adaptive_cache(self.event_cache):
+                # The adaptive cache's comparison sampling has its own stream of
+                # the step, so it shifts none of the step's other draws.
+                self.event_cache.sampling = step_rng(self.seed, step).spawn(1)[0]
             # Positions at the end of the previous step, for the displacement output
             step_start_positions = self.system.positions.copy()
 
@@ -473,7 +469,6 @@ class KMC:
                     rate_constant=self.rate_constant,
                     loggers=self.loggers,
                     rng=self.rng,
-                    refine_seeds=self.refine_seeds,
                 )
                 self.hooks.basin_built(
                     basin, active_table.table.iloc[idx_selected_event]
@@ -935,7 +930,6 @@ class KMC:
             self.neighbors_list,
             self.atomic_environment,
             self.manager,
-            refine_seeds=self.refine_seeds,
             event_cache=self.event_cache,
             rng=self.rng,
         )

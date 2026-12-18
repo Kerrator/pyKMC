@@ -16,7 +16,7 @@ from pykmc.config import Config, EventCacheConfig
 from pykmc.event_table import ActiveEventTable, ReferenceEventTable
 from pykmc.kmc import KMC
 from pykmc.py_artn import RefineAttempt, RefineResult
-from pykmc.refinement import Refinement, refine_seed_stream
+from pykmc.refinement import Refinement
 from pykmc.result import Err, ErrorInfo, ErrorType, Ok
 from tests.test_py_artn_refine import (
     CELL,
@@ -123,7 +123,7 @@ def run_step(
         SimpleNamespace(get_neighbors=lambda kind, atom: NEIGHBORS.copy()),
         SimpleNamespace(get_atoms_with_id=lambda event_id: [0]),
         manager,
-        refine_seeds=stream,
+        rng=stream,
         event_cache=store,
     )
     ref.get_total_refinements_todo = lambda df: (copies, 1.0)
@@ -142,7 +142,7 @@ def proven(store: AdaptiveCache) -> None:
     """One cold store and its first mandatory ordinary comparison."""
     manager = Manager()
     for _ in range(2):
-        row = run_step(store, manager, refine_seed_stream(9)).results[0].ok_value()
+        row = run_step(store, manager, np.random.default_rng(9)).results[0].ok_value()
         assert row.cache_source is None and row.dE_forward == 0.6
         info = store.take_step_info()
     assert info["paired_pass"] == info["first_checks"] == 1
@@ -170,7 +170,7 @@ def test_identical_seed_draws_and_fresh_barrier(
     store = cache(strategy=strategy, audit=audit)
     proven(store)
     manager, base = Manager(), Manager()
-    stream, original = refine_seed_stream(13), refine_seed_stream(13)
+    stream, original = np.random.default_rng(13), np.random.default_rng(13)
     trial = run_step(store, manager, stream)
     run_step(None, base, original)
     row = trial.results[0].ok_value()
@@ -254,7 +254,7 @@ def test_failed_warm_attempt_retries_unmodified_request(fault: str) -> None:
         store.sampling = SimpleNamespace(random=lambda: 0.0)
         manager.ends[3] = FINAL.copy()
         manager.ends[3][-1, 2] += 0.06
-    trial = run_step(store, manager, refine_seed_stream(14))
+    trial = run_step(store, manager, np.random.default_rng(14))
     row = trial.results[0].ok_value()
     assert row.dE_forward == 0.6 and row.cache_source is None
     assert trial.n_run == len(manager.jobs) == 2
@@ -291,11 +291,11 @@ def test_earlier_failure_invalidates_dispatched_peer_and_flags_previous_step() -
     """
     store = cache()
     proven(store)
-    run_step(store, Manager(), refine_seed_stream(44))
+    run_step(store, Manager(), np.random.default_rng(44))
     assert store.take_step_info()["unpaired"] == 1
     manager = Manager()
     manager.candidate.update(curvature=1.0)
-    ref = run_step(store, manager, refine_seed_stream(50), copies=2)
+    ref = run_step(store, manager, np.random.default_rng(50), copies=2)
     assert all(r.ok_value().cache_source is None for r in ref.results)
     info = store.take_step_info()
     assert info["stale"] == 1 and info["fallbacks"] == 2
@@ -604,7 +604,7 @@ def test_check_executed_endpoints_before_install(fault: str) -> None:
     )
     control = fault in ("control", "first_control", "control_peer")
     if fault in ("first_control", "control_peer"):
-        run_step(store, Manager(), refine_seed_stream(9))
+        run_step(store, Manager(), np.random.default_rng(9))
         store.take_step_info()
     else:
         proven(store)
@@ -612,7 +612,7 @@ def test_check_executed_endpoints_before_install(fault: str) -> None:
     if fault == "drift":
         manager.ends[1] = FINAL.copy()
         manager.ends[1][0, 0] += 0.04
-    event = run_step(store, manager, refine_seed_stream(9)).results[0].ok_value()
+    event = run_step(store, manager, np.random.default_rng(9)).results[0].ok_value()
     assert (event.cache_source == "adaptive") == (not control)
     sim = KMC.__new__(KMC)
     sim.config = store.config
@@ -671,7 +671,9 @@ def test_check_executed_endpoints_before_install(fault: str) -> None:
         if control:
             assert not store.checked and not store.entries
             retry = (
-                run_step(store, Manager(), refine_seed_stream(9)).results[0].ok_value()
+                run_step(store, Manager(), np.random.default_rng(9))
+                .results[0]
+                .ok_value()
             )
             assert retry.cache_source is None and store.counts["hits"] == 0
             assert info["adaptive_alerts"][-1]["reason"] == "control execution"
@@ -740,13 +742,15 @@ def test_adaptive_absorbing_exit(
         one_event_clock_placeholder="queue",
     )
     if case == "first":
-        run_step(store, Manager(), refine_seed_stream(9))
+        run_step(store, Manager(), np.random.default_rng(9))
         store.take_step_info()
         assert store.entries and not any(store.checked.values())
     elif case != "cold":
         proven(store)
         # An outer ordinary event already owns a guard for exactly this placement.
-        event = run_step(store, Manager(), refine_seed_stream(9)).results[0].ok_value()
+        event = (
+            run_step(store, Manager(), np.random.default_rng(9)).results[0].ok_value()
+        )
         assert event.cache_guard_id in store.guards
 
     def outer_state() -> tuple:
@@ -814,7 +818,7 @@ def test_adaptive_absorbing_exit(
     events = pd.DataFrame([_event()] * len(references)).assign(
         idx_ref=references, k_pref=7.0
     )
-    stream, baseline = refine_seed_stream(42), refine_seed_stream(42)
+    stream, baseline = np.random.default_rng(42), np.random.default_rng(42)
     seeds = [draw_refine_seeds(baseline, cfg) for _ in edges]
     cfg.rateconstant = RateConstantConfig(style="constant", k0=1.0, T=600.0)
     rates = RateConstant.create("constant", T=600.0, config=cfg.rateconstant)
@@ -824,7 +828,7 @@ def test_adaptive_absorbing_exit(
         set(),
         manager,
         rate_constant=rates,
-        refine_seeds=stream,
+        rng=stream,
     )
     explorer.adaptive_cache = None if case == "off" else store
     explorer._exit_excluded_states = set()
@@ -908,7 +912,7 @@ def test_no_room_for_guard_keeps_ordinary(
         store.sampling = SimpleNamespace(random=lambda: 0.0)
     monkeypatch.setattr("pykmc.adaptive_cache.MAX_BYTES", POSITIONS.nbytes)
     manager = Manager()
-    row = run_step(store, manager, refine_seed_stream(9)).results[0].ok_value()
+    row = run_step(store, manager, np.random.default_rng(9)).results[0].ok_value()
     assert row.cache_source is None and row.cache_guard_id is None
     assert row.dE_forward == 0.6 and len(manager.jobs) == 2
     info = store.take_step_info()
@@ -926,16 +930,16 @@ def test_first_check_needs_space_for_the_control(
     """
     store = cache()
     manager = Manager()
-    run_step(store, manager, refine_seed_stream(9))
+    run_step(store, manager, np.random.default_rng(9))
     assert store.take_step_info()["stored"] == 1
     with monkeypatch.context() as limit:
         limit.setattr("pykmc.adaptive_cache.MAX_BYTES", POSITIONS.nbytes)
-        row = run_step(store, manager, refine_seed_stream(9)).results[0].ok_value()
+        row = run_step(store, manager, np.random.default_rng(9)).results[0].ok_value()
     assert row.cache_source is None and row.cache_guard_id is None
     info = store.take_step_info()
     assert info["paired_pass"] == info["first_checks"] == info["guard_capacity"] == 1
     assert not any(store.checked.values())
-    row = run_step(store, manager, refine_seed_stream(9)).results[0].ok_value()
+    row = run_step(store, manager, np.random.default_rng(9)).results[0].ok_value()
     assert row.cache_source is None and row.cache_guard_id is not None
     retry = store.take_step_info()
     assert retry["paired_pass"] == retry["first_checks"] == 1
@@ -953,7 +957,7 @@ def test_paired_check_shares_one_endpoint_allowance(
     Gap: Small smoke cases do not exhaust the endpoint memory allowance.
     """
     store = cache()
-    run_step(store, Manager(), refine_seed_stream(9))
+    run_step(store, Manager(), np.random.default_rng(9))
     assert store.take_step_info()["stored"] == 1
     room = 2 * POSITIONS.nbytes  # One landing: both endpoints, nothing frozen
     monkeypatch.setattr("pykmc.adaptive_cache.MAX_BYTES", room)
@@ -988,7 +992,7 @@ def test_potential_duplicate_keeps_ordinary() -> None:
         return relax(**job)
 
     manager.global_minimize_with_results = first_check
-    ref = run_step(store, manager, refine_seed_stream(50), copies=2)
+    ref = run_step(store, manager, np.random.default_rng(50), copies=2)
     assert all(r.ok_value().cache_source is None for r in ref.results)
     assert queued[0] == len(manager.jobs) == ref.n_run == 4
     assert [j["seeds"] for j in manager.jobs[2:]] == [
@@ -1447,8 +1451,8 @@ def test_independent_of_direct_cache(
         monkeypatch.setattr(f"pykmc.event_cache.EventCache.{method}", forbidden)
     store = cache(strategy=strategy)
     base, cold = Manager(), Manager()
-    off = run_step(None, base, refine_seed_stream(9)).results[0].ok_value()
-    first = run_step(store, cold, refine_seed_stream(9)).results[0].ok_value()
+    off = run_step(None, base, np.random.default_rng(9)).results[0].ok_value()
+    first = run_step(store, cold, np.random.default_rng(9)).results[0].ok_value()
     assert (
         off.dE_forward == first.dE_forward
         and off.cache_source is first.cache_source is None
@@ -1460,7 +1464,7 @@ def test_independent_of_direct_cache(
     assert cold.jobs[0]["seeds"] == base.jobs[0]["seeds"]
     store.take_step_info()
     for _ in range(2):
-        hit = run_step(store, Manager(), refine_seed_stream(9)).results[0].ok_value()
+        hit = run_step(store, Manager(), np.random.default_rng(9)).results[0].ok_value()
         info = store.take_step_info()
         assert info["strategy"] == strategy and info["hits"] == 1
         assert info["endpoint_array_limit"] == 64 * 1024**2

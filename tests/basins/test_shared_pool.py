@@ -92,7 +92,7 @@ def test_step_waits_for_every_triggered_basin(clock):
     assert all(b.route in DRAW_ROUTES for b in live)  # each draw records its route
     assert ordinary == []
     random.seed(3)
-    fired = run_basins(live, ordinary, clock=clock)
+    fired = run_basins(live, ordinary, clock=clock, rng=np.random.default_rng(0))
     assert sorted(f.basin.footprint for f in fired) == [{1}, {2}]
     assert {f.clock for f in fired} == {clock}
 
@@ -112,5 +112,5 @@ def test_basin_past_ceiling_dissolves(clock):
     assert [b.footprint for b in live] == [frozenset({1})]
     assert ordinary == [Ordinary(1.0, frozenset({2}))] * 2
     random.seed(4)
-    (fired,) = run_basins(live, ordinary, clock=clock)
+    (fired,) = run_basins(live, ordinary, clock=clock, rng=np.random.default_rng(0))
     assert (fired.basin, fired.clock) == (live[0], clock)

@@ -223,7 +223,7 @@ class ChainDetector:
         positions: np.ndarray,
         types: np.ndarray,
         temperature: float,
-        refine_seeds: Optional[np.random.Generator] = None,
+        rng: Optional[np.random.Generator] = None,
         reference_table: Optional[pd.DataFrame] = None,
         cluster_assessment: str = "unassessed",
     ) -> DetectResult:
@@ -243,8 +243,9 @@ class ChainDetector:
             Atom types, (N,).
         temperature : float
             The run's temperature, K.
-        refine_seeds : Optional[np.random.Generator]
-            The run's refinement seed stream; only its state is read.
+        rng : Optional[np.random.Generator]
+            The step's generator, which refinements draw from; only its
+            state is read.
         reference_table : Optional[pd.DataFrame]
             The run's reference table, to verify the entry's recorded
             reference identity (:meth:`match`).
@@ -265,7 +266,7 @@ class ChainDetector:
                 positions,
                 types,
                 temperature,
-                refine_seeds,
+                rng,
                 reference_table,
                 cluster_assessment,
             )
@@ -297,7 +298,7 @@ class ChainDetector:
         positions: np.ndarray,
         types: np.ndarray,
         temperature: float,
-        refine_seeds: Optional[np.random.Generator],
+        rng: Optional[np.random.Generator],
         reference_table: Optional[pd.DataFrame],
         cluster_assessment: str,
     ) -> DetectResult:
@@ -345,7 +346,7 @@ class ChainDetector:
             f"turn_deviation={hit.turn_deviation:.3g} "
             f"t={translation_text(hit.translation)} match={match} "
             f"footprint={footprint} eligibility={eligibility} grade={entry.status} "
-            f"refine_seed_state={seed_state_digest(refine_seeds)} "
+            f"refine_seed_state={seed_state_digest(rng)} "
             f"would_exit={exit_index}:{label} would_t_exit_s={times[0]:.6e} "
             f"would_tau_s={sampler.tau:.6e} T={temperature:g} "
             f"sampler={mode} grade_may_advance_clock={grade} "

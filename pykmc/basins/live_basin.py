@@ -163,13 +163,19 @@ def draw_live_basin(  # noqa: PLR0913 (the chain, the atoms and the cache flag)
     return replace(basin, cacheable=False)
 
 
-def run_basin(basin: LiveBasin, events: list[Ordinary], *, clock: Clock) -> Fired:
+def run_basin(
+    basin: LiveBasin,
+    events: list[Ordinary],
+    *,
+    clock: Clock,
+    rng: np.random.Generator,
+) -> Fired:
     """Race the basin against recurring `events` and fire it.
 
-    BKL draws from Python's global `random`: seed it apart from the numpy
-    Generator given to `form_basin`.
+    The BKL draws come from `rng`, which may be the Generator given to
+    `form_basin`.
     """
-    return run_basins([basin], events, clock=clock)[0]
+    return run_basins([basin], events, clock=clock, rng=rng)[0]
 
 
 def run_basins(
@@ -177,6 +183,7 @@ def run_basins(
     events: list[Ordinary],
     *,
     clock: Clock,
+    rng: np.random.Generator,
     reset_to_entry: Callable[[LiveBasin, float], LiveBasin] | None = None,
 ) -> list[Fired]:
     """Race live basins against recurring `events` until each has fired once.
@@ -207,7 +214,7 @@ def run_basins(
     elapsed, count, rates = 0.0, 0, _catalogue(live, events, clock)
     last = (0.0, start)  # elapsed and time at the previous firing
     while live:
-        k, elapsed = _step(due, rates, len(live), clock, elapsed)
+        k, elapsed = _step(due, rates, len(live), clock, elapsed, rng)
         if k < 0:
             count += 1
             continue
@@ -223,15 +230,20 @@ def run_basins(
 
 
 def _step(
-    due: list[float], rates: list[float], n_live: int, clock: Clock, elapsed: float
+    due: list[float],
+    rates: list[float],
+    n_live: int,
+    clock: Clock,
+    elapsed: float,
+    rng: np.random.Generator,
 ) -> tuple[int, float]:
     """Return the live basin that fires next (-1: an ordinary event) and when."""
     if clock == "rate":
-        index, dt, _ = rejection_free(rates)
+        index, dt, _ = rejection_free(rates, rng=rng)
         return int(index) - (len(rates) - n_live), elapsed + dt
     k = int(np.argmin(due))
     if rates:
-        _, dt, _ = rejection_free(rates)
+        _, dt, _ = rejection_free(rates, rng=rng)
         if elapsed + dt < due[k]:
             return -1, elapsed + dt
     return k, due[k]
@@ -377,6 +389,7 @@ def run_restarting(
     events: list[Ordinary],
     *,
     clock: Clock,
+    rng: np.random.Generator,
     on_disturb: Callable[[LiveBasin, float, Ordinary], tuple[Restart, list[Ordinary]]],
 ) -> tuple[Fired | None, list[Restart]]:
     """Race one basin against `events`, restarting it when a zone event fires.
@@ -402,7 +415,7 @@ def run_restarting(
         rates = _catalogue([replace(basin, zone=basin.footprint)], rows, clock)
         index, dt = -1, 0.0
         if rates:
-            i, dt, _ = rejection_free(rates)
+            i, dt, _ = rejection_free(rates, rng=rng)
             index = int(i) if int(i) < len(rows) else -1
         if clock == "queue" and not (index >= 0 and elapsed + dt < due):
             index, elapsed = -1, due  # the unused BKL increment is dropped

@@ -105,16 +105,11 @@ class BasinsGenericEvents:
         manager: Manager,
         rate_constant: RateConstant,
         loggers: LogKMC = None,
-        refine_seeds: Optional[np.random.Generator] = None,
         rng: np.random.Generator | None = None,
     ) -> None:
         self.config = config  # Config object with basins parameters
         # random generator for exit selection and refinement seeds
         self.rng = rng if rng is not None else np.random.default_rng()
-        # the run's refinement seed stream, needed with refine_style = py_artn
-        self.refine_seeds = refine_seeds
-        if config.eventsearch.refine_style == "py_artn" and refine_seeds is None:
-            raise ValueError("refine_style = py_artn needs the run's refinement seeds")
         # Without [Experimental] local_basins the basin explores, refines, solves
         # and draws as it did before local basins: a failed state or refinement
         # ends the basin, rows are neither recounted nor collapsed, and the exit
@@ -1948,7 +1943,7 @@ class BasinsGenericEvents:
                     future2 = submit_py_artn_refine(
                         self.manager,
                         self.config,
-                        self.refine_seeds,
+                        self.rng,
                         row["central_atom"],
                         tmp_system.positions.copy(),
                         tmp_system.cell,

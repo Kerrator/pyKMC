@@ -272,7 +272,7 @@ def _exit_explorer(sim: LocalBasinLoop, path: str) -> BasinsGenericEvents:
         whole_defect_volume_placeholder=True,
         d_exit=None if path == "legacy" else 1.0,
     )
-    sim._basin_rng = np.random.default_rng(1)
+    sim.rng = np.random.default_rng(1)
     kmc.total_energy = _TOTAL_ENERGY
     kmc.loggers = Mock()
     kmc.reference_table.table.at[0, "idx_ref"] = 7
@@ -326,7 +326,9 @@ def _fire_refined_exit(kmc: KMC, path: str) -> Any:
     if path != "legacy":
         assert 5 in move.basin.zone and 5 not in move.basin.footprint
         assert 6 not in move.basin.zone
-    choice = compete_one_event(move.basin, [], "queue", 0.0)
+    choice = compete_one_event(
+        move.basin, [], "queue", 0.0, rng=np.random.default_rng(0)
+    )
     result, *_ = sim._apply_live_exit(kmc.active_table, choice, 0.0, ([], []))
     assert kmc.active_table.table.at[0, "num_reference_event"] == 7
     return result
@@ -519,7 +521,7 @@ def test_ordinary_winner_beside_a_hold(
     choice = SimpleNamespace(fires_basin=False, index=0, delta_t=0.2, ktot=1.0)
     draws = []
 
-    def compete(*args: Any) -> SimpleNamespace:
+    def compete(*args: Any, **kwargs: Any) -> SimpleNamespace:
         draws.append(len(kmc.active_table.table))
         if len(draws) > 1:
             raise ValueError("drawn again")
@@ -566,7 +568,9 @@ def test_reference_change_stops_before_firing(
         refs.at[0, "event_id"] = "another"
     else:
         refs.at[0, "k_pref"] *= 4
-    choice = compete_one_event(move.basin, [], "queue", 0.0)
+    choice = compete_one_event(
+        move.basin, [], "queue", 0.0, rng=np.random.default_rng(0)
+    )
     result, dt, *_ = sim._apply_live_exit(kmc.active_table, choice, 0.0, ([], []))
     assert not result.is_ok() and "reference" in sim._basin_stop
     assert kmc.active_table.table is active
@@ -619,7 +623,9 @@ def test_held_source_is_the_saved_minimum_not_the_partial_restoration(
     # The saved source check is local. Independently protect the second
     # draw even when only the uninstalled first minimum crosses its zone.
     manager.min1[6, 1] += spectator_shift
-    choice = compete_one_event(move.basin, [], "queue", 2.0)
+    choice = compete_one_event(
+        move.basin, [], "queue", 2.0, rng=np.random.default_rng(0)
+    )
     result, dt, *_ = sim._apply_live_exit(kmc.active_table, choice, 2.0, ([], []))
     if spectator_shift in (2.0e-12, 0.5):
         assert not result.is_ok() and "touches" in sim._basin_stop
@@ -714,7 +720,9 @@ def test_held_shell_is_checked_against_the_saved_minimum(
     kmc.system.update_positions(before.copy())
     manager.min1 = move.from_positions.copy()
     manager.min1[4, 0] += saved
-    choice = compete_one_event(move.basin, [], "queue", 2.0)
+    choice = compete_one_event(
+        move.basin, [], "queue", 2.0, rng=np.random.default_rng(0)
+    )
     result, dt, *_ = sim._apply_live_exit(kmc.active_table, choice, 2.0, ([], []))
     if valid:
         assert result.is_ok() and dt == pytest.approx(choice.delta_t)
@@ -766,7 +774,7 @@ def test_held_adaptive_landing(
 
     monkeypatch.setattr("pykmc.basins.basin.PointSetRegistration", _IdentityPSR)
     monkeypatch.setattr(
-        "pykmc.basins.local_loop.rejection_free", lambda rates: (0, 0.3, rates[0])
+        "pykmc.basins.local_loop.rejection_free", lambda rates, rng: (0, 0.3, rates[0])
     )
     kmc, manager = _example_kmc()
     sim = LocalBasinLoop(kmc)
@@ -813,7 +821,7 @@ def test_held_adaptive_landing(
     manager.group_get_total_energy = lambda **kwargs: (
         -8.49 if fault == "barrier" else -8.5
     )
-    choice = compete_one_event(live.basin, [], clock, 0.0)
+    choice = compete_one_event(live.basin, [], clock, 0.0, rng=np.random.default_rng(0))
     result, dt, *_ = sim._apply_live_exit(kmc.active_table, choice, 0.0, ([], []))
     if fault == "none":
         assert result.is_ok() and dt == choice.delta_t and not sim._lives
@@ -950,7 +958,7 @@ def _two_placements(
         num_reference_event=[10, 11], k=list(k)
     )
     rows.table.at[1, "outer_atoms"] = np.array([], dtype=int)
-    monkeypatch.setattr("pykmc.algorithms.random.random", lambda: 0.25)
+    kmc.rng = SimpleNamespace(random=lambda: 0.25)
     return kmc, manager, rows
 
 
@@ -1140,8 +1148,7 @@ def test_directional_selection(monkeypatch: pytest.MonkeyPatch) -> None:
     ):
         rows.at[1, "num_reference_event"] = expected[1]
         active.table = rows.iloc[order].reset_index(drop=True)
-        uniforms = iter([uniform, 0.75])
-        monkeypatch.setattr("pykmc.algorithms.random.random", uniforms.__next__)
+        kmc.rng = SimpleNamespace(random=iter([uniform, 0.75]).__next__)
         chosen, dt, rate, idx, refs, envs = kmc._select_direction(active)
         assert list(active.table.num_reference_event) == expected
         assert active.table.at[idx, "num_reference_event"] == target
@@ -1174,7 +1181,7 @@ def test_directional_ambiguity(monkeypatch: pytest.MonkeyPatch) -> None:
     kmc.loggers = Mock()
     active = kmc.active_table
     rows = pd.concat([active.table] * 3, ignore_index=True)
-    monkeypatch.setattr("pykmc.algorithms.random.random", iter([]).__next__)
+    kmc.rng = SimpleNamespace(random=iter([]).__next__)
 
     def relax(*, positions: np.ndarray, **kwargs: Any) -> tuple[np.ndarray, float]:
         return (
@@ -1365,7 +1372,7 @@ def test_an_overflowing_exit_rate_stops_before_the_clock(
         explorer.exit_landings[(0, 1, 0, 7, 0)] = CheckedLanding(
             _MIN.copy(), _FINAL.copy(), np.empty(0, int), 0.0, _BARRIER, 7, 0
         )
-    sim._basin_rng = np.random.default_rng(25)
+    sim.rng = np.random.default_rng(25)
     assert sim._hold_explored(explorer, 0.0, 0.2, _MIN.copy()) is not None
     (live,) = sim._lives
     assert (live.checked_landing is not None) == warm
