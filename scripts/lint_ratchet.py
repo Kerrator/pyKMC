@@ -42,7 +42,7 @@ def ruff_command() -> list[str]:
 
 
 def ruff_version() -> str:
-    """Return the version of the ruff that will be run, such as ``0.15.4``."""
+    """Return the version of the ruff that will be run, such as ``0.17.5``."""
     result = subprocess.run(
         [*ruff_command(), "--version"], capture_output=True, text=True, check=True
     )

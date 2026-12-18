@@ -33,6 +33,7 @@ from ..search_rules import (
 from ..result import (
     ErrorInfo,
     EventRefinementOutput,
+    EventSearchOutput,
     Ok,
     Err,
     ErrorType,

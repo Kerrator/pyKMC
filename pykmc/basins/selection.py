@@ -239,8 +239,7 @@ class FPTASelector:
     def select_absorbing_state(
         self, t_exit: float, excluded_states: "set[int] | None" = None
     ) -> "int | None":
-        """
-        Find which absorbing state is reached at the given exit time.
+        """Find which absorbing state is reached at the given exit time.
 
         Parameters
         ----------
@@ -257,7 +256,6 @@ class FPTASelector:
             numbering of the full matrix M_abs), or None when the exclusions
             leave no probability to draw from.
         """
-
         n_transient = len(self.M_abs_reduced) - 1
         if self._occupation is not None:
             # MFPT: p_j proportional to sum_i tau_i k_(i->j), the exact absorption

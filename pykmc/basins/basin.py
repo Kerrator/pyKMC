@@ -424,10 +424,8 @@ class BasinsGenericEvents:
             )
         )
 
-    def _initialize(self, system) -> None:
-        """
-        Initialize necessary component after entering in basin. We always enter in state == 0.
-        """
+    def _initialize(self, system: System) -> None:
+        """Initialize the basin from its first state (always state 0)."""
         self.current_state = 0
         self.states_to_explore = [0]
         self.explored_states = []
@@ -538,7 +536,7 @@ class BasinsGenericEvents:
             allowed &= self.explorer.explore_atoms
         self.explorer.explore_atoms = allowed
 
-    def _open_and_explore(self, system) -> Result:
+    def _open_and_explore(self, system: System) -> Result:
         """Open the basin and explore it, or return the error that stops the step.
 
         A refused setting is an error rather than a raise. The system is already
@@ -1067,10 +1065,8 @@ class BasinsGenericEvents:
             (int(data.cell_shift[0]), int(data.cell_shift[1]), int(data.cell_shift[2])),
         )
 
-    def construct_connexion_table(self):
-        """
-        explore the basin and construct the connextion table
-        """
+    def construct_connexion_table(self) -> Result[None, ErrorInfo]:
+        """Explore the basin and build the connectivity table."""
         max_states = self.config.basin.max_states
         # Loop over state to explore
         while len(self.states_to_explore) != 0:
@@ -1232,19 +1228,11 @@ class BasinsGenericEvents:
             f"unrefined barrier ({reason})"
         )
 
-    def select_event(self):
-        """
-        select an event base on the selector algorithm
-        """
+    def select_event(self) -> None:
+        """Select the exit event with the selector algorithm."""
         pass
 
-    def get_seletec_event(self):
-        """
-        convinient method
-        """
-        pass
-
-    def get_last_state_index(self):
+    def get_last_state_index(self) -> int:
         """Return the next unused state index.
 
         A monotonic counter: change_state_index() can remap a high index to a lower
@@ -1792,7 +1780,7 @@ class BasinsGenericEvents:
                     sym=int(row["sym"]),
                 )
 
-    def refine_absorbing(self, system):
+    def refine_absorbing(self, system: System) -> Result[None, ErrorInfo]:
         """Refine the barriers, rates and saddles of the outgoing transitions."""
         # A live displacement exit must carry the full refined move. A mapped
         # shell alone cannot identify a duplicate or reconstruct an outer atom.
@@ -2440,7 +2428,8 @@ class BasinsGenericEvents:
                 self.states[old].release_heavy_objects()
         return state
 
-    def is_states_has_unknown_environments(self, state: StateData):
+    def is_states_has_unknown_environments(self, state: StateData) -> bool:
+        """Return True if the state has an environment that is not known."""
         if (
             set(state.environment.atomic_environment_list).difference(
                 self.known_environments
@@ -2453,14 +2442,13 @@ class BasinsGenericEvents:
 
     def _add_state(
         self,
-        state_index,
-        system=None,
-        transient=True,
-        applicable_events=None,
-        visited=False,
-        full=False,
+        state_index: int,
+        system: System | None = None,
+        transient: bool = True,
+        visited: bool = False,
+        full: bool = False,
         creating_row: "tuple[int, int, int, int] | None" = None,
-    ):
+    ) -> None:
         """Add a new state in the `self.states` dictionnary.
 
         ``creating_row`` is (from_state, central_atom, event_idx, sym) of the row

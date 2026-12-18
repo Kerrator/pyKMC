@@ -54,22 +54,17 @@ Configuration lives in `ruff.toml` at the repo root. Key settings: line length 8
 
 ## Linting
 
-CI also runs `ruff check`, in two parts.
+CI runs `ruff check` with Ruff 0.17.5 (pinned in `.github/workflows/format.yml` and the
+`dev` extra), and it must report nothing. `ANN` and `D` apply to `pykmc/` only: `tests/`
+and `scripts/` are exempt in `ruff.toml`.
 
-The bug-class rules (`E4`, `E7`, `E9`, `F`, `B`, `Q`) must report nothing:
-
-```bash
-ruff check --select E4,E7,E9,F,B,Q
-```
-
-The annotation (`ANN`) and docstring (`D`) rules are ratcheted. `scripts/lint_baseline.json` records how many findings each file has for each rule. CI fails if a count grows or if a new file has any finding, so new code must be annotated and documented while the existing findings are fixed over time.
+`scripts/lint_ratchet.py` is a local check on top of that gate. It runs the same
+`ruff check` and holds the source size budget in `scripts/lint_baseline.json` (package
+code and docstring lines, test and script lines, test functions, config keys):
 
 ```bash
-# Same check as CI
-python scripts/lint_ratchet.py
-
-# After fixing findings, or after moving or renaming a file
-python scripts/lint_ratchet.py --update
+python scripts/lint_ratchet.py           # fails on a new finding or a size over budget
+python scripts/lint_ratchet.py --update  # after an intended change; commit the baseline
 ```
 
-`ANN` and `D` apply to `pykmc/` only: `tests/`, `benchmarks/`, `scripts/` and `utils/` are exempt in `ruff.toml`. The lint job pins the Ruff version, because counts can change between Ruff releases. When you raise the pin in `.github/workflows/format.yml`, run `--update` with the same version.
+Run it with the pinned Ruff, since counts can change between Ruff releases.
