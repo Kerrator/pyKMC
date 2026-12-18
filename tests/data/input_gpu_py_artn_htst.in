@@ -1,0 +1,43 @@
+# Python ARTn searches and refinements on one KOKKOS GPU with HTST prefactors.
+# The KOKKOS arguments go in search_cmdargs and group_cmdargs only: the serial
+# scratch instance of each HTST Hessian takes cmdargs alone, so the Hessians run
+# on the CPU with pair_style. LAMMPS needs the PHONON package.
+[Control]
+initial_config = ./initial_config.xyz
+n_steps = 10
+engine = lammps
+n_sessions = 1
+group_size = 1
+
+[Lammps]
+pair_style = eam/alloy
+pair_coeff = * * ./tests/data/Ni_v6_2.0_LKBeland2016.eam Ni
+min_style = cg
+minimize = 1e-10 1e-12 10000 10000
+search_cmdargs = -k on g 1 -sf kk -pk kokkos newton on neigh half
+group_cmdargs = -k on g 1 -sf kk -pk kokkos newton on neigh half
+
+[AtomicEnvironment]
+style = cna/graph
+rnei = 2.8
+rcut = 6.5
+
+[EventSearch]
+style = py_artn
+nsearch = 10
+active_volume = True
+rmov = 6.0
+rbuff = 5.7
+
+[pARTn]
+
+[RateConstant]
+style = htst
+k0 = 10
+T = 300
+rmov = 6.0
+
+[PSR]
+style = ira
+
+[IRA]

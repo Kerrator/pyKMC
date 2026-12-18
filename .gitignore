@@ -52,3 +52,11 @@ examples/**
 !examples/*/*.tersoff
 !examples/*/*.almtp
 !examples/*/expected_outputs/**
+
+# Optional Rust EAM library (PYKMC_BUILD_RUST_EAM=1) and Cargo output
+native/*/target/
+pykmc/libfixed_background_eam.*
+pykmc/fixed_background_eam.dll
+# Optional ChemGP predictor library (PYKMC_BUILD_CHEMGP=1)
+pykmc/libpykmc_chemgp_predictor.*
+pykmc/pykmc_chemgp_predictor.dll

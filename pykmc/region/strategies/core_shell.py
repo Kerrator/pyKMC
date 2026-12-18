@@ -90,21 +90,32 @@ class CoreShell(Sphere):
         self.config = config
 
     def contains(
-        self, positions: np.ndarray, cell: np.ndarray | None = None
+        self,
+        positions: np.ndarray,
+        cell: np.ndarray | None = None,
+        pbc: bool | Sequence[bool] | np.ndarray = True,
     ) -> np.ndarray:
         """Return True for positions in the core or the shell."""
-        return self.distances(positions, cell) <= self.outer_radius
+        return self.distances(positions, cell, pbc) <= self.outer_radius
 
     def labels(
-        self, positions: np.ndarray, cell: np.ndarray | None = None
+        self,
+        positions: np.ndarray,
+        cell: np.ndarray | None = None,
+        *,
+        pbc: bool | Sequence[bool] | np.ndarray | None = None,
     ) -> np.ndarray:
         """Return ``CORE`` in the core, ``SHELL`` in the shell, ``OUTSIDE`` elsewhere.
 
         The core is ``d <= core_radius`` and the shell
         ``core_radius < d <= outer_radius``, from a single distance
-        computation.
+        computation. With a cell, `pbc` selects periodic vectors (default all).
         """
-        dists = self.distances(positions, cell)
+        dists = (
+            self.distances(positions, cell)
+            if pbc is None
+            else self.distances(positions, cell, pbc=pbc)
+        )
         labels = np.full(len(dists), Label.OUTSIDE, dtype=np.int8)
         labels[dists <= self.outer_radius] = Label.SHELL
         labels[dists <= self.config.core_radius] = Label.CORE

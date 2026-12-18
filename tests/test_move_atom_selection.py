@@ -13,13 +13,17 @@ two atoms.
 
 from __future__ import annotations
 
+import sys
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
 pytest.importorskip("lammps")
-pytest.importorskip("pypARTn")
 
 from pykmc.activevolume import active_volume as av  # noqa: E402
+from pykmc.config import PartnConfig  # noqa: E402
+from pykmc.engine.lammps import LammpsEngine  # noqa: E402
 
 _CELL = np.diag([10.0, 10.0, 10.0])
 
@@ -40,7 +44,31 @@ def _results(arrays: dict[str, np.ndarray], atom_map, positions):
     )
 
 
-def _boundary_hop() -> dict[str, np.ndarray]:
+class _FakeArtn:
+    """Serve pARTn's outputs from a dict; inputs are ignored."""
+
+    lib = SimpleNamespace(_name="fake_artn")
+
+    def __init__(self, arrays: dict[str, np.ndarray | float]) -> None:
+        self._arrays = arrays
+
+    def extract(self, name: str) -> np.ndarray | float:
+        return self._arrays[name]
+
+    def reset_input(self) -> None:
+        pass
+
+    def set(self, name: str, value: object) -> None:
+        pass
+
+    def set_data(self, name: str, value: object) -> None:
+        self._arrays[name] = value
+
+    def get_error(self) -> tuple[int, str]:
+        return (0, "")
+
+
+def _boundary_hop() -> dict[str, np.ndarray | float]:
     """One atom hops 2 Angstrom along y, through the y = 0 face of the box."""
     min1 = np.array(
         [
@@ -56,11 +84,17 @@ def _boundary_hop() -> dict[str, np.ndarray]:
     saddle[_ON_PLANE] = [10.0, 5.0, 5.0]  # same site, written as x = L
     min2 = saddle.copy()
     min2[_HOPPER] = [5.0, 1.6, 5.0]
-    min2[_ON_PLANE] = [0.0, 5.0, 5.0]  # same site, written as x = 0 again
-    return {"tau_min1": min1, "tau_sad": saddle, "tau_min2": min2}
+    min2[_ON_PLANE] = [0.0, 5.0, 5.0]
+    return {
+        "tau_min1": min1,
+        "tau_sad": saddle,
+        "tau_min2": min2,
+        "delr_min1": 0.0,  # pARTn's first minimum is the start
+        "delr_min2": 1.0,
+    }
 
 
-def _concerted_move_found_from_the_end() -> dict[str, np.ndarray]:
+def _concerted_move_found_from_the_end() -> dict[str, np.ndarray | float]:
     """Two atoms move together; pARTn's first minimum is the final state.
 
     From the start to the saddle atom 0 moves most (0.6 against 0.25); from the
@@ -73,7 +107,16 @@ def _concerted_move_found_from_the_end() -> dict[str, np.ndarray]:
     final = saddle.copy()
     final[_START_MOVER, 0] += 0.2
     final[_FINAL_MOVER, 0] += 0.9
-    return {"tau_min1": final, "tau_sad": saddle, "tau_min2": start}
+    return {
+        "tau_min1": final,
+        "tau_sad": saddle,
+        "tau_min2": start,
+        "delr_min1": 1.0,
+        "delr_min2": 0.0,
+        "etot_min1": -0.17,
+        "etot_sad": 0.143,
+        "etot_min2": 0.0,
+    }
 
 
 def test_move_atom_is_the_atom_that_hops_across_the_boundary() -> None:
@@ -98,12 +141,24 @@ def test_move_atom_ignores_an_atom_rewrapped_onto_the_opposite_face() -> None:
     assert index1_move == atom_map[_NEIGHBOUR]
 
 
-def test_active_volume_move_atom_is_picked_from_each_minimum() -> None:
-    """An active-volume event has one move atom per minimum, in pARTn's order.
+def test_single_hop_found_from_the_end_keeps_its_move_atom() -> None:
+    """In a single-atom hop the same atom moves most on both sides of the saddle."""
+    arrays = _boundary_hop()
+    arrays.update(
+        tau_min1=arrays["tau_min2"],
+        tau_min2=arrays["tau_min1"],
+        delr_min1=1.0,
+        delr_min2=0.0,
+    )
+    atom_map = np.array([7, 3, 5, 1])
 
-    Gap: in a single-atom hop the same atom moves most on both sides of the
-    saddle, so the vacancy examples pass with one key for both minima.
-    """
+    *_, index1_move, index2_move = _results(arrays, atom_map, np.zeros((8, 3)))
+
+    assert index1_move == index2_move == atom_map[_HOPPER]
+
+
+def test_active_volume_move_atom_is_picked_from_each_minimum() -> None:
+    """Each key maps to the full system in the order supplied by pARTn."""
     atom_map = np.array([7, 3, 5])
 
     *_, index1_move, index2_move = _results(
@@ -112,3 +167,30 @@ def test_active_volume_move_atom_is_picked_from_each_minimum() -> None:
 
     assert index1_move == atom_map[_FINAL_MOVER]
     assert index2_move == atom_map[_START_MOVER]
+
+
+def test_full_cell_move_atom_is_picked_on_the_start_side(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The full-cell search keys the event on the side it orients as the start."""
+    arrays = _concerted_move_found_from_the_end()
+    monkeypatch.setitem(
+        sys.modules, "pypARTn", SimpleNamespace(artn=lambda engine: _FakeArtn(arrays))
+    )
+    engine = LammpsEngine(config=None)
+    engine._is_orthorhombic = True
+    engine.lmp = SimpleNamespace(
+        command=lambda cmd: None,
+        extract_box=lambda: ([0.0] * 3, [10.0] * 3, 0.0, 0.0, 0.0, [1, 1, 1], 0),
+    )
+    config = SimpleNamespace(
+        eventsearch=SimpleNamespace(delr_thr=0.5, active_volume=False),
+        partn=PartnConfig(),
+        frozen_atoms=None,
+    )
+
+    event = engine.partn_search(config, _FINAL_MOVER).ok_value()
+
+    np.testing.assert_allclose(event.min1_positions, arrays["tau_min2"], atol=1e-5)
+    assert event.move1_atom_index == _START_MOVER
+    assert event.move2_atom_index == _FINAL_MOVER

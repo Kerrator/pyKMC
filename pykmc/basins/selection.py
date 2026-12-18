@@ -1,13 +1,15 @@
 """Exit state and exit time selection (first passage time analysis)."""
 
 import numpy as np
-from .exit_time_solver import BisectionSolver
+from .exit_time_solver import BisectionSolver, MFPTSolver
 from .connectivity import StatesConnectivity
 from .utils import solve_master_equation
 from pykmc.result import (
     Result,
     Ok,
+    Err,
     ErrorInfo,
+    ErrorType,
     BasinSelectorOutput,
     BasinExitTimeSolverOutput,
 )
@@ -43,14 +45,27 @@ class FPTASelector:
     [2] doi.org/10.1063/5.0015039
     """
 
-    def __init__(self, rng: np.random.Generator | None = None) -> None:
+    def __init__(
+        self,
+        solver: str = "bisection",
+        flux_draw: bool = False,
+        rng: np.random.Generator | None = None,
+    ) -> None:
 
         self.M_abs = None  # Absorbing Markov chain generator matrix
         self.M_abs_reduced = None  # Reduced absorbing markoc chain generator matrix
+        self.solver = solver  # "auto", "bisection" or "mfpt"
+        # True draws the exit from the flux at t_exit (#301). False keeps the
+        # absorbed probability p(t_exit), as runs without local basins do.
+        self.flux_draw = flux_draw
+        self.solver_used = None  # solver that produced the last t_exit
+        self._occupation = None  # MFPT occupation weights, set when mfpt was used
         self.rng = rng if rng is not None else np.random.default_rng()
 
     def select_from_connectivity(
-        self, connectivity_table: StatesConnectivity
+        self,
+        connectivity_table: StatesConnectivity,
+        excluded_states: "set[int] | None" = None,
     ) -> Result[BasinSelectorOutput, ErrorInfo]:
         """
         Find both an exit time and an exit absorbing state from a `StatesConnectivity` object.
@@ -59,12 +74,15 @@ class FPTASelector:
         ----------
         connectivity_table : StatesConnectivity
             StatesConnectivity object.
+        excluded_states : set[int], optional
+            Absorbing states the exit draw must skip. Their rates still enter the
+            generator, so t_exit is unchanged; only the landing draw is conditioned.
 
         Returns
         -------
         Result[BasinSelectorOutput, ErrorInfo]
             - Ok(BasinSelectorOutput(t_exit, exit_state) ) on success.
-            - Err(ErrorInfo) if exit time solver failed.
+            - Err(ErrorInfo) if exit time solver failed or no exit remains.
         """
         # Number of transient states
         n_transient_states = len(set(connectivity_table.df["state"]))
@@ -81,7 +99,16 @@ class FPTASelector:
         t_exit = result.ok_value().t_exit
 
         # Find exit state
-        exit_state = self.select_absorbing_state(t_exit=t_exit)
+        exit_state = self.select_absorbing_state(
+            t_exit=t_exit, excluded_states=excluded_states
+        )
+        if exit_state is None:
+            return Err(
+                ErrorInfo(
+                    type=ErrorType.BASIN_NO_VIABLE_EXIT,
+                    message="every absorbing exit is excluded from the exit draw",
+                )
+            )
 
         return Ok(BasinSelectorOutput(t_exit=t_exit, exit_state=exit_state))
 
@@ -178,14 +205,40 @@ class FPTASelector:
 
         # Pick random number between [0,1) representing the probability of being in an absorbing states after time t
         r1 = self.rng.random()
+        self.solver_used = None
+        self._occupation = None
 
-        # Use solver :
-        exit_time_solver = BisectionSolver(self.M_abs_reduced, p0, r1)
-        result = exit_time_solver.solve()
+        if self.solver == "auto":
+            n = len(self.M_abs_reduced) - 1
+            max_transient_rate = np.max(np.diag(self.M_abs_reduced)[:n])
+            max_absorbing_rate = np.max(np.abs(self.M_abs_reduced[-1, :n]))
+            stiffness = (
+                max_transient_rate / max_absorbing_rate
+                if max_absorbing_rate > 0
+                else np.inf
+            )
+            # a failed MFPT means no reachable escape: never hand that to bisection
+            order = ["mfpt"] if stiffness > 1e6 else ["bisection", "mfpt"]
+        else:
+            order = {"bisection": ["bisection"], "mfpt": ["mfpt"]}[self.solver]
 
+        for name in order:
+            if name == "mfpt":
+                mfpt = MFPTSolver(self.M_abs_reduced, p0, r1)
+                result = mfpt.solve()
+                if result.is_ok():
+                    self._occupation = mfpt.occupation
+                    name = "mfpt" if mfpt.method == "direct" else "mfpt-gth"
+            else:
+                result = BisectionSolver(self.M_abs_reduced, p0, r1).solve()
+            if result.is_ok():
+                self.solver_used = name
+                return result
         return result
 
-    def select_absorbing_state(self, t_exit: float) -> int:
+    def select_absorbing_state(
+        self, t_exit: float, excluded_states: "set[int] | None" = None
+    ) -> "int | None":
         """
         Find which absorbing state is reached at the given exit time.
 
@@ -193,23 +246,51 @@ class FPTASelector:
         ----------
         t_exit : float
             Exit time.
+        excluded_states : set[int], optional
+            Absorbing states (full-matrix numbering) whose probability is zeroed
+            before the draw.
 
         Returns
         -------
-        int
+        int or None
             Index of the absorbing state selected (matching the original
-            numbering of the full matrix M_abs).
+            numbering of the full matrix M_abs), or None when the exclusions
+            leave no probability to draw from.
         """
-        # Compute full probability vector
-        # initial vector
-        p0 = np.zeros(len(self.M_abs))
-        p0[0] = 1  # always at state 0 when entering the basin
 
-        # compute P = ext(-Mt)p0
-        p = solve_master_equation(self.M_abs, t_exit, p0)
+        n_transient = len(self.M_abs_reduced) - 1
+        if self._occupation is not None:
+            # MFPT: p_j proportional to sum_i tau_i k_(i->j), the exact absorption
+            # probabilities; exp(-Mt) is unreliable on the stiff chains that use it
+            p_absorbing = np.abs(self.M_abs[n_transient:, :n_transient]) @ (
+                self._occupation
+            )
+        else:
+            # Compute full probability vector
+            # initial vector
+            p0 = np.zeros(len(self.M_abs))
+            p0[0] = 1  # always at state 0 when entering the basin
 
-        # Select only absorbing state
-        p_absorbing = p[len(self.M_abs_reduced) - 1 :]
+            # compute P = ext(-Mt)p0
+            p = solve_master_equation(self.M_abs, t_exit, p0)
+
+            if self.flux_draw:
+                # Exit given T = t_exit: the flux into each absorbing state at
+                # t_exit, sum_i k_(i->j) p_i(t_exit). The probability already
+                # absorbed by t_exit (p[n_transient:]) also counts earlier exits.
+                p_transient = np.maximum(np.real(p[:n_transient]), 0.0)
+                p_absorbing = (
+                    np.abs(self.M_abs[n_transient:, :n_transient]) @ p_transient
+                )
+            else:
+                # Select only absorbing state
+                p_absorbing = p[n_transient:]
+        if excluded_states:
+            for j in excluded_states:
+                if 0 <= j - n_transient < len(p_absorbing):
+                    p_absorbing[j - n_transient] = 0.0
+            if not np.sum(p_absorbing) > 0:
+                return None
         # asjust so sum gives 1
         p_absorbing = p_absorbing / np.sum(p_absorbing)
 

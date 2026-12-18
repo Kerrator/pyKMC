@@ -1,6 +1,7 @@
 """Tests for the rejection-free KMC selection in pykmc.algorithms."""
 
 import math
+import sys
 
 import numpy as np
 import pytest
@@ -52,3 +53,29 @@ def test_same_seed_gives_same_selection() -> None:
     a = rejection_free(RATES, rng=np.random.default_rng(42))
     b = rejection_free(RATES, rng=np.random.default_rng(42))
     assert a == b
+
+
+class _Draws:
+    """A generator stand-in whose ``random()`` returns the given values in order."""
+
+    def __init__(self, *values: float) -> None:
+        self._values = iter(values)
+
+    def random(self) -> float:
+        return next(self._values)
+
+
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+@pytest.mark.parametrize("draw", [0.0, 0.5])  # event uniform; clock uniform 0.5
+@pytest.mark.parametrize(
+    "rates", [[0.0], [0.0, 0.0], [1e-314], [sys.float_info.max / 11] * 11]
+)
+def test_unusable_total_gives_an_infinite_wait(rates: list[float], draw: float) -> None:
+    """A zero, overflowed or subnormal total gives an infinite wait without a warning.
+
+    Gap: The examples never reach these totals. An exact 0.0 draw times an
+    overflowed total gave NaN, a warning and an index past the last event.
+    """
+    idx, delta_t, _ = rejection_free(rates, rng=_Draws(draw, 0.5))
+    assert delta_t == math.inf
+    assert 0 <= idx < len(rates)

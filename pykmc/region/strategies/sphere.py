@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from typing import Protocol, Sequence
 
 import numpy as np
-from ase.geometry import find_mic
 
+from ...utils.geometry import minimum_image
 from .base import RegionStrategy
 
 
@@ -79,18 +79,24 @@ class Sphere(RegionStrategy):
         return positions[self._center_atom]
 
     def distances(
-        self, positions: np.ndarray, cell: np.ndarray | None = None
+        self,
+        positions: np.ndarray,
+        cell: np.ndarray | None = None,
+        pbc: bool | Sequence[bool] | np.ndarray = True,
     ) -> np.ndarray:
-        """Distance of each position to the center, minimum image if `cell` is given."""
+        """Return center distances using minimum images along ``pbc`` axes with a cell."""
         positions = np.asarray(positions, dtype=float)
         diff = positions - self.center(positions)
         if cell is None:
             return np.linalg.norm(diff, axis=1)
-        _, dists = find_mic(diff, cell, pbc=True)
+        _, dists = minimum_image(diff, cell, pbc)
         return dists
 
     def contains(
-        self, positions: np.ndarray, cell: np.ndarray | None = None
+        self,
+        positions: np.ndarray,
+        cell: np.ndarray | None = None,
+        pbc: bool | Sequence[bool] | np.ndarray = True,
     ) -> np.ndarray:
         """Return True for positions within `radius` of the center."""
-        return self.distances(positions, cell) <= self.config.radius
+        return self.distances(positions, cell, pbc) <= self.config.radius

@@ -25,7 +25,6 @@ rcut = 6.5
 style = partn
 nsearch = 10
 emin_event = 0.0
-r_nnewchance = 3
 active_volume = False
 rmov = 14.0
 rbuff = 6.0

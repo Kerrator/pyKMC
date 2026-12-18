@@ -21,7 +21,7 @@ import pytest
 
 import pykmc.kmc as kmc_module
 import pykmc.refinement as refinement_module
-from pykmc import System
+from pykmc import System, constants
 from pykmc.event_table import ActiveEventTable
 from pykmc.kmc import KMC
 from pykmc.refinement import Refinement
@@ -100,6 +100,11 @@ class _RecordingReconstruction:
         cell: np.ndarray,
         delr_thr: float,
         neighbors: Any = None,
+        outer_atoms: Any = None,
+        outer_min1_positions: Any = None,
+        pbc: Any = True,
+        check_exterior: bool = True,
+        check_source: bool = True,
     ) -> Err[ErrorInfo]:
         """Record the system handed to the group engine and fail."""
         self.calls.append(
@@ -116,12 +121,16 @@ class _RecordingReconstruction:
 
 def _config() -> SimpleNamespace:
     return SimpleNamespace(
-        control=SimpleNamespace(recycle=False, refine_thr=0.5),
-        eventsearch=SimpleNamespace(refined_energy_thr=0.1, active_volume=False),
+        control=SimpleNamespace(recycle=False, refine_thr=0.5, seed=None),
+        eventsearch=SimpleNamespace(
+            refined_energy_thr=0.1, refine_style="partn", active_volume=False
+        ),
         psr=SimpleNamespace(style="ira", matching_score_thr=0.4),
         ira=SimpleNamespace(),
         atomicenvironment=SimpleNamespace(atom_coloring_mode="full"),
         rateconstant=SimpleNamespace(style="constant", k0=10.0, T=300.0),
+        reconstruction=SimpleNamespace(push_fraction=0.15, saddle_disp_thr=0.01),
+        frozen_atoms=None,
     )
 
 
@@ -140,7 +149,8 @@ def _reference_events() -> pd.DataFrame:
                 "sym_matrix": [np.eye(3)],
                 "sym_perm": [np.arange(len(_MIN))],
                 "energy_barrier": _BARRIER,
-                "k": 1.0,
+                # the rate of the barrier at k_pref: below the refinement threshold
+                "k": 10.0 * np.exp(-_BARRIER / (constants.KB * 300.0)),
                 "k_pref": 10.0,
             }
         ]

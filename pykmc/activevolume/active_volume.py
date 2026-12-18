@@ -6,8 +6,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 from ase.cell import Cell
-from ase.geometry import find_mic
 from ..region import CoreShellParams, Region
+from ..search_rules import map_to_full_system, move_atom
 
 if TYPE_CHECKING:
     from ..config import Config
@@ -110,8 +110,8 @@ def partn_refine_AV(
     saddle_positions: np.ndarray,
     rmov: float,
     rbuff: float,
-    debug: bool = False,
-) -> tuple[float, np.ndarray, np.ndarray]:
+    held_idx: np.ndarray | None = None,
+) -> tuple[float, np.ndarray, int]:
     """
     Compute the saddle energy of an event inside an active volume.
 
@@ -119,23 +119,41 @@ def partn_refine_AV(
     saddle ones.
 
     ``rmov`` and ``rbuff`` are the active volume radii (see :func:`partn_search_AV`).
-    With ``debug``, the energy of the active volume is printed before and after
-    a short minimization, to check that the active volume is large enough.
+
+    The pre-relaxation holds the rcut atoms ``saddle_idx``, the buffer, and
+    the atoms of ``held_idx`` (full-system indices, such as `[frozen_atoms]`)
+    that lie in the active volume.
+
+    ``E_init`` is the potential energy of the AV relaxed at the minimum, the
+    buffer and the atoms of ``held_idx`` in the AV held (``[lammps] min_style``
+    and ``minimize``), so it is measured with the atoms the saddle keeps fixed. Atoms near ``rmov``
+    miss their neighbours beyond ``rmov + rbuff``, so the minimum of the full system is
+    not a minimum of the AV; the saddle is relaxed on the AV, and so is the
+    minimum an AV search measures its barrier from. The step count is reset
+    after this relaxation, so it counts only the pre-relaxation. The start
+    sent to the refiner is unchanged: the caller's minimum with the rcut atoms
+    at the saddle, then pre-relaxed.
     """
     atom_map, central_lammps_id = partn_search_AV(
         engine, central_atom_idx, positions, cell, type, rmov, rbuff
     )
     av_positions = positions[atom_map]
 
-    if debug:
-        E_before = engine.get_potential_energy()
-        engine.command("min_style {}".format(config.lammps.min_style))
-        engine.command("minimize 1.0e-6 1.0e-8 10 10")
-        E_init = engine.get_potential_energy()
-        print("Before minimization: ", E_before, "After minimization: ", E_init)
-        print("% Difference:", abs((E_before - E_init) / E_init * 100), "%")
-    else:
-        E_init = engine.get_potential_energy()
+    # LAMMPS ids of the held atoms in the AV, held at the minimum and the saddle.
+    held_ids = (
+        []
+        if held_idx is None
+        else (np.flatnonzero(np.isin(atom_map, held_idx)) + 1).tolist()
+    )
+    if held_ids:
+        engine.command(f"group held id {' '.join(map(str, held_ids))}")
+        engine.command("fix f_held held setforce 0.0 0.0 0.0")
+    engine.command("min_style {}".format(config.lammps.min_style))
+    engine.command("minimize {}".format(config.lammps.minimize))
+    if held_ids:
+        engine.command("unfix f_held")
+    E_init = engine.get_potential_energy()
+    engine.command("reset_timestep 0")
 
     core_idx = []
     core_ids = []
@@ -146,6 +164,8 @@ def partn_refine_AV(
         av_positions[index] = saddle_positions[i]
         core_idx.append(index)  # Atom id
         core_ids.append(index + 1)
+    if held_ids:
+        core_ids = np.union1d(core_ids, held_ids).astype(int).tolist()
     engine.set_positions(av_positions)
 
     engine.command("fix 1 all setforce 0.0 0.0 0.0")
@@ -187,28 +207,17 @@ def position_results_AV(
     min1, min2, saddle : np.ndarray, shape (N, 3)
         Full-system positions at the two minima and at the saddle.
     index1_move, index2_move : int
-        Full-system indices of the atoms that move the most between the first
-        minimum and the saddle, and between the second minimum and the saddle.
-    """
-    # find the atom that moves the most from each minimum; minimum image, as
-    # pARTn returns wrapped coordinates and the atom that hops may cross the
-    # cell boundary
-    _, dist = find_mic(min1positions - saddlepositions, cell, pbc=True)
-    index1_move_mapped = atom_map[np.argmax(dist)]
-    _, dist = find_mic(min2positions - saddlepositions, cell, pbc=True)
-    index2_move_mapped = atom_map[np.argmax(dist)]
+        Full-system keys for the two minima, in pARTn order.
 
-    min1positions_mapped = positions.copy()
-    min2positions_mapped = positions.copy()
-    saddlepositions_mapped = positions.copy()
-    min1positions_mapped[atom_map] = min1positions
-    min2positions_mapped[atom_map] = min2positions
-    saddlepositions_mapped[atom_map] = saddlepositions
+    """
+    pbc = np.ones(3, dtype=bool)
+    key1 = move_atom(min1positions, saddlepositions, cell, pbc)
+    key2 = move_atom(min2positions, saddlepositions, cell, pbc)
 
     return (
-        min1positions_mapped,
-        min2positions_mapped,
-        saddlepositions_mapped,
-        index1_move_mapped,
-        index2_move_mapped,
+        map_to_full_system(min1positions, atom_map, positions),
+        map_to_full_system(min2positions, atom_map, positions),
+        map_to_full_system(saddlepositions, atom_map, positions),
+        int(atom_map[key1]),
+        int(atom_map[key2]),
     )

@@ -13,7 +13,7 @@ pyKMC relies on several objects to perform specific tasks:
 - `RateConstant`
 - `Region` 
 - `PSR`
-- `EventSearch` _(todo)_
+- `EventSearch`
 - `Refinement` _(todo)_
 - `Basin` _(todo)_
 

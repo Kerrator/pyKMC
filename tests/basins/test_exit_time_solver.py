@@ -1,6 +1,6 @@
 import numpy as np
 import numpy.testing as npt
-from pykmc.basins import solve_master_equation, BisectionSolver
+from pykmc.basins import solve_master_equation
 
 
 class TestSolver:
@@ -42,34 +42,3 @@ class TestSolver:
         test_logger.debug("Expected p = \n {}".format(res_expected))
 
         npt.assert_allclose(p, res_expected, rtol=1e-4)
-
-    def test_find_texit(self, test_logger):
-
-        M_abs_reduced = np.array(
-            [
-                [1.89645002e-02, -9.48225009e-03, -9.48225009e-03, 0.00000000e00],
-                [-9.48225009e-03, 1.89645002e-02, -9.48225009e-03, 0.00000000e00],
-                [-9.48225009e-03, -9.48225009e-03, 1.89645002e-02, 0.00000000e00],
-                [-2.83934789e-10, -2.83934789e-10, -2.83934789e-10, 0.00000000e00],
-            ]
-        )
-
-        p0 = np.array([1, 0, 0, 0])
-        r = 0.9
-
-        solver = BisectionSolver(
-            M=M_abs_reduced, p0=p0, r=r, spectral_decomposition=True
-        )
-
-        test_logger.debug("Find t_exit for r = {}".format(r))
-        test_logger.debug("With M = \n {}".format(M_abs_reduced))
-        test_logger.debug("And p0 = \n {}".format(p0))
-
-        res = solver.solve()
-
-        if res.is_ok():
-            t_exit = res.ok_value().t_exit
-            test_logger.debug("Find t_exit = {}ps".format(t_exit))
-        else:
-            err = res.err_value()
-            test_logger.debug("Err while searching t_exit : {}".format(err))

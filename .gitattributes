@@ -1,0 +1,2 @@
+# Interatomic potential tables keep their published layout, trailing blanks included.
+*.eam.fs -whitespace

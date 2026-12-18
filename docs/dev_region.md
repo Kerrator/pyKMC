@@ -19,7 +19,7 @@ The module follows the [facade/strategy architecture](dev_strategy_pattern.md): 
 graph LR;
 A("Region.create(style, config=...)")
 --> B("<br>Region (facade)<br>types | indices | strategy<br>invert<br>compute() / select(label)<br>");
-B --> C("<br>RegionStrategy ABC<br>contains(positions, cell)<br>labels(positions, cell)<br>");
+B --> C("<br>RegionStrategy ABC<br>contains(positions, cell, pbc)<br>labels(positions, cell, pbc=pbc)<br>");
 subgraph registry["shape registry with auto-discovery"]
 C --> D["Sphere<br>'sphere'"];
 D --> E["Shell<br>'shell'"];
@@ -44,7 +44,7 @@ pykmc/region/
 
 The responsibilities are split as follows:
 
-- A **strategy** (`RegionStrategy`) only answers the geometric question: `contains(positions, cell=None)` returns a boolean mask of shape `(N,)`, and `labels(positions, cell=None)` the zone of each position (by default `inside` where `contains` is True, `outside` elsewhere).
+- A **strategy** (`RegionStrategy`) handles geometry. `contains(positions, cell=None, pbc=True)` returns a boolean mask of shape `(N,)`. `labels(positions, cell=None, *, pbc=None)` gives the zone of each position, by default `inside` where `contains` is true and `outside` elsewhere.
 - The **facade** (`Region`) combines the shape with selection by `types` and `indices`, applies the `invert` flag, keeps the labels computed for given positions and selects the atoms of a zone.
 
 ## Labels
@@ -78,7 +78,7 @@ idx = region.compute(positions, cell=cell).select("inside")
 
 | Method | Returns |
 |---|---|
-| `compute(positions, atom_types=None, cell=None)` | the region itself, to chain with `select` |
+| `compute(positions, atom_types=None, cell=None, *, pbc=None)` | the region itself, to chain with `select` |
 | `select(label)` | sorted `list[int]` of the atoms in the zone `label` |
 | `labels` (property) | `np.ndarray[int8]` of shape `(N,)`, the label of each atom |
 
@@ -87,6 +87,8 @@ idx = region.compute(positions, cell=cell).select("inside")
 - `atom_types` is required only when the region selects by `types`, otherwise a `ValueError` is raised.
 
 From the input file, `AtomicEnvironment.compute_region` passes the `RegionConfig` (`[inactive_atoms]`/`[frozen_atoms]`) directly to `Region.create(config.region_type, config=config, types=..., indices=..., invert=config.side == "outside")`; `style=None` selects by `types`/`indices` only. From code, `Region.create` with the shape's `Params` dataclass (`SphereParams`, `ShellParams`, `CoreShellParams`, `BoxParams`, `PlaneParams`). Each shape checks its parameters when it is built.
+
+Each call to `compute()` validates every `center_atom` against the current positions. An invalid center raises `IndexError` even if earlier shapes already cover every atom.
 
 ### Core and shell: one distance computation, two layers
 
@@ -127,17 +129,17 @@ The geometry of the active volume lives here; `pykmc/activevolume/active_volume.
 
 For a plane, `side` chooses the half-space and is read by the strategy itself; `outside` is not allowed.
 
-**Periodic boundary conditions.** Without `cell`, positions are used as they are. With `cell` (shape `(3, 3)`), periodicity is applied in the three directions:
+**Periodic boundary conditions.** Without `cell`, shapes use the coordinates as given. With a `(3, 3)` cell, all three cell vectors are periodic by default. Pass a bool for all directions or three flags in cell-vector order. For example, `region.compute(positions, cell=cell, pbc=(True, True, False))` leaves the third direction open.
 
-- `sphere`, `shell` and `core_shell` use the minimum image distance to the center;
-- `box` and `plane` first wrap the positions back into the cell, so the box or the plane is expected to lie inside the cell.
+- `sphere`, `shell` and `core_shell` take the minimum image along periodic vectors only.
+- `box` and `plane` wrap positions along periodic vectors only. Define the box or plane inside the cell along those directions.
 
 ## Adding a shape
 
 **1.** Create `pykmc/region/strategies/my_shape.py`:
 
 ```python
-from typing import Protocol
+from typing import Protocol, Sequence
 
 import numpy as np
 
@@ -155,13 +157,18 @@ class MyShape(RegionStrategy):
         self.config = config
 
     def contains(
-        self, positions: np.ndarray, cell: np.ndarray | None = None
+        self,
+        positions: np.ndarray,
+        cell: np.ndarray | None = None,
+        pbc: bool | Sequence[bool] | np.ndarray = True,
     ) -> np.ndarray:
         """Return True for positions inside the shape."""
         ...
 ```
 
 `Region.create("my_shape", config=...)` works immediately, with no other step. The default `labels()` gives `inside`/`outside` from `contains`. A shape with sub-zones overrides `labels()` and returns a `Label` value per position (e.g. `Label.CORE` and `Label.SHELL`), adding a new member to `Label` (value 4 or more) and its name to `LabelName` if no existing label fits.
+
+Existing two-argument strategies still work when `pbc` is omitted. To support explicit flags, accept `pbc` in `contains` and any `labels` override.
 
 **2.** To make the shape available from the input file, add `"my_shape"` to `RegionConfig.region_type`, add its parameters to `RegionConfig` and their checks to `RegionConfig.check_fields` in `pykmc/config.py`, then regenerate `docs/parameters_details.md`.
 

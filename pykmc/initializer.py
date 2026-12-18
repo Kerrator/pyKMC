@@ -14,6 +14,8 @@ from .neighbors_list import NeighborsList
 from .atomic_environment import AtomicEnvironment
 from .event_table import ReferenceEventTable
 from .rate_constant import RateConstant
+from .eventsearch import EventSearch
+from .eventsearch.strategies.py_artn import ignored_partn_parameters
 from .bias import DirectionBias, PointBias, TopoBias
 from ase.data import chemical_symbols
 import pickle
@@ -53,6 +55,8 @@ class Initializer:
         self.initialize_neighbors_list()
         self.initialize_atomic_environments()
         self.initialize_rate_constant()
+        self.initialize_event_search()
+        self.log_ignored_refine_settings()
         self.initialize_reference_table()
         self._initialize_visited_environments()
         self.initialize_bias()
@@ -77,11 +81,15 @@ class Initializer:
         self.kmc.loggers.title("log")
         self.kmc.loggers.write_build_info("log")
         self.kmc.loggers.write_parameters("log", self.kmc.config)
+        self.log_refine_region()
         if self.kmc.config.control.restart_file is None:
             self.kmc.loggers.output_file_header(
                 "output", disp_thr=self.kmc.config.control.disp_thr
             )
-            self.kmc.loggers.events_file_header("events")
+            self.kmc.loggers.events_file_header(
+                "events",
+                preselect_directions=self.kmc.config.reconstruction.preselect_directions,
+            )
 
     def initialize_system(self) -> None:
         """Read and initialize the system from the intial configuration file."""
@@ -110,16 +118,21 @@ class Initializer:
             pbc=system.pbc,
         )
         self.kmc.manager.broadcast("initialize_potential")
-        self.kmc.manager.submit_group("start")
-        self.kmc.manager.submit_group("initialize_parameters")
-        self.kmc.manager.submit_group(
-            "initialize_system",
-            types=system.types,
-            positions=system.positions,
-            cell=system.cell,
-            pbc=system.pbc,
-        )
-        self.kmc.manager.submit_group("initialize_potential")
+        collectives = [self.kmc.manager.submit_group]
+        cache = self.kmc.config.eventcache
+        if cache.enabled and cache.strategy != "direct":
+            collectives.append(self.kmc.manager.submit_global)
+        for submit in collectives:
+            submit("start")
+            submit("initialize_parameters")
+            submit(
+                "initialize_system",
+                types=system.types,
+                positions=system.positions,
+                cell=system.cell,
+                pbc=system.pbc,
+            )
+            submit("initialize_potential")
 
     def initialize_neighbors_list(self) -> None:
         """Construct a new Neighbors List."""
@@ -149,6 +162,58 @@ class Initializer:
         self.kmc.rate_constant = RateConstant.create(
             rateconstant.style, T=rateconstant.T, config=rateconstant
         )
+        self.kmc.rate_constant.setup(
+            self.kmc.config, self.kmc.manager, self.kmc.system, self.kmc.loggers
+        )
+
+    def initialize_event_search(self) -> None:
+        """Use the supplied event search or build one for ``[EventSearch] style``."""
+        if self.kmc.event_search is not None:
+            return
+        self.kmc.event_search = EventSearch.create(
+            self.kmc.config.eventsearch.style, config=self.kmc.config
+        )
+
+    def log_refine_region(self) -> None:
+        """Log the Python ARTn force region, or why a GPU input keeps pARTn."""
+        config = self.kmc.config
+        if not config.eventsearch.active_volume:
+            return
+        if "py_artn" in (config.eventsearch.style, config.eventsearch.refine_style):
+            self.kmc.loggers.info(
+                "log", f"Python ARTn force region = {config.py_artn_force_region}"
+            )
+        if (
+            config.eventsearch.refine_style == "partn"
+            and "refine_style" not in config.eventsearch.model_fields_set
+            and config.lammps is not None
+            and config.lammps.search_uses_kokkos_gpu
+        ):
+            self.kmc.loggers.info(
+                "log",
+                "The search instance requests a Kokkos GPU but cannot minimize "
+                f"under KOKKOS ([Lammps] min_style = {config.lammps.min_style}), so "
+                "pARTn refines. Python ARTn refines on the active volume with "
+                "min_style = cg and -sf kk in search_cmdargs.",
+            )
+
+    def log_ignored_refine_settings(self) -> None:
+        """Log ignored pARTn settings once for a Python ARTn refiner.
+
+        With Python ARTn search, the first submission reports them instead.
+        """
+        eventsearch = self.kmc.config.eventsearch
+        if eventsearch.refine_style != "py_artn" or eventsearch.style == "py_artn":
+            return
+        ignored = ignored_partn_parameters(
+            self.kmc.config.partn, eventsearch.style, "py_artn"
+        )
+        if ignored:
+            self.kmc.loggers.warning(
+                "log",
+                "[EventSearch] refine_style = py_artn ignores these [pARTn] settings: "
+                + "; ".join(f"{name} = {why}" for name, why in ignored.items()),
+            )
 
     def initialize_reference_table(self) -> None:
         """Initialize the Reference Event Table."""

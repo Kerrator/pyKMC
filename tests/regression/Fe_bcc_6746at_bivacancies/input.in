@@ -5,7 +5,7 @@ engine = lammps
 verbosity = 2
 n_sessions = 7
 engine_use_rank_0 = False
-basin = True
+basin = False
 
 [Lammps] 
 pair_style = eam/alloy 
@@ -15,18 +15,27 @@ minimize = 1e-10 1e-12 1000 1000
 
 [AtomicEnvironment] 
 style = cna/graph
-rnei = 2.8
-rcut = 6.0
+# rnei must take in the bcc second shell (2.86 A): with fewer neighbours CNA labels no atom
+# crystal, and an event can be keyed on the bulk environment and applied to every bulk atom.
+rnei = 3.46
+rcut = 6.5
 neighbors_add = 1
 
 [EventSearch] 
 style = partn
-nsearch = 50
+nsearch = 20
 emax_event = 5.0
 emin_event = 0.0
-nnew_chance = 3
 
-[pARTn] 
+[pARTn]
+# Search settings measured for vacancies in bcc Fe (see docs/best_practices.md).
+# Do not use them for a cell with a self-interstitial.
+# The three changes work together: a push that also moves the first and second neighbours,
+# a stricter curvature threshold, and retries when the curvature turns positive again.
+push_dist_thr = 4.0
+push_step_size = 0.3
+eigval_thr = -0.5
+nnewchance = 3
 
 [RateConstant] 
 style = constant

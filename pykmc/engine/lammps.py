@@ -1,35 +1,37 @@
 """LAMMPS engine."""
 
 from __future__ import annotations
-from lammps import lammps
 import numpy as np
 import ctypes
 import functools
 import os
 from typing import TYPE_CHECKING, Any, Callable, Protocol
 from .base import Engine
+from ..config import search_pair_style
 from ase.cell import Cell
 from ase.data import atomic_masses, atomic_numbers
-from ase.geometry import find_mic
 
 try:
     from mpi4py import MPI
 except ImportError:
     pass
-try:
-    import pypARTn
-except ImportError:
-    pypARTn = None
-
 from ..activevolume.active_volume import (
     partn_search_AV,
     partn_refine_AV,
     position_results_AV,
 )
-from ..atomic_environment import AtomicEnvironment
+from ..atomic_environment import AtomicEnvironment, frozen_atom_indices
+from ..search_rules import (
+    SearchEndpoints,
+    add_search_details,
+    lammps_box,
+    map_to_full_system,
+    move_atom,
+    partn_search_details,
+    search_result,
+)
 from ..result import (
     ErrorInfo,
-    EventSearchOutput,
     EventRefinementOutput,
     Ok,
     Err,
@@ -40,12 +42,34 @@ from ..result import (
 if TYPE_CHECKING:
     from ..config import Config
 
-try:
-    from lammps import LAMMPSException as _LAMMPSException
+# LAMMPS's Python class, imported when the first engine starts, so this module
+# imports where LAMMPS is not installed. Tests may replace it.
+lammps: Any = None
 
-    _LAMMPS_EXCEPTIONS = (_LAMMPSException,)
-except ImportError:
-    _LAMMPS_EXCEPTIONS = ()  # LAMMPS not compiled with -DLAMMPS_EXCEPTIONS=yes — decorator is a no-op
+
+def _lammps_class() -> Any:
+    """Return LAMMPS's Python class, importing it on first use."""
+    global lammps
+    if lammps is None:
+        try:
+            from lammps import lammps as lammps_class
+        except ImportError as exc:
+            raise ImportError(
+                "The LAMMPS engine needs the LAMMPS Python module ('lammps'), "
+                f"which could not be imported: {exc}"
+            ) from exc
+        lammps = lammps_class
+    return lammps
+
+
+@functools.cache
+def _lammps_exceptions() -> tuple[type[BaseException], ...]:
+    """Return the LAMMPS exception type, or none without -DLAMMPS_EXCEPTIONS=yes."""
+    try:
+        from lammps import LAMMPSException
+    except ImportError:
+        return ()
+    return (LAMMPSException,)
 
 
 def lammps_error_handler(method: Callable[..., Any]) -> Callable[..., Any]:
@@ -59,13 +83,24 @@ def lammps_error_handler(method: Callable[..., Any]) -> Callable[..., Any]:
     def wrapper(self: LammpsEngine, *args: Any, **kwargs: Any) -> Any:
         try:
             return method(self, *args, **kwargs)
-        except _LAMMPS_EXCEPTIONS as e:
+        except _lammps_exceptions() as e:
             self.close()
             raise RuntimeError(
                 f"[LammpsEngine] LAMMPS error in `{method.__name__}`: {e}"
             ) from e
 
     return wrapper
+
+
+_ZSEED_MAX = 2**31 - 1  # pARTn's zseed is a default (32-bit) Fortran integer
+
+
+def _refine_attempt_zseed(zseed: int, attempt: int) -> int:
+    """Keep seed 0 for clock seeding and offset other seeds on retries."""
+    # Attempt 0 uses the original seed. Retries wrap into 1 through 2**31 - 1.
+    if zseed == 0 or attempt == 0:
+        return zseed
+    return (zseed + attempt - 1) % _ZSEED_MAX + 1
 
 
 class LammpsConfigProtocol(Protocol):
@@ -113,7 +148,7 @@ class LammpsEngine(Engine):
         pair_style, pair_coeff, min_style, minimize, verbosity.
     comm : MPI.COMM, optional
         MPI communicator for parallel execution. If None, runs in serial.
-    engine_id : int, optional
+    engine_id : int or str, optional
         Unique identifier for this engine instance, used for log file naming.
         Default is 0.
 
@@ -160,14 +195,21 @@ class LammpsEngine(Engine):
         self,
         config: LammpsConfigProtocol,
         comm: MPI.Intracomm | None = None,
-        engine_id: int = 0,
+        engine_id: int | str = 0,
+        search_instance: bool = False,
+        group_instance: bool = False,
     ) -> None:
         super().__init__()
         self.config = config
         self.comm = comm
         self.engine_id = engine_id
+        # A search's own instance for force calls: it also gets [Lammps] search_cmdargs.
+        self.search_instance = search_instance
+        # The group instance (full-cell minimizations, never pARTn): it also gets [Lammps] group_cmdargs.
+        self.group_instance = group_instance
         self._is_orthorhombic = None
-        self.lmp = None
+        self.lmp: Any = None
+        self.kokkos = False  # set by start(): this instance runs with KOKKOS on
 
     # Convenience
     @property
@@ -201,9 +243,27 @@ class LammpsEngine(Engine):
         engine_log = (
             "none" if self.config.verbosity == 0 else f"lammps.log.{self.engine_id}"
         )
-        self.lmp = lammps(
-            comm=self.comm, cmdargs=["-screen", "none", "-log", engine_log]
+        # [Lammps] library, cmdargs, search_cmdargs and group_cmdargs; a config object without them opens
+        # LAMMPS as before.
+        library = getattr(self.config, "library", None)
+        extra = list(getattr(self.config, "cmdargs", None) or [])
+        if self.search_instance:
+            extra += getattr(self.config, "search_cmdargs", None) or []
+        if self.group_instance:
+            extra += getattr(self.config, "group_cmdargs", None) or []
+        self.lmp = _lammps_class()(
+            **({"name": library} if library else {}),
+            comm=self.comm,
+            cmdargs=["-screen", "none", "-log", engine_log, *extra],
         )
+        self.kokkos = self.lmp.extract_setting("kokkos_active") == 1
+        if self.group_instance and self.kokkos and self.config.min_style != "cg":
+            # LAMMPS would stop at the first minimization and suggest cg/kk, which the CPU instances refuse.
+            self.close()
+            raise ValueError(
+                "[Lammps] min_style must be cg when the group instance runs with KOKKOS on "
+                f"(got {self.config.min_style!r}): cg is the only minimizer KOKKOS has"
+            )
 
     def close(self) -> None:
         """Close LAMMPS."""
@@ -323,16 +383,22 @@ class LammpsEngine(Engine):
             self.lmp.command(
                 "mass {} {}".format(map_type[key]["ref"], map_type[key]["mass"])
             )
-        # Label atoms name to type :
-        self.lmp.command(
-            "labelmap atom "
-            + " ".join(f"{int(e['ref'])} {key}" for key, e in map_type.items())
-        )
+        # Label atoms name to type (LAMMPS refuses label maps with KOKKOS on):
+        if not self.kokkos:
+            self.lmp.command(
+                "labelmap atom "
+                + " ".join(f"{int(e['ref'])} {key}" for key, e in map_type.items())
+            )
 
     @lammps_error_handler
     def initialize_potential(self) -> None:
         """Set ``pair_style`` and ``pair_coeff`` from the config."""
-        self.lmp.command("pair_style {}".format(self.config.pair_style))
+        pair_style = self.config.pair_style
+        if self.search_instance:
+            pair_style = search_pair_style(self.config)
+        elif self.group_instance:
+            pair_style = getattr(self.config, "group_pair_style", None) or pair_style
+        self.lmp.command("pair_style {}".format(pair_style))
         for pair_coeff in self.config.pair_coeff:
             self.lmp.command("pair_coeff {}".format(pair_coeff))
 
@@ -354,8 +420,10 @@ class LammpsEngine(Engine):
         positions = self._positions_to_lammps(positions=positions)
         positions = positions.flatten().astype(np.float64)
         positions = np.ascontiguousarray(positions)
-        c_array = (ctypes.c_double * len(positions))(*positions)
-        self.lmp.scatter_atoms("x", 1, 3, c_array)
+        # Pass the array's buffer; the local name keeps it alive during the call.
+        self.lmp.scatter_atoms(
+            "x", 1, 3, positions.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+        )
 
     @lammps_error_handler
     def get_total_energy(
@@ -396,6 +464,49 @@ class LammpsEngine(Engine):
             return result
         return None
 
+    def _gather_forces(self) -> np.ndarray | None:
+        """Gather collectively in pyKMC order and frame on rank 0, else return None."""
+        # LAMMPS id i + 1 maps to pyKMC row i. Undo the rotation for forces too.
+        result = self.lmp.gather_atoms("f", 1, 3)
+        if not self._is_rank0:
+            return None
+        forces = np.reshape(np.ctypeslib.as_array(result), (-1, 3))
+        return self._positions_from_lammps(positions=forces)
+
+    @lammps_error_handler
+    def get_forces(self, positions: np.ndarray | None = None) -> np.ndarray | None:
+        """Evaluate all forces and return them on rank 0.
+
+        Each rank must pass the same (N, 3) positions in pyKMC order and frame
+        or use None for the current LAMMPS positions. Each call reevaluates the
+        potential. Rank 0 gets (N, 3) forces in eV/Å in pyKMC order and frame.
+        Other ranks get None.
+        """
+        if positions is not None:
+            self.set_positions(positions=positions)
+        self.lmp.command("run 0 post no")
+        return self._gather_forces()
+
+    @lammps_error_handler
+    def get_energy_and_forces(
+        self, positions: np.ndarray | None = None
+    ) -> tuple[float, np.ndarray] | None:
+        """Evaluate potential energy and forces together and return them on rank 0.
+
+        Each rank must pass the same (N, 3) positions in pyKMC order and frame
+        or use None for the current LAMMPS positions. Rank 0 gets the potential
+        energy in eV as in ``get_potential_energy`` and (N, 3) forces in eV/Å
+        in pyKMC order and frame. Other ranks get None.
+        """
+        if positions is not None:
+            self.set_positions(positions=positions)
+        self.lmp.command("run 0 post no")
+        energy = self.lmp.get_thermo("pe")
+        forces = self._gather_forces()
+        if self._is_rank0:
+            return energy, forces
+        return None
+
     @lammps_error_handler
     def minimize(self, positions: np.ndarray = None) -> None:
         """Minimize the energy with ``min_style`` and ``minimize`` from the config."""
@@ -422,8 +533,10 @@ class LammpsEngine(Engine):
         config: Config,
         positions: np.ndarray | None = None,
         types: list[str] | np.ndarray | None = None,
+        atom_map: np.ndarray | None = None,
     ) -> bool:
-        """Resolve frozen atoms from config and create g_frozen group. Returns True if any atoms are frozen."""
+        """Create ``g_frozen`` and return True if this instance has selected atoms."""
+        # Use full-system positions. AV row i maps to atom_map[i] and LAMMPS id i + 1.
         if config.frozen_atoms is None:
             return False
         if positions is None:
@@ -443,6 +556,10 @@ class LammpsEngine(Engine):
                 atom_types=types,
             )
             frozen_indices = frozen_ae.get_atoms_with_id("in")
+            if atom_map is not None:
+                frozen_indices = np.flatnonzero(
+                    np.isin(atom_map, frozen_indices)
+                ).tolist()
         else:
             frozen_indices = None
         if self.comm is not None:
@@ -533,6 +650,8 @@ class LammpsEngine(Engine):
         ``zseed`` seeds the pARTn random generator (initial push, Lanczos);
         0 lets pARTn draw its own seed.
         """
+        import pypARTn  # only pARTn's search and refinement need it
+
         use_av = rmov is not None and rbuff is not None
         original_stdout_fd = os.dup(1)
         devnull = os.open(os.devnull, os.O_WRONLY)
@@ -548,12 +667,10 @@ class LammpsEngine(Engine):
             if positions is not None:
                 self.set_positions(positions=positions)
 
-        delr_threshold = config.eventsearch.delr_thr
-
         artn = pypARTn.artn(engine="lmp")
 
         self.lmp.command(f"plugin load {artn.lib._name}")
-        atoms_frozen = self._make_frozen_group(config, positions, types)
+        atoms_frozen = self._make_frozen_group(config, positions, types, atom_map)
         self._apply_frozen_fix("f_frozen_pre", atoms_frozen)
         self.lmp.command("fix 10 all artn dmax {}".format(config.partn.dmax))
         self._apply_frozen_fix("f_frozen_post", atoms_frozen)
@@ -592,6 +709,9 @@ class LammpsEngine(Engine):
             artn.set("lnperp_limitation", False)
         artn.set("forc_thr", config.partn.forc_thr)
         artn.set("push_over", config.partn.push_over)
+        # pARTn sets nevalf on each step and never resets it: unset it, so a
+        # search that takes no step reports no force-call count.
+        artn.set_data("nevalf", -1)
 
         self.lmp.command(f"minimize 1e-6 1e-8 10000 {config.partn.nevalf_max}")
         self.lmp.command("unfix 10")
@@ -604,108 +724,89 @@ class LammpsEngine(Engine):
         os.close(devnull)
 
         if self._is_rank0:
-            err = artn.get_error()
-            if err[0] == 0:
-                delr1 = artn.extract("delr_min1")
-                delr2 = artn.extract("delr_min2")
-                if delr1 < delr_threshold or delr2 < delr_threshold:
-                    E_sad = artn.extract("etot_sad")
-                    E_min1 = artn.extract("etot_min1")
-                    E_min2 = artn.extract("etot_min2")
-                    dE_forward = E_sad - E_min1
-                    dE_backward = E_sad - E_min2
 
-                    min1positions = self._positions_from_lammps(
-                        artn.extract("tau_min1")
-                    )
-                    min2positions = self._positions_from_lammps(
-                        artn.extract("tau_min2")
-                    )
-                    saddlepositions = self._positions_from_lammps(
-                        artn.extract("tau_sad")
-                    )
-                    if use_av:
-                        (
-                            min1positions,
-                            min2positions,
-                            saddlepositions,
-                            index1_move,
-                            index2_move,
-                        ) = position_results_AV(
-                            atom_map,
-                            positions,
-                            cell,
-                            min1positions,
-                            min2positions,
-                            saddlepositions,
-                        )
-                    else:
-                        # minimum image: pARTn returns wrapped coordinates and
-                        # the atom that hops may cross the cell boundary
-                        boxlo, boxhi, xy, yz, xz, periodicity, _ = (
-                            self.lmp.extract_box()
-                        )
-                        lx, ly, lz = np.subtract(boxhi, boxlo)
-                        box = self._positions_from_lammps(
-                            np.array([[lx, 0, 0], [xy, ly, 0], [xz, yz, lz]])
-                        )
-                        _, dist = find_mic(
-                            min1positions - saddlepositions, box, pbc=periodicity
-                        )
-                        index1_move = np.argmax(dist)
-                        _, dist = find_mic(
-                            min2positions - saddlepositions, box, pbc=periodicity
-                        )
-                        index2_move = np.argmax(dist)
+            def read_distances() -> tuple[float, float]:
+                return artn.extract("delr_min1"), artn.extract("delr_min2")
 
-                    # Each direction of the event is keyed on the atom that moves
-                    # the most from its own initial minimum. The event is oriented
-                    # from the minimum closer to the starting configuration, which
-                    # pARTn may return second: the two keys swap with the minima.
-                    if delr1 < delr2:
-                        return Ok(
-                            EventSearchOutput(
-                                central_atom_index=central_atom_idx,
-                                dE_forward=dE_forward,
-                                dE_backward=dE_backward,
-                                min1_positions=min1positions,
-                                saddle_positions=saddlepositions,
-                                min2_positions=min2positions,
-                                move1_atom_index=index1_move,
-                                move2_atom_index=index2_move,
-                                types=types,
-                            )
-                        )
-                    else:
-                        return Ok(
-                            EventSearchOutput(
-                                central_atom_index=central_atom_idx,
-                                dE_forward=dE_backward,
-                                dE_backward=dE_forward,
-                                min1_positions=min2positions,
-                                saddle_positions=saddlepositions,
-                                min2_positions=min1positions,
-                                move1_atom_index=index2_move,
-                                move2_atom_index=index1_move,
-                                types=types,
-                            )
-                        )
+            def read_endpoints() -> SearchEndpoints:
+                E_sad = artn.extract("etot_sad")
+                E_min1 = artn.extract("etot_min1")
+                E_min2 = artn.extract("etot_min2")
+                min1positions = self._positions_from_lammps(artn.extract("tau_min1"))
+                min2positions = self._positions_from_lammps(artn.extract("tau_min2"))
+                saddlepositions = self._positions_from_lammps(artn.extract("tau_sad"))
+                if use_av:
+                    (
+                        min1positions,
+                        min2positions,
+                        saddlepositions,
+                        key1,
+                        key2,
+                    ) = position_results_AV(
+                        atom_map,
+                        positions,
+                        cell,
+                        min1positions,
+                        min2positions,
+                        saddlepositions,
+                    )
                 else:
-                    return Err(
-                        ErrorInfo(
-                            type=ErrorType.EVENT_MINIMA_NOT_MATCH_POSITIONS,
-                            message="delr1 and delr2 > at {}".format(delr_threshold),
-                            variables={"delr1": delr1, "delr2": delr2},
-                        )
+                    # minimum image: pARTn returns wrapped coordinates and
+                    # the atom that hops may cross the cell boundary
+                    boxlo, boxhi, xy, yz, xz, periodicity, _ = self.lmp.extract_box()
+                    lx, ly, lz = np.subtract(boxhi, boxlo)
+                    box = self._positions_from_lammps(
+                        np.array([[lx, 0, 0], [xy, ly, 0], [xz, yz, lz]])
                     )
-            else:
-                return Err(
-                    ErrorInfo(
-                        type=ErrorType.EVENT_NOT_FOUND,
-                        message="No event found",
-                        details=err,
-                    )
+                    pbc = np.asarray(periodicity, dtype=bool)
+                    key1 = move_atom(min1positions, saddlepositions, box, pbc)
+                    key2 = move_atom(min2positions, saddlepositions, box, pbc)
+                return SearchEndpoints(
+                    e_min1=E_min1,
+                    e_saddle=E_sad,
+                    e_min2=E_min2,
+                    min1_positions=min1positions,
+                    saddle_positions=saddlepositions,
+                    min2_positions=min2positions,
+                    move1_atom_index=key1,
+                    move2_atom_index=key2,
                 )
+
+            result = search_result(
+                central_atom_index=central_atom_idx,
+                error=artn.get_error(),
+                read_distances=read_distances,
+                read_endpoints=read_endpoints,
+                delr_threshold=config.eventsearch.delr_thr,
+                types=types,
+            )
+
+            # Optional details for the log and the info file (decision 18).
+            # pARTn's arrays are in this instance's frame and atom order: the
+            # active volume's, or the full system's before rotation.
+            boxlo, boxhi, xy, yz, xz, periodicity, _ = self.lmp.extract_box()
+            if use_av:
+
+                def to_full_system(array: np.ndarray) -> np.ndarray:
+                    return map_to_full_system(
+                        self._positions_from_lammps(array),
+                        atom_map,
+                        np.zeros((len(positions), 3)),
+                    )
+
+            else:
+                to_full_system = self._positions_from_lammps
+            return add_search_details(
+                result,
+                **partn_search_details(
+                    artn,
+                    accepted=isinstance(result, Ok),
+                    zseed=config.partn.zseed,
+                    cell=lammps_box(boxlo, boxhi, xy, yz, xz),
+                    pbc=np.array(periodicity, dtype=bool),
+                    to_full_system=to_full_system,
+                ),
+            )
 
     @lammps_error_handler
     def partn_refine(
@@ -729,10 +830,18 @@ class LammpsEngine(Engine):
         around the central atom, and ``E_saddle`` is the barrier relative to
         the active volume at ``positions``.
 
-        ``zseed`` seeds the pARTn random generator; attempt ``n`` uses
-        ``zseed + n`` so each retry starts from a different seed. 0 lets
-        pARTn draw its own seed at every attempt.
+        ``zseed`` seeds the pARTn random generator; each retry starts from a
+        different seed (see ``_refine_attempt_zseed``). 0 lets pARTn draw its
+        own seed at every attempt.
         """
+        import pypARTn  # only pARTn's search and refinement need it
+
+        # The pre-relaxation holds [frozen_atoms] with the rcut atoms.
+        frozen = (
+            frozen_atom_indices(config.frozen_atoms, positions, types)
+            if positions is not None
+            else None
+        )
         use_av = rmov is not None and rbuff is not None
         if use_av:
             E_init, atom_map, central_lammps_id = partn_refine_AV(
@@ -746,6 +855,7 @@ class LammpsEngine(Engine):
                 saddle_positions,
                 rmov,
                 rbuff,
+                held_idx=frozen,
             )
         else:
             central_lammps_id = [central_atom_idx + 1]
@@ -754,47 +864,20 @@ class LammpsEngine(Engine):
             if positions is not None:
                 self.set_positions(positions=positions)
                 if minimize_outer_atoms:
-                    self.minimize_freeze_core(saddle_idx)
+                    self.minimize_freeze_core(
+                        None if saddle_idx is None else np.union1d(saddle_idx, frozen)
+                    )
 
         artn = pypARTn.artn(engine="lmp")
         self.lmp.command(f"plugin load {artn.lib._name}")
-
-        artn.reset_input()
-        artn.set("filout", "artn.out." + str(self.engine_id))
-        artn.set("engine_units", "lammps/metal")
-        artn.set("verbose", config.partn.verbosity)
-        artn.set("struc_format_out", "none")
-        artn.set("delr_thr", config.partn.delr_thr)
-        artn.set("lpush_final", False)
-        artn.set("lmove_nextmin", False)
-        artn.set("zseed", zseed)
-        artn.set("push_mode", config.partn.r_push_mode)
-        if config.partn.push_mode == "rad":
-            artn.set("push_dist_thr", config.partn.r_push_dist_thr)
-        artn.set("push_step_size", config.partn.r_push_step_size)
-        artn.set("push_ids", central_lammps_id)
-        artn.set("ninit", config.partn.r_ninit)
-        artn.set("lanczos_min_size", config.partn.r_lanczos_min_size)
-        artn.set("lanczos_max_size", config.partn.r_lanczos_max_size)
-        artn.set("lanczos_disp", config.partn.r_lanczos_disp)
-        artn.set("lanczos_eval_conv_thr", config.partn.r_lanczos_eval_conv_thr)
-        artn.set("eigval_thr", config.partn.r_eigval_thr)
-        artn.set("eigen_step_size", config.partn.r_eigen_step_size)
-        artn.set("nsmooth", config.partn.r_nsmooth)
-        artn.set("neigen", config.partn.r_neigen)
-        artn.set("alpha_mix_cr", config.partn.r_alpha_mix_cr)
-        artn.set("nnewchance", config.partn.r_nnewchance)
-        if config.partn.r_nperp is not None:
-            artn.set("nperp", config.partn.r_nperp)
-        if config.partn.r_nperp_limitation is not None:
-            artn.set("nperp_limitation", np.array(config.partn.r_nperp_limitation))
-        else:
-            artn.set("lnperp_limitation", False)
-        artn.set("forc_thr", config.partn.r_forc_thr)
+        self._set_partn_refine_input(artn, config, central_lammps_id, zseed)
 
         max_attempts = config.partn.r_max_attempts
         attempt = 0
-        atoms_frozen = self._make_frozen_group(config, positions, types)
+        last_delr_sad = (
+            None  # rank 0: saddle distance of the last attempt, if it found one
+        )
+        atoms_frozen = self._make_frozen_group(config, positions, types, atom_map)
         self._apply_frozen_fix("f_frozen_pre", atoms_frozen)
 
         while attempt < max_attempts:
@@ -809,8 +892,10 @@ class LammpsEngine(Engine):
 
             if self._is_rank0:
                 err = artn.get_error()
+                last_delr_sad = None
                 if err[0] == 0:
                     delr_sad = artn.extract("delr_sad")
+                    last_delr_sad = delr_sad
                     if delr_sad < config.partn.r_delr_sad_thr:
                         E_sad = artn.extract("etot_sad")
                         E_result = E_sad - E_init
@@ -844,7 +929,20 @@ class LammpsEngine(Engine):
                 return result
 
             attempt += 1
-            artn.set("zseed", zseed + attempt if zseed != 0 else 0)
+            if attempt < max_attempts:
+                # Start the next attempt as the first one starts. pARTn would
+                # carry the last eigenvector into the next Lanczos run and keep
+                # nperp at -1. reset_input frees the vector but leaves pARTn's
+                # have_v1 set, so Lanczos would start from zeros; destroy()
+                # clears both.
+                artn.destroy()
+                artn = pypARTn.artn(engine="lmp")
+                self._set_partn_refine_input(
+                    artn,
+                    config,
+                    central_lammps_id,
+                    _refine_attempt_zseed(zseed, attempt),
+                )
 
         else:
             self._remove_frozen_fix("f_frozen_pre", atoms_frozen)
@@ -856,6 +954,47 @@ class LammpsEngine(Engine):
                         type=ErrorType.EVENT_NOT_FOUND,
                         message="no event found",
                         details=err,
+                        variables={
+                            "central_atom": central_atom_idx,
+                            "delr_sad": last_delr_sad,
+                        },
                     )
                 )
             return None
+
+    def _set_partn_refine_input(
+        self, artn: Any, config: Any, central_lammps_id: list[int], zseed: int
+    ) -> None:
+        """Reset pARTn's input and set the refinement's keys."""
+        artn.reset_input()
+        artn.set("filout", "artn.out." + str(self.engine_id))
+        artn.set("engine_units", "lammps/metal")
+        artn.set("verbose", config.partn.verbosity)
+        artn.set("struc_format_out", "none")
+        artn.set("delr_thr", config.partn.delr_thr)
+        artn.set("lpush_final", False)
+        artn.set("lmove_nextmin", False)
+        artn.set("zseed", zseed)
+        artn.set("push_mode", config.partn.r_push_mode)
+        if config.partn.r_push_mode == "rad":
+            artn.set("push_dist_thr", config.partn.r_push_dist_thr)
+        artn.set("push_step_size", config.partn.r_push_step_size)
+        artn.set("push_ids", central_lammps_id)
+        artn.set("ninit", config.partn.r_ninit)
+        artn.set("lanczos_min_size", config.partn.r_lanczos_min_size)
+        artn.set("lanczos_max_size", config.partn.r_lanczos_max_size)
+        artn.set("lanczos_disp", config.partn.r_lanczos_disp)
+        artn.set("lanczos_eval_conv_thr", config.partn.r_lanczos_eval_conv_thr)
+        artn.set("eigval_thr", config.partn.r_eigval_thr)
+        artn.set("eigen_step_size", config.partn.r_eigen_step_size)
+        artn.set("nsmooth", config.partn.r_nsmooth)
+        artn.set("neigen", config.partn.r_neigen)
+        artn.set("alpha_mix_cr", config.partn.r_alpha_mix_cr)
+        artn.set("nnewchance", config.partn.r_nnewchance)
+        if config.partn.r_nperp is not None:
+            artn.set("nperp", config.partn.r_nperp)
+        if config.partn.r_nperp_limitation is not None:
+            artn.set("nperp_limitation", np.array(config.partn.r_nperp_limitation))
+        else:
+            artn.set("lnperp_limitation", False)
+        artn.set("forc_thr", config.partn.r_forc_thr)

@@ -58,5 +58,10 @@ version = { attr = "pykmc.__version__" }
 requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
+# Only the pykmc package: native/ holds the optional Rust crate (setup.py).
+[tool.setuptools.packages.find]
+include = ["pykmc", "pykmc.*"]
+namespaces = false
+
 [project.urls]
 Homepage = "https://github.com/hugomoison/pyKMC"

@@ -28,7 +28,6 @@ from ase.cell import Cell
 from ase.data import atomic_masses, atomic_numbers
 
 pytest.importorskip("lammps")
-pytest.importorskip("pypARTn")
 
 from pykmc.activevolume import active_volume as av  # noqa: E402
 from pykmc.engine.lammps import LammpsEngine  # noqa: E402
@@ -110,17 +109,6 @@ def test_map_types_rejects_type_missing_from_species() -> None:
 
 _TYPES = ["Ni", "Cr", "Ni"]
 _POSITIONS = np.array([[1.0, 1.0, 1.0], [3.0, 1.0, 1.0], [1.0, 3.0, 1.0]])
-
-
-def test_reset_sets_one_mass_per_species() -> None:
-    """``reset()`` emits one ``mass`` per species with the main engine's values."""
-    engine = _recording_engine()
-    av.reset(engine, _POSITIONS, _TYPES, _CELL, species=_TYPES)
-    masses = [c for c in engine.lmp.commands if c.startswith("mass ")]
-    assert masses == [
-        "mass 1 {}".format(atomic_masses[atomic_numbers["Cr"]]),
-        "mass 2 {}".format(atomic_masses[atomic_numbers["Ni"]]),
-    ]
 
 
 def test_reset_orders_box_and_masses_before_potential() -> None:

@@ -29,16 +29,23 @@ def rejection_free(
     """
     if rng is None:
         rng = np.random.default_rng()
-    # compute cumulative rate constant
-    k_cumulative = [np.sum(l_k[:i]) for i in range(1, len(l_k) + 1)]
+    # compute cumulative rate constant; an overflow to inf is refused below
+    with np.errstate(over="ignore"):
+        k_cumulative = [np.sum(l_k[:i]) for i in range(1, len(l_k) + 1)]
+    ktot = float(k_cumulative[-1])
+    if not (m.isfinite(ktot) and ktot > 0):
+        # No usable total: nothing is drawn, index 0 stands in and the wait
+        # is unbounded. Callers refuse it. Scaling a draw by an overflowed
+        # total would give NaN for a 0.0 draw and an index past the end.
+        return 0, m.inf, k_cumulative[-1]
     rand = rng.random()
     # find event index satisfy ki-1<rand1ktot<ki
-    idx_selected_event = np.searchsorted(
-        k_cumulative, rand * k_cumulative[-1], side="left"
-    )
+    idx_selected_event = np.searchsorted(k_cumulative, rand * ktot, side="left")
 
     # compute associated update time:
     # rng.random() draws from [0, 1); use 1 - u to get (0, 1] so log() never
     # receives 0 (an exact 0.0 draw would raise a math domain error)
-    delta_t = -m.log(1.0 - rng.random()) / k_cumulative[-1]
+    u = 1.0 - rng.random()
+    # Python floats give inf for a wait beyond the largest float, unwarned.
+    delta_t = -m.log(u) / ktot
     return idx_selected_event, delta_t, k_cumulative[-1]

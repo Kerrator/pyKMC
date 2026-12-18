@@ -1,8 +1,8 @@
-"""Event recycling: carry events with unmoved, distant central atoms into the next KMC step.
+"""Event recycling: carry events the executed event did not disturb into the next KMC step.
 
-The module exposes an abstract ``Recycling`` interface and one concrete
-strategy, ``DistanceRecycling``. Future strategies should subclass
-``Recycling`` and implement ``select_recyclable``.
+The module exposes an abstract ``Recycling`` interface and two concrete
+strategies, ``DistanceRecycling`` and ``ShellDisplacementRecycling``. Future
+strategies should subclass ``Recycling`` and implement ``select_recyclable``.
 """
 
 from __future__ import annotations
@@ -91,7 +91,9 @@ class DistanceRecycling(Recycling):
 
         # Per-atom displacement magnitudes pre → post (PBC minimum-image).
         # Vectorized over the whole system; we'll index by atom_index below.
-        disp = per_atom_displacement(positions_pre, system.positions, system.cell)
+        disp = per_atom_displacement(
+            positions_pre, system.positions, system.cell, system.pbc
+        )
 
         # Reference point for the distance check: the just-executed event's
         # central atom (post-execution position).
@@ -113,13 +115,70 @@ class DistanceRecycling(Recycling):
             # executed event (PBC minimum-image).
             if (
                 minimum_image_distance(
-                    executed_pos, system.positions[atom_idx], system.cell
+                    executed_pos,
+                    system.positions[atom_idx],
+                    system.cell,
+                    system.pbc,
                 )
                 <= self.distance_thr
             ):
                 continue
 
             keep_rows.append(i)
+
+        if not keep_rows:
+            return table.iloc[0:0].copy()
+        return table.loc[keep_rows].reset_index(drop=True).copy()
+
+
+class ShellDisplacementRecycling(Recycling):
+    """Keep events whose entire stored rcut shell stays within tolerance.
+
+    The shell includes the central atom. Measure minimum-image shifts
+    from the refinement positions, so small shifts across steps accumulate.
+    Every shift must be strictly below ``shell_thr`` in Å. Discard missing,
+    empty or mismatched shells. Distance to the executed event is unused.
+    """
+
+    def __init__(self, shell_thr: float) -> None:
+        self.shell_thr = shell_thr
+
+    def select_recyclable(
+        self,
+        active_table: ActiveEventTable,
+        executed_idx: int,
+        system: System,
+        positions_pre: np.ndarray,
+    ) -> pd.DataFrame:
+        """Compare the shell with its refinement positions, ignoring ``positions_pre``."""
+        table = active_table.table
+        if (
+            executed_idx not in table.index
+            or len(table) <= 1
+            or "neighbors" not in table.columns
+            or "shell_positions" not in table.columns
+        ):
+            return table.iloc[0:0].copy()
+
+        keep_rows = []
+        for i in table.index:
+            # Never recycle the just-executed event itself.
+            if i == executed_idx:
+                continue
+            neighbors = table.at[i, "neighbors"]
+            refined_at = table.at[i, "shell_positions"]
+            if (
+                not isinstance(neighbors, np.ndarray)
+                or not isinstance(refined_at, np.ndarray)
+                or len(neighbors) != len(refined_at)
+                or len(neighbors) == 0
+            ):
+                continue
+            moved = per_atom_displacement(
+                refined_at, system.positions[neighbors], system.cell
+            )
+            if moved.max() < self.shell_thr:
+                keep_rows.append(i)
 
         if not keep_rows:
             return table.iloc[0:0].copy()

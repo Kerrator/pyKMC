@@ -11,7 +11,8 @@ class EngineManagerFactory(ManagerFactory):
     """Engine-specific subclass of ManagerFactory.
 
     Encodes the pyKMC convention: one Engine per worker for local and group
-    modes, None for global (global mode is reserved for extra_ops).  The
+    modes. Global normally has only extra_ops. With adaptive_checks,
+    its separate group-style engine isolates the endpoint checks. The
     engine is constructed but not started — call ``manager.broadcast("start")``
     and the other initialisation methods after ``launch()``.
 
@@ -28,6 +29,7 @@ class EngineManagerFactory(ManagerFactory):
     group_size        : int | None
     engine_extensions : list | None   EngineExtension subclasses to instantiate
                                       on each engine after creation.
+    adaptive_checks   : bool          Use a separate engine for endpoint checks
     extra_ops         : dict[str, Callable] | None
                                       MPI-aware callables ``fn(comm, **kwargs)``
                                       available in every mode.
@@ -42,7 +44,9 @@ class EngineManagerFactory(ManagerFactory):
         engine_config: Any | None = None,
         engine_extensions: list | None = None,
         extra_ops: dict[str, Callable] | None = None,
+        adaptive_checks: bool = False,
     ) -> None:
+        self._adaptive_checks = adaptive_checks
         self._engine_style = engine_style
         self._engine_config = engine_config
         self._engine_extensions = engine_extensions or []
@@ -63,6 +67,7 @@ class EngineManagerFactory(ManagerFactory):
             config=self._engine_config,
             comm=engine_comm,
             engine_id=engine_id,
+            group_instance=mode == "group",
         )
         for ext_cls in self._engine_extensions:
             ext_cls(engine)
@@ -75,11 +80,15 @@ class EngineManagerFactory(ManagerFactory):
         global_comm: MPI.Comm | None,
         group_comm: MPI.Comm | None,
     ) -> Worker:
+        checks = None
+        if self._adaptive_checks and global_comm is not None:
+            checks = self._make_engine(global_comm, "group", worker_id)
+            checks.engine_id = "adaptive"
         return Worker(
             local_obj=self._make_engine(local_comm, "local", worker_id),
             local_comm=local_comm,
             worker_id=worker_id,
-            global_obj=None,  # global mode is reserved for extra_ops
+            global_obj=checks,
             global_comm=global_comm,
             group_obj=self._make_engine(group_comm, "group", worker_id)
             if group_comm is not None

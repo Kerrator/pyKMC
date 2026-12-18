@@ -15,6 +15,62 @@ import re
 from .config import Config
 
 
+# Parameters left out of the parameter log while they hold this value: options
+# added later whose default must leave the log as it was before them.
+_LOGGED_ONLY_IF_SET = {
+    ("eventsearch", "py_artn_force_backend"): "lammps",
+    ("dimer", "force_backend"): "lammps",
+    ("eventsearch", "py_artn_force_predictor"): "exact",
+}
+
+
+# Experimental options left out of the parameter log while they are off, so a
+# run that leaves them off logs what it logged before they existed. The
+# [Experimental] section is left out while none of its keys is on, the
+# direction settings while preselect_directions is off, and the local-basin
+# keys of [Basin] while they hold their defaults.
+_DIRECTION_KEYS = (
+    "preselect_directions",
+    "direction_position_thr",
+    "direction_energy_thr",
+    "direction_rate_rtol",
+)
+_LOCAL_BASIN_KEYS = (
+    "chain_detect_base_style",
+    "chain_detect_entries",
+    "max_states",
+    "solver",
+    "max_failed_fraction",
+    "explore_atoms",
+    "whole_defect_volume_placeholder",
+    "d_exit",
+    "one_event_placeholder",
+    "one_event_clock_placeholder",
+    "one_event_truncate_cap",
+)
+_SECTIONS_LOGGED_ONLY_IF_SET = ("experimental",)
+
+
+def _is_logged(section: str, model: Any, key: str, value: Any) -> bool:
+    """Return whether the parameter log shows `key` of `section`."""
+    if _LOGGED_ONLY_IF_SET.get((section, key), object()) == value:
+        return False
+    if section == "reconstruction" and key in _DIRECTION_KEYS:
+        return bool(model.preselect_directions)
+    if section in _SECTIONS_LOGGED_ONLY_IF_SET or (
+        section == "basin" and key in _LOCAL_BASIN_KEYS
+    ):
+        return value != type(model).model_fields[key].default
+    return True
+
+
+def _logged_items(section: str, model: Any) -> list[tuple[str, Any]]:
+    """Return a section's (key, value) pairs that the parameter log shows."""
+    return [
+        (key, value) for key, value in model if _is_logged(section, model, key, value)
+    ]
+
+
 class LogManager:
     """Manage the configuration and usage of multiple standard Python loggers.
 
@@ -434,6 +490,13 @@ class LogKMC(LogManager):
     ) -> None:
         """Write simulation parameter to the logger.
 
+        A parameter in ``_LOGGED_ONLY_IF_SET`` is left out while it holds the
+        value listed there (``[EventSearch] py_artn_force_backend = lammps``).
+        Experimental options are left out while they are off: the
+        [Experimental] section while none of its keys is on, the direction
+        settings while preselect_directions is off, and the local-basin keys
+        of [Basin] while they hold their defaults.
+
         Parameters
         ----------
         logger_name : str
@@ -453,15 +516,18 @@ class LogKMC(LogManager):
         )
 
         max_key_len = 0
-        for _, model in config:
+        for section, model in config:
             if model is not None:
-                for key, _ in model:
+                for key, _value in _logged_items(section, model):
                     max_key_len = max(max_key_len, len(str(key)))
 
         for section, model in config:
+            items = _logged_items(section, model) if model is not None else []
+            if section in _SECTIONS_LOGGED_ONLY_IF_SET and not items:
+                continue
             self.info(logger_name, section)
             if model is not None:
-                for key, value in model:
+                for key, value in items:
                     self.info(
                         logger_name,
                         "{}{:<{}} : {}".format(" " * indent, key, max_key_len, value),
@@ -626,13 +692,17 @@ class LogKMC(LogManager):
         ]
         self.info(logger_name, " ".join(formatted_values).rstrip())
 
-    def events_file_header(self, logger_name: str) -> None:
+    def events_file_header(
+        self, logger_name: str, preselect_directions: bool = False
+    ) -> None:
         """Write the header of the events file.
 
         Parameters
         ----------
         logger_name : str
             The logger name.
+        preselect_directions : bool
+            Whether the reverse barrier comes from the reconstructed path.
         """
         self.info(logger_name, "#Actif Events Informations File")
         self.info(logger_name, "\t #Type: The central atom's type.")
@@ -646,10 +716,16 @@ class LogKMC(LogManager):
         self.info(
             logger_name, "\t #dE forward: Energy barrier of the forward reaction (eV)."
         )
-        self.info(
-            logger_name,
-            "\t #dE backward: Energy barrier of the backward reaction (eV).",
-        )
+        if preselect_directions:
+            self.info(
+                logger_name,
+                "\t #dE backward: Reverse barrier of the reconstructed path (eV).",
+            )
+        else:
+            self.info(
+                logger_name,
+                "\t #dE backward: Energy barrier of the backward reaction (eV).",
+            )
         self.info(logger_name, "\t #dE asym: |dE forward - dE backward| (eV).")
         self.info(logger_name, "\t #k: rate of the forward reaction (ps-1)")
         self.info(
@@ -662,6 +738,10 @@ class LogKMC(LogManager):
         )
         self.info(logger_name, "\t #Refined: - T : The event has been refined.")
         self.info(logger_name, "\t #         - F : The event has not been refined.")
+        self.info(
+            logger_name,
+            "\t #         - C : The event came from the event cache, not refined.",
+        )
         self.new_line(logger_name)
 
     def events_file_step_first_line(self, logger_name: str, step: int) -> None:

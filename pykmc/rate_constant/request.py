@@ -26,6 +26,9 @@ class RateRequest:
         A prefactor known for this event (ps^-1). Its use depends on the
         strategy: the constant strategy uses it instead of `k0`, a strategy that
         computes the prefactor from the geometry may use it as backup.
+    saddle_center : int, optional
+        Atom at the saddle used to select a common region for both directions.
+        Defaults to this direction's `central_atom` when omitted.
 
     """
 
@@ -34,3 +37,4 @@ class RateRequest:
     saddle_positions: Optional[np.ndarray] = None
     central_atom: Optional[int] = None
     prefactor: Optional[float] = None
+    saddle_center: Optional[int] = None

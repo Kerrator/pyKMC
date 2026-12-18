@@ -36,6 +36,7 @@ __all__ = [
     "ErrorInfo",
     "ErrorType",
     "EventSearchOutput",
+    "SEARCH_DETAIL_FIELDS",
     "EventRefinementOutput",
     "ReconstructionOutput",
     "BasinSelectorOutput",
@@ -56,6 +57,10 @@ __all__ = [
 @dataclass
 class EventSearchOutput:
     """Store the output of a successful event search operation.
+
+    The fields from ``backend`` on are optional search details, written to the
+    log and the info file only, and None when the backend does not report them.
+    A failed search carries them in ``ErrorInfo.variables`` under the same names.
 
     Attributes
     ----------
@@ -79,6 +84,19 @@ class EventSearchOutput:
         saddle point, the key of the backward event.
     cell : Optional[np.ndarray]
         Simulation cell, if applicable.
+    e_initial, e_saddle, e_final : Optional[float]
+        Total energies, eV, of the minima after orientation and of the saddle.
+    force_calls : Optional[int]
+        Force calls up to the saddle, or up to the failure.
+    force_calls_endpoints : Optional[int]
+        Force calls after the saddle, spent on the two minima.
+    force_calls_predicted : Optional[int]
+        Of `force_calls`, those a force predictor answered; None when none was.
+    curvature : Optional[float]
+        Curvature along the unstable mode at the saddle, eV/Å².
+    mode : Optional[np.ndarray]
+        Unstable mode at the saddle, an (N, 3) unit vector in 3N space in
+        pyKMC atom order, pointing from the initial minimum to the saddle.
 
     """
 
@@ -92,6 +110,34 @@ class EventSearchOutput:
     move2_atom_index: int
     cell: Optional[np.ndarray] = None
     types: Optional[list] = None
+    backend: Optional[str] = None
+    seed: Optional[int] = None
+    e_initial: Optional[float] = None
+    e_saddle: Optional[float] = None
+    e_final: Optional[float] = None
+    force_calls: Optional[int] = None
+    force_calls_endpoints: Optional[int] = None
+    force_calls_predicted: Optional[int] = None
+    curvature: Optional[float] = None
+    mode: Optional[np.ndarray] = None
+    failure_reason: Optional[str] = None
+
+
+# Names of the optional search details on EventSearchOutput, in the order they
+# are written to the log and the info file.
+SEARCH_DETAIL_FIELDS = (
+    "backend",
+    "seed",
+    "failure_reason",
+    "e_initial",
+    "e_saddle",
+    "e_final",
+    "force_calls",
+    "force_calls_endpoints",
+    "force_calls_predicted",
+    "curvature",
+    "mode",
+)
 
 
 @dataclass
@@ -118,6 +164,18 @@ class EventRefinementOutput:
     neighbors : Optional[np.ndarray]
         Atom indices that `saddle_positions` and `min2_positions` are ordered by
         (the rcut neighbors of the central atom when the event was refined).
+    outer_atoms : Optional[np.ndarray]
+        Atom indices outside `neighbors` that the saddle displaces from the
+        initial minimum by more than `Reconstruction.saddle_disp_thr`.
+    outer_saddle_displacements : Optional[np.ndarray]
+        Minimum-image displacement, initial minimum to saddle, of each atom in
+        `outer_atoms`.
+    cache_source, cache_entry_id : Optional[str], Optional[int]
+        Source and identifier of the cache entry that served this row.
+    cache_guard_id : Optional[int]
+        Key of the endpoint comparison for this specific placement and step.
+    shell_positions : Optional[np.ndarray]
+        Positions of the `neighbors` atoms in the state the event was refined in.
     """
 
     central_atom_index: int
@@ -128,6 +186,12 @@ class EventRefinementOutput:
     num_reference_event: Optional[int] = None
     refined: Optional[str] = None
     neighbors: Optional[np.ndarray] = None
+    outer_atoms: Optional[np.ndarray] = None
+    outer_saddle_displacements: Optional[np.ndarray] = None
+    cache_source: Optional[str] = None
+    shell_positions: Optional[np.ndarray] = None
+    cache_entry_id: Optional[int] = None
+    cache_guard_id: Optional[int] = None
 
 
 @dataclass
@@ -138,6 +202,7 @@ class ReconstructionOutput:
     saddle_positions: np.ndarray
     min2_positions: np.ndarray
     min2_etot: float
+    min1_etot: Optional[float] = None
 
 
 @dataclass
@@ -244,12 +309,16 @@ class RefinementsInfo:
         Number of successful refinements.
     n_fails : dict[str, int]
         Dictionary mapping refinement failure reasons.
+    n_run : Optional[int]
+        Refinements submitted to the engine (not the rows above the refine
+        threshold, the event cache's hits or its audits).
 
     """
 
     n_attempts: int
     n_sucesses: int
     n_fails: dict[str, int]
+    n_run: Optional[int] = None
 
 
 @dataclass
@@ -316,6 +385,12 @@ class KMCLoopInfo:
     reference_event_searches_info: ReferenceEventSearchInfo = None
     valid_event_info: ReferenceValidEventsInfo = None
     refinements_info: RefinementsInfo = None
+    # Per-step counts of the event cache (pykmc.event_cache.EventCache.take_step_info)
+    event_cache_info: Optional[dict] = None
+    # One record per event search, in request order (see
+    # pykmc.info_simulation.info_event_search_records). Last, so the lines
+    # above keep their order.
+    reference_event_searches: Optional[list[dict]] = None
 
     def output_msg(self) -> str:
         """Return a YAML-formatted summary of the loop info for logging purposes.

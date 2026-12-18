@@ -1,0 +1,48 @@
+# Vacancy and <110> self-interstitial dumbbell in bcc Fe (12 x 12 x 12 cells).
+# This is the Xu benchmark cell used as fe_sia in Pub 8.
+[Control]
+initial_config = ./initial_config.xyz
+n_steps = 100
+engine = lammps
+verbosity = 1
+n_sessions = 7
+
+[Lammps]
+pair_style = eam/fs
+pair_coeff = * * ./FeP_mm.eam.fs Fe
+min_style = cg
+minimize = 1e-10 1e-12 10000 10000
+
+[AtomicEnvironment]
+style = cna/graph
+rnei = 3.46
+rcut = 6.5
+
+[EventSearch]
+style = dimer
+nsearch = 20
+emax_event = 5.0
+emin_event = 0.0
+active_volume = True
+rmov = 11.4
+rbuff = 5.6
+
+[pARTn]
+
+[RateConstant]
+style = constant
+k0 = 10.0
+T = 800.0
+
+[PSR]
+style = ira
+matching_score_thr = 0.4
+
+[IRA]
+kmax_factor = 2.0
+
+[Dimer]
+start = local
+start_radius = 3.0
+dav = True
+reuse_neighbor_list = True

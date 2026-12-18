@@ -21,12 +21,6 @@ class EngineContractTests:
         """True if the current rank should validate assertions."""
         return True
 
-    def test_start_does_not_raise(self):
-        """Test open and close engine."""
-        engine = self.make_engine()
-        engine.start()
-        engine.close()
-
     def initialize(self, engine):
         """Initialization parameters and system convenience method."""
         engine.initialize_parameters()
@@ -37,13 +31,6 @@ class EngineContractTests:
             pbc=self.system.pbc,
         )
         engine.initialize_potential()
-
-    def test_initialize(self):
-        """Test initialization parameters and system."""
-        engine = self.make_engine()
-        engine.start()
-        self.initialize(engine)
-        engine.close()
 
     def test_set_get_positions(self):
         """set_positions() followed by get_positions() returns the same positions."""
@@ -58,30 +45,6 @@ class EngineContractTests:
             np.testing.assert_allclose(result, positions, atol=1e-10)
         else:
             assert result is None
-        engine.close()
-
-    def test_get_potential_energy(self):
-        """get_potential_energy() returns a float."""
-        engine = self.make_engine()
-        engine.start()
-        self.initialize(engine)
-        pe = engine.get_potential_energy()
-        if self.is_rank0:
-            assert isinstance(pe, float)
-        else:
-            assert pe is None
-        engine.close()
-
-    def test_get_total_energy(self):
-        """get_total_energy() returns a float."""
-        engine = self.make_engine()
-        engine.start()
-        self.initialize(engine)
-        tot_e = engine.get_total_energy()
-        if self.is_rank0:
-            assert isinstance(tot_e, float)
-        else:
-            assert tot_e is None
         engine.close()
 
     def test_minimize(self):

@@ -18,6 +18,7 @@ import pytest
 from ase.geometry import find_mic
 
 from pykmc.basins.detection import DetectorThreshold
+from pykmc.basins.local_loop import LocalBasinLoop
 from pykmc.config import EventRecyclingConfig
 from pykmc.event_table import ReferenceEventTable
 from pykmc.kmc import KMC
@@ -44,6 +45,36 @@ def _ref_row(idx_ref: int, idx_backward: int, event_id: str) -> dict:
         "k_pref": 1.0,
         "dra": 1.0,
     }
+
+
+@pytest.mark.parametrize(
+    ("failed", "held", "stop"), [(10, 11, True), (11, 10, True), (30, 11, False)]
+)
+def test_held_purge_includes_shared_reverse(failed: int, held: int, stop: bool) -> None:
+    """A pending purge may relink a held row even if its ID remains.
+
+    Gap: ordinary smoke runs have no held draw with a shared reverse.
+    """
+    refs = ReferenceEventTable.__new__(ReferenceEventTable)
+    refs.table = pd.DataFrame(
+        [
+            _ref_row(a, b, str(a))
+            for a, b in [(10, 11), (11, 10), (20, 11), (30, 31), (31, 30)]
+        ]
+    )
+    before = refs.table.copy()
+    sim = LocalBasinLoop(KMC.__new__(KMC))
+    sim.config = SimpleNamespace(basin=SimpleNamespace(d_exit=1.0))
+    sim.reference_table = refs
+    sim._lives = [SimpleNamespace(num_reference_event=held)]
+    assert sim._held_references_changed([failed]) is stop
+    pd.testing.assert_frame_equal(before, refs.table)
+    deleted = refs.remove([failed])
+    if failed == 10:
+        assert 11 not in deleted
+        assert refs.table.set_index("idx_ref").at[11, "idx_backward"] == 20
+    else:
+        assert (held in deleted) is stop
 
 
 def test_detect_is_false_when_executed_ref_was_purged() -> None:
@@ -147,7 +178,9 @@ def test_run_evicts_recycled_orphan_after_prune(
         return _FakeRefinement(next(refinements))
 
     monkeypatch.setattr(sim, "minimize_system", lambda: None)
-    monkeypatch.setattr(sim, "execute_event_searches", lambda atoms: _FakeEventSearch())
+    monkeypatch.setattr(
+        sim, "execute_event_searches", lambda atoms: _FakeEventSearch(atoms)
+    )
     monkeypatch.setattr(sim, "add_reference_events", lambda results: [])
     monkeypatch.setattr(sim, "execute_refinements", _refine)
     monkeypatch.setattr(sim, "_select_event", _select_atom([b, a, d]))

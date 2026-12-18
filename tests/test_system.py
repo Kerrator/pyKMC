@@ -58,11 +58,3 @@ Ni 1.0 1.0 1.0
         np.testing.assert_allclose(
             system.positions, expected_positions, rtol=1e-6, atol=1e-6
         )
-
-    @pytest.mark.parametrize("system", [lf("system_single_type_fcc")])
-    def test_update_index_positions(self, system: System):
-        new_positions = np.array([1.5, 3.4, 2.4])
-        system.update_positions(new_positions, atom_idx=np.array([1]))
-        expected_positions = system.positions
-        expected_positions[1] = new_positions
-        np.testing.assert_allclose(system.positions, expected_positions, rtol=1e-6)

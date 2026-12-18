@@ -1,0 +1,311 @@
+"""Force queries for one dimer search on its private serial LAMMPS engine."""
+
+from __future__ import annotations
+
+import ctypes
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING, Any, Optional
+
+import numpy as np
+from ase.cell import Cell
+
+from ..dimer import _minimum_image, _wrap
+
+if TYPE_CHECKING:
+    from .lammps import LammpsEngine
+
+ForceQuery = Callable[[np.ndarray], tuple[float, np.ndarray]]
+_NEIGHBOR_SKIN = 0.5  # Å
+#: Force check of the Rust backend against LAMMPS: largest energy difference per
+#: atom of the evaluated system (eV) and largest force component difference on
+#: the movable atoms (eV/Å).
+RUST_CHECK_ENERGY_PER_ATOM = 1e-8
+RUST_CHECK_FORCE = 1e-6
+
+
+class _EAMForceEvaluator:
+    """Evaluate prescribed positions on the private serial engine for one search."""
+
+    def __init__(self, engine: LammpsEngine, cell: Cell, pbc: np.ndarray) -> None:
+        self.engine = engine
+        self.cell = np.asarray(cell)
+        self.pbc = pbc
+        self.fixed_axes = None if pbc.all() else np.linalg.inv(self.cell)[:, ~pbc]
+        self.previous: np.ndarray | None = None
+
+    def __call__(self, positions: np.ndarray) -> tuple[float, np.ndarray]:
+        """Return the fresh EAM potential energy and forces at this geometry."""
+        engine = self.engine
+        delta = None if self.previous is None else positions - self.previous
+        small_step = delta is not None and np.max(np.abs(delta)) <= _NEIGHBOR_SKIN / 2
+        if small_step and self.fixed_axes is not None:
+            # Let full setup detect a lost atom immediately at a fixed face.
+            fixed = positions @ self.fixed_axes
+            small_step = np.all((fixed >= 0) & (fixed < 1))
+        if small_step:
+            # With dt = 1 in metal units, nve/noforce translates every atom by
+            # its prescribed increment. Verlet updates ghosts and checks the
+            # accumulated displacement against half the skin before computing
+            # the EAM energy and forces. Scattering x and skipping setup would
+            # bypass this part of the integration loop.
+            velocity = np.ascontiguousarray(
+                engine._positions_to_lammps(delta), dtype=np.float64
+            )
+            engine.lmp.scatter_atoms(
+                "v", 1, 3, velocity.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+            )
+            engine.command("run 1 pre no post no")
+            values = engine.lmp.get_thermo("pe"), engine._gather_forces()
+        else:
+            # A new search may change the frozen group. Use full setup for it
+            # and for large jumps, including a change of periodic image.
+            values = engine.get_energy_and_forces(_wrap(positions, self.cell, self.pbc))
+        # The minimizer can update its positions in place between calls.
+        self.previous = positions.copy()
+        return values
+
+
+def configure_neighbor_reuse(engine: LammpsEngine) -> None:
+    """Configure Verlet updates on the worker's private EAM instance."""
+    engine.command(f"neighbor {_NEIGHBOR_SKIN} bin")
+    engine.command("neigh_modify delay 0 every 1 check yes")
+    engine.command("thermo_style custom step pe")
+    engine.command("timestep 1")
+    engine.command("fix f_dimer_displace all nve/noforce")
+
+
+def _interaction_bound(engine: LammpsEngine, reuse: bool) -> float | None:
+    """Read an upper bound in Å for the largest active pair cutoff."""
+    comm = engine.comm
+    if comm is not None and comm.Get_size() == 1:
+        comm = None
+    leader = comm is None or comm.Get_rank() == 0
+    directory = None
+    path = None
+    bound = None
+    try:
+        if leader:
+            # A missing report disables the bound for all ranks.
+            try:
+                directory = TemporaryDirectory()
+                path = str(Path(directory.name) / "communication")
+            except OSError:
+                pass
+        path = comm.bcast(path, root=0) if comm is not None else path
+        if path is not None:
+            # All ranks run the same command; LAMMPS writes only on rank zero.
+            success = True
+            try:
+                engine.command(f'info communication out overwrite "{path}"')
+            except OSError:
+                success = False
+            if comm is not None:
+                success = all(comm.allgather(success))
+            if leader and success:
+                bound = _read_interaction_bound(Path(path), reuse)
+    finally:
+        if directory is not None:
+            try:
+                directory.cleanup()
+            except OSError:
+                bound = None
+    return comm.bcast(bound, root=0) if comm is not None else bound
+
+
+def _read_interaction_bound(path: Path, reuse: bool) -> float | None:
+    """Read the interaction bound from the communication report, on rank zero."""
+    try:
+        for line in path.read_text().splitlines():
+            if line.startswith("Communication cutoff = "):
+                limit = float(line.split("=")[1])
+                # The communication cutoff includes at least the pair cutoff
+                # and skin. Subtract only a skin this worker set itself.
+                if reuse:
+                    limit -= _NEIGHBOR_SKIN
+                if np.isfinite(limit) and limit > 0:
+                    # Older LAMMPS reports can round to six significant digits.
+                    return limit + 1e-5 * (limit + _NEIGHBOR_SKIN)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _crop_selection(
+    start: np.ndarray,
+    movable: np.ndarray,
+    center: np.ndarray,
+    lattice: np.ndarray,
+    pbc: np.ndarray,
+    cutoff: float,
+) -> tuple[np.ndarray, Callable[[np.ndarray], bool]] | None:
+    """Return kept atom indices and a reach check, or None if a crop saves little."""
+
+    def radii(x: np.ndarray) -> np.ndarray:
+        return np.linalg.norm(_minimum_image(x - center, lattice, pbc), axis=1)
+
+    distance = radii(start)
+    # The 0.5 margin lets atoms move a little outward before the full system is used.
+    max_reach = float(distance[movable].max()) + 0.5
+    # The embedding force needs the neighbors of each movable atom's
+    # neighbors. Keep both shells around every position a movable atom may reach.
+    kept = np.flatnonzero(distance <= np.nextafter(max_reach + 2 * cutoff, np.inf))
+    # A nearly full crop adds mapping and checking work and saves little.
+    if len(kept) > 0.9 * len(start):
+        return None
+
+    def within_reach(positions: np.ndarray) -> bool:
+        return bool(np.all(radii(positions) <= max_reach))
+
+    return kept, within_reach
+
+
+class LeftActiveVolume(Exception):
+    """A movable atom crossed the local system's margin."""
+
+
+def read_force_cutoff(engine: LammpsEngine, species: Sequence[str]) -> float:
+    """Measure the largest force cutoff in Å with zero neighbor skin.
+
+    Supply a started, empty engine. The probe places one atom per species
+    3 Å apart in a 40 Å periodic cube, then clears the system. A missing
+    cutoff raises RuntimeError.
+    """
+    positions = np.full((len(species), 3), 3.0)
+    positions[:, 0] += 3.0 * np.arange(len(species))
+    engine.initialize_system(
+        list(species), positions, Cell(40.0 * np.eye(3)), (True,) * 3, species=species
+    )
+    engine.initialize_potential()
+    engine.command("neighbor 0.0 bin")
+    engine.command("run 0 post no")
+    cutoff = _interaction_bound(engine, reuse=False)
+    engine.command("clear")
+    engine.initialize_parameters()
+    if cutoff is None:
+        raise RuntimeError("local_system: LAMMPS did not report the force cutoff")
+    return cutoff
+
+
+def local_system_atoms(
+    positions: np.ndarray,
+    cell: np.ndarray,
+    pbc: np.ndarray,
+    movable: np.ndarray,
+    centre: np.ndarray,
+    margin: float,
+    cutoff: float,
+) -> tuple[np.ndarray, float]:
+    """Return the (N,) local mask and maximum movable radius in Å.
+
+    Measure from ``centre`` by minimum image. The radius includes ``margin``
+    beyond the farthest movable atom. Keep two more force cutoffs for the
+    EAM neighbors of each neighbor.
+    """
+    from ..region import CoreShellParams, RegionStrategy
+    from ..utils.geometry import minimum_image
+
+    _, radii = minimum_image(positions[movable] - centre, cell, pbc)
+    reach = float(np.max(radii, initial=0.0)) + margin
+    region = RegionStrategy.create(
+        "core_shell",
+        config=CoreShellParams(
+            center=centre, core_radius=reach, shell_thickness=2 * cutoff
+        ),
+    )
+    return region.contains(positions, cell, pbc), reach
+
+
+def local_system_query(
+    evaluate: ForceQuery,
+    movable: np.ndarray,
+    centre: np.ndarray,
+    reach: float | None,
+    cell: np.ndarray,
+    pbc: np.ndarray,
+) -> ForceQuery:
+    """Return forces in local atom order and energies relative to the first call.
+
+    Evaluate the starting geometry first. A movable atom beyond ``reach``
+    in Å from ``centre`` by minimum image raises :class:`LeftActiveVolume`.
+    Use None for an unrestricted full cell.
+    """
+    from ..utils.geometry import minimum_image
+
+    mobile = np.flatnonzero(movable)
+    start_energy = None
+
+    def query(positions: np.ndarray) -> tuple[float, np.ndarray]:
+        nonlocal start_energy
+        if reach is not None:
+            _, radii = minimum_image(positions[mobile] - centre, cell, pbc)
+            if np.max(radii, initial=0.0) > reach:
+                raise LeftActiveVolume
+        energy, forces = evaluate(positions)
+        if start_energy is None:
+            start_energy = energy
+        return energy - start_energy, forces
+
+    return query
+
+
+def dimer_force_query(
+    engine: LammpsEngine, cell: Cell, pbc: np.ndarray, reuse: bool
+) -> ForceQuery:
+    """Create a query in full pyKMC atom order for the lifetime of one search."""
+    return (
+        _EAMForceEvaluator(engine, cell, pbc) if reuse else engine.get_energy_and_forces
+    )
+
+
+def rust_evaluator(
+    lammps_config: Any,
+    cell: np.ndarray,
+    pbc: np.ndarray,
+    types: Sequence[str] | np.ndarray,
+    movable: np.ndarray,
+    species: Sequence[str],
+) -> tuple[Any, Optional[str]]:
+    """Return (Rust EAM evaluator, None) or (None, reason) on setup failure.
+
+    Forces cover the movable atoms. The periodic orthorhombic cell must
+    accommodate the cutoff plus skin within half its shortest length.
+    """
+    from .rust_eam import FixedBackgroundEAM
+
+    try:
+        evaluator = FixedBackgroundEAM.from_config(
+            lammps_config, cell, pbc, types, movable, species=list(species)
+        )
+    except (OSError, RuntimeError, ValueError) as err:
+        return None, f"{type(err).__name__}: {err}"
+    return evaluator, None
+
+
+def rust_force_mismatch(
+    rust: ForceQuery,
+    lammps: tuple[float, np.ndarray],
+    positions: np.ndarray,
+    movable: np.ndarray,
+) -> tuple[Optional[str], float, float]:
+    """Return a mismatch reason or None and the absolute energy and force errors.
+
+    Energy in eV is checked against the per-atom limit times the atom
+    count. The force error is the largest movable component error in eV/Å.
+    """
+    energy, forces = rust(positions)
+    reference_energy, reference_forces = lammps
+    d_energy = abs(float(energy) - float(reference_energy))
+    d_force = float(
+        np.max(np.abs(forces[movable] - reference_forces[movable]), initial=0.0)
+    )
+    limit = RUST_CHECK_ENERGY_PER_ATOM * len(positions)
+    if not (d_energy <= limit and d_force <= RUST_CHECK_FORCE):
+        return (
+            f"Rust and LAMMPS differ by {d_energy:.3g} eV (limit {limit:.3g}) and "
+            f"{d_force:.3g} eV/A (limit {RUST_CHECK_FORCE:g})",
+            d_energy,
+            d_force,
+        )
+    return None, d_energy, d_force

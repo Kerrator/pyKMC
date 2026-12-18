@@ -1,0 +1,12 @@
+[package]
+name = "pykmc-chemgp-predictor"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+chemgp-core = { git = "https://github.com/lode-org/ChemGP", rev = "352b290274d377875a7cc8de44d70d86d456fd48" }

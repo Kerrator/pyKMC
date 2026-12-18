@@ -11,7 +11,10 @@ from pykmc import (
     Reconstruction,
 )
 from functools import partial
+import random
+from typing import TYPE_CHECKING
 from .result import (
+    Err,
     EventSearchOutput,
     KMCLoopInfo,
     ErrorInfo,
@@ -24,17 +27,22 @@ from .result import (
     EventRefinementOutput,
     ReconstructionOutput,
 )
+import ase.geometry
 import numpy as np
 from ase.io import write
+from ase.io.trajectory import Trajectory
 from ase import Atoms
 from .algorithms import rejection_free
 from .rng import resolve_seed, step_rng
 import sys
 import pandas as pd
 import pickle
+from scipy.spatial import cKDTree
 from .initializer import Initializer
 from .info_simulation import (
+    event_search_log_line,
     info_atomic_environments,
+    info_event_search_records,
     info_reference_event_searches,
     info_is_valid_reference_events,
     info_refinements,
@@ -42,15 +50,32 @@ from .info_simulation import (
     info_basin_events,
 )
 from .eventsearch import EventSearch
-from .refinement import Refinement
+from .refinement import (
+    Refinement,
+    is_adaptive_cache,
+    map_reference_event,
+    refine_seed_stream,
+)
 from .log import Colors
 import time
-from .utils import per_atom_displacement
+from .utils import compute_delr, per_atom_displacement
 import copy
 from .basins.detection import DetectorThreshold
 from .basins import BasinsGenericEvents
-from .event_recycling import DistanceRecycling, Recycling
+from .event_recycling import (
+    DistanceRecycling,
+    Recycling,
+    ShellDisplacementRecycling,
+)
 from .bias import Bias
+from .experimental import in_use as experiments_in_use
+from .experimental import step_hooks
+from .step_hooks import HookChain
+
+if TYPE_CHECKING:
+    from .adaptive_cache import AdaptiveCache
+    from .direction_selection import Decision
+    from .event_cache import EventCache
 
 
 # NOTE can maybe reimplment tries if empty catalog
@@ -87,8 +112,17 @@ class KMC:
 
     """
 
+    # No experimental hooks unless __init__ installs some.
+    hooks = HookChain([])
+
     def __init__(self, config: Config) -> None:
         self.config = config
+        if self.config.control.seed is not None:
+            random.seed(self.config.control.seed)
+            np.random.seed(self.config.control.seed)
+        # The Python ARTn refiner's seeds: a child of the run seed that draws nothing
+        # from the run-wide stream above.
+        self.refine_seeds = refine_seed_stream(self.config.control.seed)
         self.loggers = None
         self.system = None
         self.manager = None
@@ -96,6 +130,7 @@ class KMC:
         self.neighbors_list = None
         self.atomic_environment = None
         self.rate_constant = None
+        self.event_search: EventSearch | None = None
         self.reference_table = None
         self.visited_environments = None
         self.total_energy = None
@@ -106,6 +141,11 @@ class KMC:
         # Seed of the run (resolved in `run()`) and generator of the current step
         self.seed: int | None = None
         self.rng: np.random.Generator | None = None
+        # Built in run() once the cell is known, if [EventCache] enabled.
+        self.event_cache: EventCache | AdaptiveCache | None = None
+        # Hooks of the experimental features turned on; none by default.
+        self.hooks = HookChain(step_hooks(config))
+        self.hooks.attach(self)
         # The recycler decides what to carry over between KMC steps at
         # end-of-step; with no recycler the active table is cleared each
         # step (same observable behavior as prior releases).
@@ -115,6 +155,10 @@ class KMC:
                 self.recycler = DistanceRecycling(
                     movement_thr=self.config.eventrecycling.movement_thr,
                     distance_thr=self.config.eventrecycling.distance_thr,
+                )
+            elif self.config.eventrecycling.style == "shell_displacement":
+                self.recycler = ShellDisplacementRecycling(
+                    shell_thr=self.config.eventrecycling.shell_thr,
                 )
 
     def run(self) -> None:
@@ -156,6 +200,44 @@ class KMC:
             if self.config.frozen_atoms is not None
             else None
         )
+        if (
+            self.config.eventcache.enabled
+            and self.config.eventcache.strategy != "direct"
+        ):
+            from .adaptive_cache import AdaptiveCache
+
+            self.event_cache = AdaptiveCache(
+                self.config, self.system.cell, self.system.pbc
+            )
+        elif self.config.eventcache.enabled:
+            from .event_cache import EventCache
+
+            self.event_cache = EventCache(
+                self.config.eventcache,
+                self.config.reconstruction.saddle_disp_thr,
+                self.system.cell,
+                self.system.pbc,
+                self.config.atomicenvironment.rcut,
+            )
+        if self.config.eventcache.enabled:
+            options = self.config.eventcache
+            self.loggers.info("log", f"Event cache strategy = {options.strategy}")
+            if (
+                options.strategy == "direct"
+                and "strategy" not in options.model_fields_set
+            ):
+                message = (
+                    "[EventCache] strategy omitted. Direct reuse is active and can "
+                    "supply stored barriers. Set strategy explicitly to confirm this choice."
+                )
+                self.loggers.warning("log", message)
+                print(f"WARNING {message}", file=sys.stderr)
+        experiments = experiments_in_use(self.config)
+        if experiments:
+            self.loggers.warning(
+                "log", "Experimental features active: " + ", ".join(experiments)
+            )
+        self.hooks.setup()
         # Set new positions to all sessions/engine :
         self.manager.broadcast("set_positions", positions=self.system.positions)
 
@@ -186,6 +268,8 @@ class KMC:
         # LOOP KMC PARAMETERS
         nkmc_steps = self.config.control.n_steps
         last_step += 1
+        if is_adaptive_cache(self.event_cache):
+            self.event_cache.step = int(last_step)
         nsearch = self.config.eventsearch.nsearch
 
         # Build the persistent active event table once, with the recycler
@@ -195,6 +279,8 @@ class KMC:
         )
 
         # KMC LOOP
+        # Set when a hook refuses a step: that step did not complete.
+        refused = False
         for step in range(last_step, nkmc_steps + last_step):
             start_real = time.time()
             self.rng = step_rng(self.seed, step)
@@ -227,6 +313,9 @@ class KMC:
 
             ##=>Perform event search on each atom in central_atom_research_list
             event_search = self.execute_event_searches(central_atom_research_list)
+            event_search_records = self.log_event_searches(
+                central_atom_research_list, event_search.results
+            )
 
             # == ADD NEW GENERIC EVENTS TO REFERENCE EVENT TABLE ==
             ##=>Check if the event is valid, ie if not already present and has a valid energy barrier if yes add it to the reference table
@@ -241,6 +330,13 @@ class KMC:
                     and r.move2_atom_index not in inactive_set
                 ]
             results_is_valid_events = self.add_reference_events(search_results)
+            if (
+                self.event_cache is not None
+                and not is_adaptive_cache(self.event_cache)
+                and self.event_cache.search
+            ):
+                # The refinement stores each at its own move atom.
+                self.event_cache.searched = search_results
 
             ##=>Close simulation if no events in the reference table
             if len(self.reference_table.table) == 0:
@@ -272,15 +368,20 @@ class KMC:
             self.add_active_events(refinement.get_successes_results())
             active_table = self.active_table
 
-            active_table.remove_duplicates(
-                self.system.cell, self.neighbors_list
-            )  # To be sure
-            self.loggers.info(
-                "log",
-                "\t :=> {} active events after removing duplicates.".format(
-                    len(active_table.table)
-                ),
-            )
+            self.hooks.before_selection(total_time)
+            if self.config.reconstruction.preselect_directions:
+                # Local duplicate removal can discard a distinct outer saddle
+                # or the valid copy of a placement before either is checked.
+                decision = self._select_direction(active_table)
+            else:
+                active_table.remove_duplicates(self.system.cell, self.neighbors_list)
+                self.loggers.info(
+                    "log",
+                    "\t :=> {} active events after removing duplicates.".format(
+                        len(active_table.table)
+                    ),
+                )
+                decision = self.reconstruction(active_table)
 
             # == Update System ==
             (
@@ -290,7 +391,10 @@ class KMC:
                 idx_selected_event,
                 err_reference,
                 err_ae,
-            ) = self.reconstruction(active_table)
+            ) = decision
+            if self.hooks.stopped():
+                refused = True
+                break
             events_info = info_active_events(
                 self.system.types, self.reference_table, active_table
             )
@@ -303,6 +407,9 @@ class KMC:
                     "\t :=> Removing reference event from which reconstruction failed.",
                 )
                 removed_refs = self.reference_table.remove(list(set(err_reference)))
+                if self.event_cache is not None:
+                    self.event_cache.purge(removed_refs)
+                self.hooks.purge(removed_refs)
                 self.loggers.info(
                     "log",
                     "\t :=> Removing topology from known environments from which reconstruction failed.",
@@ -325,13 +432,37 @@ class KMC:
             if self.config.control.recycle:
                 self._pre_exec_positions = self.system.positions.copy()
                 # IF selected event shows we are in a basin
-            if self.config.control.basin and detector.detect(
-                active_table.table.iloc[idx_selected_event],
-                self.reference_table.table,
-                self.config.basin.energy_thr,
-                True,
-            ):
+            triggered = bool(
+                self.config.control.basin
+                and self.hooks.basin_detection_allowed()
+                and detector.detect(
+                    active_table.table.iloc[idx_selected_event],
+                    self.reference_table.table,
+                    self.config.basin.energy_thr,
+                    True,
+                )
+            )
+            hooked_dt = self.hooks.basin_step(
+                step,
+                total_time,
+                delta_t,
+                (idx_selected_event, result_reconstruction, active_table),
+                triggered,
+            )
+            if hooked_dt is not None:
+                # A hook moved the system through a basin. Recycling and the
+                # reverse cache stay off, as on the loop's own basin step.
+                delta_t = hooked_dt
+                prune_detach_recycler = True
+                if self.event_cache is not None and self.event_cache.reverse:
+                    self.event_cache.reverse_not_stored("basin")
+            elif triggered:
                 self.loggers.info("log", "\t :=> System is in a Basin.")
+                self.hooks.basin_observed(
+                    step,
+                    active_table.table.iloc[idx_selected_event],
+                    result_reconstruction,
+                )
                 self.loggers.info("log", "\t :=> Exploring the Basin.")
                 # get basin info/explore
                 basin = BasinsGenericEvents(
@@ -342,11 +473,16 @@ class KMC:
                     rate_constant=self.rate_constant,
                     loggers=self.loggers,
                     rng=self.rng,
+                    refine_seeds=self.refine_seeds,
+                )
+                self.hooks.basin_built(
+                    basin, active_table.table.iloc[idx_selected_event]
                 )
                 self.system.update_positions(
                     result_reconstruction.ok_value().min1_positions
                 )
                 result_basin = basin.execute(self.system)
+                self.hooks.basin_executed(basin, step, result_basin)
                 if result_basin.is_ok():  # Basin did no fail
                     # move system to a state connected to the exit_state
                     self.system.update_positions(
@@ -381,6 +517,7 @@ class KMC:
                         )
                         delta_t = result_basin.ok_value().t_exit
                         ktot = result_basin.ok_value().k_tot
+                        self._record_adaptive_draw(active_table, idx_selected_event)
                         idx_selected_event = 0
                         active_table.table = tmp_active_table.table
 
@@ -424,20 +561,44 @@ class KMC:
                     basin.connectivity_table.save(
                         "basin_connectivity_" + str(step) + ".pickle"
                     )
+                    self.hooks.basin_saved(basin, step)
                 # Basin super-event spans many atoms; recycling is deferred (the
                 # prune below runs with the recycler detached).
                 prune_detach_recycler = True
+                if (
+                    self.event_cache is not None
+                    and not is_adaptive_cache(self.event_cache)
+                    and self.event_cache.reverse
+                ):
+                    self.event_cache.reverse_not_stored("basin")
             else:
+                initial_energy = self.total_energy
                 self.system.update_positions(
                     result_reconstruction.ok_value().min2_positions
                 )
                 self.total_energy = result_reconstruction.ok_value().min2_etot
                 prune_detach_recycler = False
+                if (
+                    self.event_cache is not None
+                    and not is_adaptive_cache(self.event_cache)
+                    and self.event_cache.reverse
+                ):
+                    self._store_reverse_event(
+                        active_table.table.loc[idx_selected_event],
+                        step_start_positions,
+                        initial_energy,
+                    )
+            if self.hooks.stopped():
+                refused = True
+                break
             total_time += delta_t * 10**-12  # time is in seconds
 
             # Atomic displacements since the previous step
             step_disp = per_atom_displacement(
-                step_start_positions, self.system.positions, self.system.cell
+                step_start_positions,
+                self.system.positions,
+                self.system.cell,
+                self.system.pbc,
             )
             moved = step_disp > self.config.control.disp_thr
 
@@ -456,12 +617,17 @@ class KMC:
                 results_is_valid_events
             )
             refinements_info = self.get_info_refinements(refinement.results)
+            refinements_info.n_run = refinement.n_run
             kmc_loop_info = KMCLoopInfo(
                 step=step,
                 atomic_environment_info=atomic_environment_info,
                 reference_event_searches_info=reference_event_searches_info,
                 valid_event_info=is_valid_events_info,
                 refinements_info=refinements_info,
+                event_cache_info=self._cache_step_info(
+                    active_table, idx_selected_event
+                ),
+                reference_event_searches=event_search_records,
             )
             self.loggers.info("info", kmc_loop_info.output_msg())
 
@@ -583,7 +749,15 @@ class KMC:
                     ),
                 )
                 self._close()
-        self._save_restart_file(step, total_time)
+        if refused:
+            # A restart file would name the refused step as completed.
+            self.loggers.error(
+                "log",
+                f":=> Run stopped at step {step} by a refused step; "
+                "no restart file written.",
+            )
+        else:
+            self._save_restart_file(step, total_time)
         self._close()
 
     def get_new_environments(self) -> list[str]:
@@ -665,14 +839,47 @@ class KMC:
         Returns
         -------
         EventSearch
-            The EventSearch class containing results of the event searches.
+            The completed batch, retaining its results and centering cell for later use.
 
         """
-        event_search = EventSearch(
-            self.config, self.system, self.manager, self.loggers, rng=self.rng
+        self.event_search.execute(
+            central_atom_research_list, self.system, self.manager, self.loggers
         )
-        event_search.execute(central_atom_research_list)
-        return event_search
+        # execute replaces the result list and cell on each call. Keep this
+        # batch's references while sharing the configured strategy.
+        return copy.copy(self.event_search)
+
+    def log_event_searches(
+        self,
+        central_atoms: list[int],
+        results: list[Result[EventSearchOutput, ErrorInfo]],
+    ) -> list[dict]:
+        """Write one log line per event search and return the searches' records.
+
+        The lines are written at debug level, so only with verbosity 2. The
+        records go to the info file at the end of the step. With verbosity 0
+        the info file is not written, so no record is built.
+
+        Parameters
+        ----------
+        central_atoms : list[int]
+            Central atom of each search, in request order.
+        results : list[Result[EventSearchOutput, ErrorInfo]]
+            Result of each search, in the same order.
+
+        Returns
+        -------
+        list[dict]
+            One record per search (see
+            :func:`pykmc.info_simulation.info_event_search_records`).
+
+        """
+        if self.config.control.verbosity == 0:
+            return []
+        records = info_event_search_records(central_atoms, results)
+        for record in records:
+            self.loggers.debug("log", event_search_log_line(record))
+        return records
 
     def add_reference_events(
         self, events: list[EventSearchOutput]
@@ -728,6 +935,8 @@ class KMC:
             self.neighbors_list,
             self.atomic_environment,
             self.manager,
+            refine_seeds=self.refine_seeds,
+            event_cache=self.event_cache,
             rng=self.rng,
         )
         # refinement.execute(df_reference_events, self.potential_energy)
@@ -737,13 +946,13 @@ class KMC:
         return refinement
 
     def add_active_events(
-        self, events: list[EventRefinementOutput]
+        self, events: EventRefinementOutput | list[EventRefinementOutput]
     ) -> ActiveEventTable:
         """Create a new ActiveEventTable, add active events and return it.
 
         Parameters
         ----------
-        events : list[RefinementsInfo]
+        events : EventRefinementOutput or list[EventRefinementOutput]
             List of events to be added.
 
         Returns
@@ -755,7 +964,22 @@ class KMC:
         # Extend the persistent active table (initialised once in `run()`).
         # Any rows surviving from the previous step are already present and
         # are not re-added because Refinement skipped them via existing_pairs.
+        first = len(self.active_table.table)
         self.active_table.add_events(events, self.reference_table)
+        if self.event_cache is not None:
+            added = [events] if isinstance(events, EventRefinementOutput) else events
+            sources = [event.cache_source for event in added]
+            if any(sources) or is_adaptive_cache(self.event_cache):
+                table = self.active_table.table
+                rows = table.index[first:]
+                if is_adaptive_cache(self.event_cache):
+                    table.loc[rows, "cache_guard_id"] = pd.array(
+                        [event.cache_guard_id for event in added], dtype="Int64"
+                    )
+                table.loc[rows, "cache_source"] = sources
+                table.loc[rows, "cache_entry_id"] = pd.array(
+                    [event.cache_entry_id for event in added], dtype="Int64"
+                )
         return self.active_table
 
     def _select_event(
@@ -799,6 +1023,25 @@ class KMC:
             )
         return idx_selected_event, delta_t, ktot
 
+    def _select_direction(self, active_table: ActiveEventTable) -> "Decision":
+        """Reconstruct every placement, draw once and execute that very path."""
+        from .direction_selection import DirectionInputs, select_direction
+
+        if self.system is None or self.loggers is None:
+            raise RuntimeError("Initialize KMC before directional selection")
+        loggers = self.loggers
+        return select_direction(
+            active_table,
+            DirectionInputs(
+                reconstruct=self._reconstruction_active_event,
+                select=self._select_event,
+                system=self.system,
+                energy=self.total_energy,
+                limits=self.config.reconstruction,
+                log=lambda message: loggers.info("log", message),
+            ),
+        )
+
     def reconstruction(
         self, active_table: ActiveEventTable
     ) -> tuple[
@@ -806,12 +1049,23 @@ class KMC:
     ]:
         """Select and reconstruct an event, removing the events that fail."""
         # TODO make a Result
+        picked = self.hooks.select(active_table)
+        if picked is not None:
+            return picked
 
         err_reference = []
         err_ae = []
         while len(active_table.table) > 0:
             ##=>Select event
             idx_selected_event, delta_t, ktot = self._select_event(active_table)
+            if not (np.isfinite(ktot) and ktot > 0 and np.isfinite(delta_t)):
+                # Only zero or vanishing rates are left, e.g. after a rejection.
+                self._log_adaptive_withdrawals()
+                self.loggers.error(
+                    "log",
+                    f"No finite clock: total rate {ktot}, time increment {delta_t}.",
+                )
+                self._close()
             ##=>Reconstruct event
             self.loggers.info("log", "\t :=> Event Reconstruction")
             result_reconstruction = self._reconstruction_active_event(
@@ -819,35 +1073,12 @@ class KMC:
             )
             if result_reconstruction.is_ok():
                 break
-            else:
-                num_ref_event = active_table.table.loc[idx_selected_event].at[
-                    "num_reference_event"
-                ]
-                self.loggers.info(
-                    "log",
-                    "\t :=> Reconstruction fails (reference event {}) :  {}".format(
-                        num_ref_event, result_reconstruction.err_value().message
-                    ),
-                )
-                event_ids = self.reference_table.table[
-                    self.reference_table.table["idx_ref"] == num_ref_event
-                ]["event_id"].values
-                if len(event_ids) > 0:
-                    err_reference.append(num_ref_event)
-                    err_ae.append(event_ids[0])
-                else:
-                    # Defensive: the row's reference is already gone (orphans are
-                    # evicted in run), so there is nothing more to purge.
-                    self.loggers.info(
-                        "log",
-                        "\t :=> Reference event {} already purged.".format(
-                            num_ref_event
-                        ),
-                    )
-
-                self.loggers.info("log", "\t :=> Removing active event.")
-                active_table.remove(idx_selected_event)
+            self._discard_failed_active(
+                active_table,
+                (idx_selected_event, result_reconstruction, err_reference, err_ae),
+            )
         else:
+            self._log_adaptive_withdrawals()
             self.loggers.error("log", "All event reconstuctions failed.")
             self._close()
         return (
@@ -859,9 +1090,134 @@ class KMC:
             err_ae,
         )
 
+    def _record_adaptive_draw(
+        self, active_table: ActiveEventTable, selected: int | None
+    ) -> None:
+        """Let an adaptive cache save the step's warm rows before a table change.
+
+        ``selected`` is the drawn row, or None when a held basin fired.
+        """
+        if is_adaptive_cache(self.event_cache):
+            self.event_cache.record_draw(active_table.table, selected)
+
+    def _cache_step_info(
+        self, active_table: ActiveEventTable, selected: int
+    ) -> dict | None:
+        """Record which fresh warm rows survived deduplication and which was drawn."""
+        cache = self.event_cache
+        if cache is None:
+            return None
+        adaptive = is_adaptive_cache(cache)
+        rows = cache.record_draw(active_table.table, selected) if adaptive else None
+        info = cache.take_step_info()
+        if adaptive:
+            info["adaptive_rows"] = rows
+        else:
+            info["strategy"] = "direct"
+        return info
+
+    def _log_adaptive_withdrawals(self) -> None:
+        """Preserve the suspect range even when the normal step report cannot be written."""
+        cache = self.event_cache
+        if is_adaptive_cache(cache) and (
+            cache.alerts or cache.suspect_since is not None
+        ):
+            self.loggers.error(
+                "log",
+                f"Adaptive cache step {cache.step}, suspect_since_step={cache.suspect_since}, "
+                f"adaptive_alerts={cache.alerts}",
+            )
+
+    def _discard_failed_active(
+        self,
+        active_table: ActiveEventTable,
+        failed: tuple[int, Err[ErrorInfo], list, list],
+    ) -> None:
+        """Drop a failed placement and schedule only reference failures for purge."""
+        idx, result, err_reference, err_ae = failed
+        error = result.err_value()
+        # Neither an exterior mismatch nor a non-finite relaxation says the
+        # template is wrong, so only this placement is dropped.
+        placement_only = error.type in (
+            ErrorType.RECONSTRUCTION_INVALID_PLACEMENT,
+            ErrorType.RECONSTRUCTION_NON_FINITE,
+        )
+        row = active_table.table.loc[idx]
+        num_ref_event = row.at["num_reference_event"]
+        if self.event_cache is not None and (
+            row.at["refined"] == "C" or is_adaptive_cache(self.event_cache)
+        ):
+            self.event_cache.execution_failed(
+                num_ref_event,
+                row.get("cache_source"),
+                row.get("cache_entry_id"),
+            )
+        self.loggers.info(
+            "log",
+            "\t :=> Reconstruction fails (reference event {}) :  {}".format(
+                num_ref_event, error.message
+            ),
+        )
+        if is_adaptive_cache(self.event_cache):
+            # Preview the actual purge, including shared backward rows and
+            # earlier failures this step. The live catalogue must stay intact
+            # until the selected event has been accounted for.
+            preview = copy.copy(self.reference_table)
+            preview.table = self.reference_table.table.copy()
+            pending = set(err_reference)
+            if not placement_only:
+                pending.add(num_ref_event)
+            retired = preview.remove(list(pending)) if pending else set()
+            # execution_failed withdrew this cache entry even when its
+            # catalogue reference and linked reverse remain valid.
+            retired.add(int(num_ref_event))
+            for ref in sorted(retired):
+                if ref in self.event_cache.entries:
+                    self.event_cache.invalidate(ref, None, "linked execution")
+            table = active_table.table
+            if (
+                "cache_source" in table
+                and (
+                    table["num_reference_event"].isin(retired)
+                    & (table["cache_source"] == "adaptive")
+                ).any()
+            ):
+                self._log_adaptive_withdrawals()
+                message = (
+                    f"Reconstruction withdrew references {sorted(retired)} with adaptive "
+                    "results in the active table. Stopping before another draw."
+                )
+                self.loggers.error("log", message)
+                raise RuntimeError(message)
+        self.loggers.info("log", "\t :=> Removing active event.")
+        active_table.remove(idx)
+        if placement_only:
+            # The exterior rules out only this placement. Its template
+            # and the linked reverse can still apply at other sites.
+            return
+        event_ids = self.reference_table.table[
+            self.reference_table.table["idx_ref"] == num_ref_event
+        ]["event_id"].values
+        if len(event_ids) > 0:
+            err_reference.append(num_ref_event)
+            err_ae.append(event_ids[0])
+        else:
+            # Defensive: the row's reference is already gone (orphans are
+            # evicted in run), so there is nothing more to purge.
+            self.loggers.info(
+                "log",
+                "\t :=> Reference event {} already purged.".format(num_ref_event),
+            )
+
     def _reconstruction_active_event(
-        self, idx_selected_event: int, active_table: ActiveEventTable
+        self,
+        idx_selected_event: int,
+        active_table: ActiveEventTable,
+        check_exterior: bool = True,
+        check_source: bool = True,
     ) -> Result[ReconstructionOutput, ErrorInfo]:
+        if self.system is None:
+            raise RuntimeError("Initialize the system before reconstruction")
         event = active_table.table.loc[idx_selected_event]
         central_atom = event.at["atom_index"]
         # The stored positions follow the neighbors order of the step the event was
@@ -877,9 +1233,28 @@ class KMC:
             active_table.table.loc[idx_selected_event].at["final_positions"]
         )
         supposed_initial_positions = copy.deepcopy(self.system.positions[neighbors])
+        # Atoms outside rcut that the saddle displaces. They are stored as
+        # displacements from the minimum the event was refined in, so a recycled
+        # event moves them from where they are now.
+        outer_atoms = event.get("outer_atoms")
+        outer_initial_positions = None
+        if isinstance(outer_atoms, np.ndarray) and len(outer_atoms) > 0:
+            outer_initial_positions = self.system.positions[outer_atoms].copy()
+            outer_saddle_positions = (
+                outer_initial_positions + event.at["outer_saddle_displacements"]
+            )
+        else:
+            outer_atoms = None
 
-        # Move the system to the saddle point
-        self.system.update_positions(new_positions=saddle_positions, atom_idx=neighbors)
+        # Build the saddle on a copy, so an engine error during either
+        # minimization cannot leave the live system at the saddle.
+        trial = copy.copy(self.system)
+        trial.positions = self.system.positions.copy()
+        trial.update_positions(new_positions=saddle_positions, atom_idx=neighbors)
+        if outer_atoms is not None:
+            trial.update_positions(
+                new_positions=outer_saddle_positions, atom_idx=outer_atoms
+            )
 
         # try to reconstruct
         result = Reconstruction(
@@ -887,18 +1262,191 @@ class KMC:
         ).reconstruct(
             supposed_initial_positions,
             supposed_final_positions,
-            self.system.positions,
+            trial.positions,
             self.system.cell,
             self.config.psr.matching_score_thr,
             neighbors,
+            outer_atoms=outer_atoms,
+            outer_min1_positions=outer_initial_positions,
+            pbc=self.system.pbc,
+            check_exterior=check_exterior,
+            check_source=check_source,
         )
-        # result with min1, saddle, min2 pos
-
-        # Back to original positions, in case reconstruction fails
-        self.system.update_positions(
-            new_positions=supposed_initial_positions, atom_idx=neighbors
-        )
+        if result.is_ok() and is_adaptive_cache(self.event_cache):
+            source = event.get("cache_source")
+            warm = isinstance(source, str) and source == "adaptive"
+            key = event.get("cache_guard_id")
+            if warm or pd.notna(key):
+                ref = int(event.at["num_reference_event"])
+                passed = self.event_cache.verify_execution(
+                    int(key) if pd.notna(key) else None,
+                    (ref, int(central_atom), warm),
+                    (np.asarray(neighbors), supposed_final_positions),
+                    self.system.positions,
+                    result.ok_value(),
+                )
+                if warm and not passed:
+                    return Err(
+                        ErrorInfo(
+                            type=ErrorType.RECONSTRUCTION_INVALID_MIN2,
+                            message=f"Executed adaptive endpoints failed comparison {self.event_cache.executions[-1]}",
+                        )
+                    )
+                if not passed:
+                    # An ordinary control can still be a valid ordinary step.
+                    # Its discrepant landing cannot qualify future warm starts.
+                    self.event_cache.invalidate(ref, None, "control execution")
+                    table = active_table.table
+                    if (
+                        (table["num_reference_event"] == ref)
+                        & (table["cache_source"] == "adaptive")
+                    ).any():
+                        self._log_adaptive_withdrawals()
+                        raise RuntimeError(
+                            f"Control execution withdrew reference {ref} with adaptive "
+                            "rates in the current draw. Stopping before installing the event."
+                        )
         return result
+
+    def _store_reverse_event(
+        self,
+        executed: pd.Series,
+        initial_positions: np.ndarray,
+        initial_energy: float,
+    ) -> None:
+        """Give the event cache the reverse of the event just executed.
+
+        The system is at the new minimum. The reverse event starts there,
+        passes the executed event's saddle and ends at `initial_positions`; its
+        barrier is the executed row's less the energy difference of the two
+        minima. It is stored as the next step will look it up: under the
+        executed row's backward reference row (`idx_backward`), at the atom
+        that moves the most from the new minimum to the saddle, with the
+        symmetric copy whose final positions are `initial_positions`.
+
+        The executed row must have been refined in this step. With
+        `[EventCache] reverse_from_hits` a row that was a cache hit gives a
+        reverse as well, stored with the source ``reverse_hit``: its barrier
+        starts from the cached one, so it carries the error of that hit.
+
+        Nothing is stored, and the case is counted, when the executed row is
+        ineligible (``hit``, ``recycled``, or ``unrefined``); when the backward row
+        is not identified: the row or its backward row is gone (``no_row``), the
+        backward row does not register at that atom or none of its copies leads
+        back within `[PSR] matching_score_thr` (``no_match``), or more than one
+        does (``ambiguous``); and when the reverse barrier is further from the
+        backward row's than `refined_energy_thr` (``energy``), as a refined
+        event is not stored then either. A row that is its own `idx_backward`
+        is tried like any other, so one that is not its own reverse gives
+        ``energy`` or ``no_match``.
+
+        A NaN or inf coordinate in either minimum or the executed saddle is
+        refused before the move atom is chosen, and one in the backward row's
+        minima before its barrier is compared (``not_finite``, counted under
+        the source as the cache's own store counts it).
+
+        Parameters
+        ----------
+        executed : pd.Series
+            The executed row of the active table.
+        initial_positions : np.ndarray
+            The minimum the event was executed from, full system, (N, 3).
+        initial_energy : float
+            Its energy, eV.
+
+        """
+        cache = self.event_cache
+        assert cache is not None and not is_adaptive_cache(cache)
+        if executed.at["refined"] == "T":
+            source = "reverse"
+        elif executed.at["refined"] == "C" and cache.reverse_from_hits:
+            source = "reverse_hit"
+        else:
+            reason = {"C": "hit", "RT": "recycled"}.get(
+                executed.at["refined"], "unrefined"
+            )
+            cache.reverse_not_stored(reason)
+            return
+        table = self.reference_table.table
+        row = table[table["idx_ref"] == executed.at["num_reference_event"]]
+        if len(row) > 0:
+            row = table[table["idx_ref"] == row["idx_backward"].iloc[0]]
+        if len(row) == 0:
+            cache.reverse_not_stored("no_row")
+            return
+        backward = row.iloc[0]
+        if not (
+            np.isfinite(backward.at["initial_positions"]).all()
+            and np.isfinite(backward.at["final_positions"]).all()
+        ):
+            # Its minima are registered and transformed below; refused
+            # before the energy check, so the count says why
+            cache.reverse_not_stored("not_finite", source)
+            return
+        barrier = executed.at["energy_barrier"] - (self.total_energy - initial_energy)
+        if (
+            abs(barrier - backward.at["energy_barrier"])
+            > self.config.eventsearch.refined_energy_thr
+        ):
+            cache.reverse_not_stored("energy")
+            return
+
+        # The saddle, full system: the row holds it on the rcut atoms and on
+        # the atoms outside rcut that it displaces.
+        positions, cell = self.system.positions, self.system.cell
+        # Refused here, as `store` would: the move atom and its rcut atoms
+        # cannot be found from a NaN or inf coordinate. Both whole minima are
+        # checked before the saddle overwrites any atom of the old one.
+        if not (np.isfinite(positions).all() and np.isfinite(initial_positions).all()):
+            cache.reverse_not_stored("not_finite", source)
+            return
+        saddle = initial_positions.copy()
+        saddle[executed.at["neighbors"]] = executed.at["saddle_positions"]
+        outer_atoms = executed.get("outer_atoms")
+        if isinstance(outer_atoms, np.ndarray) and len(outer_atoms) > 0:
+            saddle[outer_atoms] = (
+                initial_positions[outer_atoms]
+                + executed.at["outer_saddle_displacements"]
+            )
+        if not np.isfinite(saddle).all():
+            cache.reverse_not_stored("not_finite", source)
+            return
+        saddle_displacements, lengths = ase.geometry.find_mic(
+            saddle - positions, cell, pbc=True
+        )
+        atom = int(np.argmax(lengths))
+        # Its rcut atoms at the new minimum, as NeighborsList finds them
+        box = [cell[0][0], cell[1][1], cell[2][2]]
+        neighbors = np.asarray(
+            cKDTree(positions, boxsize=box).query_ball_point(
+                positions[atom], self.config.atomicenvironment.rcut
+            ),
+            dtype=int,
+        )
+        mapped = map_reference_event(
+            self.config, positions, self.system.types, cell, neighbors, atom, backward
+        )
+        leads_back = []
+        if mapped is not None:
+            mapped_initial, finals = mapped
+            leads_back = [
+                final
+                for final in finals
+                if compute_delr(initial_positions[neighbors], final, cell)
+                <= self.config.psr.matching_score_thr
+            ]
+        if len(leads_back) != 1:
+            cache.reverse_not_stored("ambiguous" if leads_back else "no_match")
+            return
+        cache.store(
+            int(backward.at["idx_ref"]),
+            cache.sphere(positions, self.system.types, atom),
+            neighbors,
+            leads_back[0] - mapped_initial,
+            saddle_displacements,
+            barrier,
+            source=source,
+        )
 
     def _apply_event(
         self, idx_selected_event: int, active_table: ActiveEventTable
@@ -1032,7 +1580,13 @@ class KMC:
             cell=self.system.cell,
             pbc=self.system.pbc,
         )
-        write(self.config.control.trajectory_output, atoms, append=True)
+        path = self.config.control.trajectory_output
+        if path.endswith(".traj"):
+            # ase.io.write(append=True) leaves a .traj that reads back as 0 frames
+            with Trajectory(path, "a") as traj:
+                traj.write(atoms)
+        else:
+            write(path, atoms, append=True)
 
     def _save(self) -> None:
         """Save the reference event table and the list of visited environments."""

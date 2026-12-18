@@ -8,6 +8,7 @@ import pandas as pd
 from .rate_constant import RateConstant, RateRequest
 from .config import Config
 import numpy as np
+from scipy.spatial import cKDTree
 from .environments.graph_nauty import graph
 from .system import System
 from .neighbors_list import NeighborsList
@@ -22,11 +23,22 @@ from .result import (
     EventRefinementOutput,
 )
 from .psr import PointSetRegistration
-from .utils.geometry import compute_delr, unwrap_relative_to
+from .utils.geometry import (
+    compute_delr,
+    per_atom_displacement,
+    unwrap_relative_to,
+)
 
 if TYPE_CHECKING:
     from .event_recycling import Recycling
     from .log import LogKMC
+
+
+def _concat_ranges(starts: np.ndarray, sizes: np.ndarray) -> np.ndarray:
+    """Concatenate ``np.arange(s, s + n)`` for each pair (s, n), without a Python loop."""
+    sizes = np.asarray(sizes)
+    offsets = np.repeat(np.asarray(starts) - np.cumsum(sizes) + sizes, sizes)
+    return offsets + np.arange(sizes.sum())
 
 
 def _set_rate_constants(
@@ -131,13 +143,15 @@ class ReferenceEventTable:
                 self.add(res.ok_value())
                 added_rows = self.table.index[start:]
 
-                # forward event, always added
+                # Both directions use the forward mover for the saddle region.
+                # Each still has its own moving atom.
                 rate_requests.append(
                     RateRequest(
                         dE=ev.dE_forward,
                         initial_positions=ev.min1_positions,
                         saddle_positions=ev.saddle_positions,
                         central_atom=ev.move1_atom_index,
+                        saddle_center=ev.move1_atom_index,
                     )
                 )
                 rows.append(added_rows[0])
@@ -150,6 +164,7 @@ class ReferenceEventTable:
                             initial_positions=ev.min2_positions,
                             saddle_positions=ev.saddle_positions,
                             central_atom=ev.move2_atom_index,
+                            saddle_center=ev.move1_atom_index,
                         )
                     )
                     rows.append(added_rows[1])
@@ -344,81 +359,46 @@ class ReferenceEventTable:
 
     def _matching_idx_ref(self, dfevent: pd.Series) -> int | None:
         """Return the ``idx_ref`` of the first stored row the event matches, or None."""
-        # Only select rows with same event_id as dfenvent :
         subset = self.table[self.table["event_id"] == dfevent["event_id"]]
-        if len(subset) == 0:
+        if subset.empty:
+            return None
+        # The matching window is independent of the self-reverse threshold.
+        gap = (subset["energy_barrier"] - dfevent["energy_barrier"]).abs()
+        subset = subset[gap <= 0.25]
+        if subset.empty:
             return None
 
-        # if same  id, chekc if same dE
-        tol = 0.25
-        dE = dfevent["energy_barrier"]
-        subset = subset[(subset["energy_barrier"] - dE).abs() <= tol]
-        if len(subset) == 0:
-            return None
-
-        # if all same, check PSR  saddle_initial
-        event_saddle = dfevent["saddle_positions"]
-        nat_event = len(event_saddle)
-        # Mirror the PSR / classification paths: only feed real element types to IRA
-        # in "full" coloring mode. In "grey" mode every atom is greyed to a single
-        # dummy label ('X'), so geometrically-identical species-swapped saddles
-        # de-duplicate as one event (grey-alloy approximation). The None-"types"
-        # fallback keeps list(None) from raising when a row stores no types.
         full = self.config.atomicenvironment.atom_coloring_mode == "full"
-        typ_event = (
-            list(dfevent["types"])
-            if full and dfevent["types"] is not None
-            else nat_event * ["X"]
-        )
 
-        for _, ev in subset.iterrows():
-            ref_saddle = ev["saddle_positions"]
-            nat_ref = len(ref_saddle)
-            typ_ref = (
-                list(ev["types"])
-                if full and ev["types"] is not None
-                else nat_ref * ["X"]
-            )
+        def species(row: pd.Series) -> list[str]:
+            """Use real species for full coloring when available."""
+            if full and row["types"] is not None:
+                return list(row["types"])
+            return ["X"] * len(row["saddle_positions"])
 
-            result = PointSetRegistration.create(
-                self.config.psr.style, config=self.config.ira
-            ).match_and_check(
-                nat_event,
-                typ_event,
-                event_saddle,
-                nat_ref,
-                typ_ref,
-                ref_saddle,
-                self.config.psr.matching_score_thr,
-                candidate1=int(dfevent["move_atom_idx"]),
-                candidate2=int(ev["move_atom_idx"]),
-            )
-
-            if not result.is_ok():  # no match, or matching score > thr
-                continue
-
-            # also compare final positions
-            event_min2 = dfevent["final_positions"]
-            ref_min2 = ev["final_positions"]
-
-            result = PointSetRegistration.create(
-                self.config.psr.style, config=self.config.ira
-            ).match_and_check(
-                nat_event,
-                typ_event,
-                event_min2,
-                nat_ref,
-                typ_ref,
-                ref_min2,
-                self.config.psr.matching_score_thr,
-                candidate1=int(dfevent["move_atom_idx"]),
-                candidate2=int(ev["move_atom_idx"]),
-            )
-
-            if not result.is_ok():  # no match, or matching score > thr
-                continue
-
-            return int(ev["idx_ref"])
+        query_types = species(dfevent)
+        for _, stored in subset.iterrows():
+            stored_types = species(stored)
+            # Each registration is independent. Skip the final fit on a saddle miss.
+            for field in ("saddle_positions", "final_positions"):
+                psr = PointSetRegistration.create(
+                    self.config.psr.style, config=self.config.ira
+                )
+                result = psr.match_and_check(
+                    len(dfevent["saddle_positions"]),
+                    query_types,
+                    dfevent[field],
+                    len(stored["saddle_positions"]),
+                    stored_types,
+                    stored[field],
+                    self.config.psr.matching_score_thr,
+                    candidate1=int(dfevent["move_atom_idx"]),
+                    candidate2=int(stored["move_atom_idx"]),
+                )
+                if not result.is_ok():
+                    break
+            else:
+                return int(stored["idx_ref"])
         return None
 
     def get_valid_events(
@@ -532,165 +512,101 @@ class ReferenceEventTable:
         graph_types = types if full else None
 
         # compute neighbors list for initial, saddle and final positions -> to compute graphs
-        min1system = System()
-        min1system.positions = min1_positions
-        min1system.cell = cell
-        min1neighbors_list = NeighborsList(
-            min1system,
-            self.config.atomicenvironment.rnei,
-            self.config.atomicenvironment.rcut,
-        )
-
-        saddlesystem = System()
-        saddlesystem.positions = saddle_positions
-        saddlesystem.cell = cell
-        saddleneighbors_list = NeighborsList(
-            saddlesystem,
-            self.config.atomicenvironment.rnei,
-            self.config.atomicenvironment.rcut,
-        )
-
-        min2system = System()
-        min2system.positions = min2_positions
-        min2system.cell = cell
-        min2neighbors_list = NeighborsList(
-            min2system,
-            self.config.atomicenvironment.rnei,
-            self.config.atomicenvironment.rcut,
-        )
+        # Only the moving atom's rcut list and the rnei lists of the atoms in it are
+        # needed, so only these are queried, on the same periodic cKDTree as in
+        # NeighborsList: the lists, and the atom order of the crops, are the same.
+        rnei = self.config.atomicenvironment.rnei
+        rcut = self.config.atomicenvironment.rcut
+        box = [cell[0][0], cell[1][1], cell[2][2]]
 
         # TODO need to see how to deal with different style for atomic environment ID
         # Compute all needed topology ID :
-        id_min1 = graph(
-            min1neighbors_list.neighbors_list["rnei"],
-            min1neighbors_list.neighbors_list["rcut"],
-            atom_idx=[index_move],
-            types=graph_types,
-        )[0]
-        id_saddle, id_saddle_backward = graph(
-            saddleneighbors_list.neighbors_list["rnei"],
-            saddleneighbors_list.neighbors_list["rcut"],
-            atom_idx=[index_move, index_move_backward],
-            types=graph_types,
-        )
-        # the backward event_id, also the forward id_final that basin detection
-        # looks the backward event up by
-        id_min2 = graph(
-            min2neighbors_list.neighbors_list["rnei"],
-            min2neighbors_list.neighbors_list["rcut"],
-            atom_idx=[index_move_backward],
-            types=graph_types,
-        )[0]
-
-        # query_ball_point can hand back Python lists; coerce to arrays so the
-        # element-wise comparisons (np.where) and type indexing below behave.
-        neighbor_list_forward = np.asarray(
-            min1neighbors_list.neighbors_list["rcut"][index_move]
-        )
-        neighbor_list_backward = np.asarray(
-            min2neighbors_list.neighbors_list["rcut"][index_move_backward]
-        )
-
-        # Element types of each neighbor. These are ALWAYS stored (both modes) so
-        # the reference-table schema is mode-independent; colouring is only *applied*
-        # in matching/symmetry, which is gated below.
-        local_types_forward = (
-            list(np.array(types)[neighbor_list_forward]) if types is not None else None
-        )
-        local_types_backward = (
-            list(np.array(types)[neighbor_list_backward]) if types is not None else None
-        )
-
-        # Colour symmetry detection only in full coloring mode (usage gate).
-        sym_types_forward = local_types_forward if full else None
-        sym_types_backward = local_types_backward if full else None
-
-        initial_backward = min2_positions[neighbor_list_backward]
-        saddle_backward = saddle_positions[neighbor_list_backward]
-        final_backward = min1_positions[neighbor_list_backward]
-        if index_move_backward != index_move:
-            # the positions are centred on the forward key (see
-            # EventSearch._center_event_positions): unwrap the backward environment
-            # around its own key, so that the periodic boundary does not split it
-            center = min2_positions[index_move_backward]
-            initial_backward = unwrap_relative_to(initial_backward, center, cell)
-            saddle_backward = unwrap_relative_to(saddle_backward, center, cell)
-            final_backward = unwrap_relative_to(final_backward, center, cell)
-
-        # Symmetries :
-        sym_matrix, sym_perm = unique_symmetries(
-            min1_positions[neighbor_list_forward],
-            min2_positions[neighbor_list_forward],
-            self.config.ira.sym_thr,
-            types=sym_types_forward,
-            origin=min1_positions[index_move],  # central atom
-        )
-
-        # dr :
-        move_atom_idx_forward = np.where(neighbor_list_forward == index_move)[0][0]
-        dra_forward = np.linalg.norm(
-            min1_positions[neighbor_list_forward][move_atom_idx_forward]
-            - saddle_positions[neighbor_list_forward][move_atom_idx_forward]
-        )
-        move_atom_idx_backward = np.where(
-            neighbor_list_backward == index_move_backward
-        )[0][0]
-        dra_backward = np.linalg.norm(
-            initial_backward[move_atom_idx_backward]
-            - saddle_backward[move_atom_idx_backward]
-        )
-
-        # k and k_pref are computed by add_events, for all new events at once
-        dfevent_forward = pd.Series(
-            {
-                "idx_ref": -1,  # unknown yet
-                "event_id": id_min1,
-                "initial_positions": min1_positions[neighbor_list_forward],
-                "saddle_positions": saddle_positions[neighbor_list_forward],
-                "final_positions": min2_positions[neighbor_list_forward],
-                "types": local_types_forward,
-                "energy_barrier": dE_forward,
-                "k": np.nan,
-                "k_pref": np.nan,
-                "id_saddle": id_saddle,
-                "id_final": id_min2,
-                "move_atom_idx": np.where(neighbor_list_forward == index_move)[0][0],
-                "sym_matrix": sym_matrix,
-                "sym_perm": sym_perm,
-                "idx_backward": -1,  # unknown yet,
-                "dra": dra_forward,
+        environments = []
+        topology_ids = []
+        for positions, keys in (
+            (min1_positions, [index_move]),
+            (saddle_positions, [index_move, index_move_backward]),
+            (min2_positions, [index_move_backward]),
+        ):
+            tree = cKDTree(positions, boxsize=box)
+            environment = {
+                key: tree.query_ball_point(positions[key], rcut) for key in keys
             }
-        )
+            first_neighbors = {}
+            for key in keys:
+                for atom in environment[key]:
+                    if atom in first_neighbors:
+                        continue
+                    neighbors = tree.query_ball_point(positions[atom], rnei)
+                    neighbors.remove(atom)  # don't have self as neighbor
+                    first_neighbors[atom] = neighbors
+            topology_ids.append(
+                graph(first_neighbors, environment, atom_idx=keys, types=graph_types)
+            )
+            environments.append(environment)
+        (id_min1,), (id_saddle, id_saddle_backward), (id_min2,) = topology_ids
+        # id_min2 is the backward event_id, also the forward id_final that basin
+        # detection looks the backward event up by
 
-        sym_matrix, sym_perm = unique_symmetries(
-            initial_backward,
-            final_backward,
-            self.config.ira.sym_thr,
-            types=sym_types_backward,
-            origin=min2_positions[index_move_backward],  # central atom
-        )
-        dfevent_backward = pd.Series(
-            {
-                "idx_ref": -1,  # unknown yet
-                "event_id": id_min2,
-                "initial_positions": initial_backward,
-                "saddle_positions": saddle_backward,
-                "final_positions": final_backward,
-                "types": local_types_backward,
-                "energy_barrier": dE_backward,
-                "k": np.nan,
-                "k_pref": np.nan,
-                "id_saddle": id_saddle_backward,
-                "id_final": id_min1,
-                "move_atom_idx": move_atom_idx_backward,
-                "sym_matrix": sym_matrix,
-                "sym_perm": sym_perm,
-                "idx_backward": -1,  # unknown yet
-                "dra": dra_backward,
-            }
-        )
+        def build_row(backward: bool) -> pd.Series:
+            """Crop one direction around its own mover, keeping the neighbour order."""
+            if backward:
+                key, source, product = (
+                    index_move_backward,
+                    min2_positions,
+                    min1_positions,
+                )
+                neighbors = np.asarray(environments[2][key])
+                start_id, saddle_id, end_id = id_min2, id_saddle_backward, id_min1
+                barrier = dE_backward
+            else:
+                key, source, product = index_move, min1_positions, min2_positions
+                neighbors = np.asarray(environments[0][key])
+                start_id, saddle_id, end_id = id_min1, id_saddle, id_min2
+                barrier = dE_forward
 
-        return dfevent_forward, dfevent_backward
+            initial = source[neighbors]
+            saddle = saddle_positions[neighbors]
+            final = product[neighbors]
+            # The search centres the full event on its forward key.
+            if key != index_move:
+                initial = unwrap_relative_to(initial, source[key], cell)
+                saddle = unwrap_relative_to(saddle, source[key], cell)
+                final = unwrap_relative_to(final, source[key], cell)
+
+            local_types = (
+                list(np.array(types)[neighbors]) if types is not None else None
+            )
+            sym_matrix, sym_perm = unique_symmetries(
+                initial,
+                final,
+                self.config.ira.sym_thr,
+                types=local_types if full else None,
+                origin=source[key],
+            )
+            mover = np.where(neighbors == key)[0][0]
+            return pd.Series(
+                {
+                    "idx_ref": -1,
+                    "event_id": start_id,
+                    "initial_positions": initial,
+                    "saddle_positions": saddle,
+                    "final_positions": final,
+                    "types": local_types,
+                    "energy_barrier": barrier,
+                    "k": np.nan,
+                    "k_pref": np.nan,
+                    "id_saddle": saddle_id,
+                    "id_final": end_id,
+                    "move_atom_idx": mover,
+                    "sym_matrix": sym_matrix,
+                    "sym_perm": sym_perm,
+                    "idx_backward": -1,
+                    "dra": np.linalg.norm(initial[mover] - saddle[mover]),
+                }
+            )
+
+        return build_row(backward=False), build_row(backward=True)
 
     def max_idx_ref(self) -> int:
         """Return the next free ``idx_ref`` (max + 1)."""
@@ -849,6 +765,9 @@ class ActiveEventTable:
                 "saddle_positions": pd.Series(dtype="object"),
                 "final_positions": pd.Series(dtype="object"),
                 "neighbors": pd.Series(dtype="object"),
+                "outer_atoms": pd.Series(dtype="object"),
+                "outer_saddle_displacements": pd.Series(dtype="object"),
+                "shell_positions": pd.Series(dtype="object"),
                 "energy_barrier": pd.Series(dtype="float64"),
                 "k": pd.Series(dtype="float64"),
                 "k_pref": pd.Series(dtype="float64"),
@@ -1011,6 +930,11 @@ class ActiveEventTable:
                 "saddle_positions": event_refinement_output.saddle_positions,
                 "final_positions": event_refinement_output.min2_positions,
                 "neighbors": event_refinement_output.neighbors,
+                "outer_atoms": event_refinement_output.outer_atoms,
+                "outer_saddle_displacements": (
+                    event_refinement_output.outer_saddle_displacements
+                ),
+                "shell_positions": event_refinement_output.shell_positions,
                 "energy_barrier": event_refinement_output.dE_forward,
                 "k": np.nan,
                 "k_pref": np.nan,
@@ -1073,6 +997,77 @@ class ActiveEventTable:
         atom = self.table.at[label, "atom_index"]
         return np.asarray(neighbors_list.get_neighbors("rcut", atom), dtype=int)
 
+    def _symmetric_duplicates(
+        self,
+        subset: pd.DataFrame,
+        neighbors_list: NeighborsList,
+        cell: np.ndarray | None,
+    ) -> list:
+        """Return the row labels of later duplicates at other centers for one reference."""
+        # Compare j with earlier rows centered in its environment, even if
+        # they are also dropped. Every shared saddle displacement must be
+        # strictly below matching_score_thr.
+        labels = subset.index.to_numpy()
+        centers = subset["atom_index"].to_numpy()
+
+        # Each row's environment: its atoms (unique, sorted) and their saddle
+        # positions, all rows end to end. An atom listed twice takes its last
+        # position, as a dict {atom: index} would.
+        env_atoms, env_positions = [], []
+        for label in labels:
+            env = np.asarray(self._saddle_atom_ids(label, neighbors_list))
+            atoms, first_from_end = np.unique(env[::-1], return_index=True)
+            last = len(env) - 1 - first_from_end
+            env_atoms.append(atoms)
+            env_positions.append(np.asarray(subset.at[label, "saddle_positions"])[last])
+        sizes = np.array([len(atoms) for atoms in env_atoms])
+        if sizes.sum() == 0:
+            return []
+        starts = np.cumsum(sizes) - sizes
+        flat_atoms = np.concatenate(env_atoms)
+        flat_positions = np.concatenate(env_positions)
+
+        # rows sorted by central atom, to find the rows centred on given atoms
+        by_center = np.argsort(centers, kind="stable")
+        sorted_centers = centers[by_center]
+
+        # slot[a]: where atom a sits in flat_* for the row j being checked, else -1
+        slot = np.full(max(flat_atoms.max(), centers.max()) + 1, -1)
+        thr = self.config.psr.matching_score_thr
+
+        duplicates = []
+        for j in range(len(labels)):
+            atoms_j = env_atoms[j]
+            lo = np.searchsorted(sorted_centers, atoms_j, side="left")
+            hi = np.searchsorted(sorted_centers, atoms_j, side="right")
+            rows = by_center[_concat_ranges(lo, hi - lo)]
+            rows = rows[(rows < j) & (centers[rows] != centers[j])]
+            if len(rows) == 0:
+                continue
+
+            slot[atoms_j] = starts[j] + np.arange(sizes[j])
+            # every environment atom of every candidate row i, and where it is in j
+            in_i = _concat_ranges(starts[rows], sizes[rows])
+            in_j = slot[flat_atoms[in_i]]
+            slot[atoms_j] = -1
+            shared = in_j >= 0
+            pair = np.repeat(np.arange(len(rows)), sizes[rows])[shared]
+            if len(pair) == 0:
+                continue  # no shared atoms: not a duplicate
+
+            pos_i = flat_positions[in_i[shared]]
+            pos_j = flat_positions[in_j[shared]]
+            if cell is None:
+                dist = np.linalg.norm(pos_j - pos_i, axis=1)
+            else:
+                dist = per_atom_displacement(pos_i, pos_j, cell)
+            # delr of each pair: max over its shared atoms (pair is sorted)
+            first = np.flatnonzero(np.r_[True, pair[1:] != pair[:-1]])
+            delr = np.maximum.reduceat(dist, first)
+            if np.any(delr < thr):
+                duplicates.append(labels[j])
+        return duplicates
+
     def remove_duplicates(
         self, cell: np.ndarray, neighbors_list: NeighborsList = None
     ) -> None:
@@ -1114,8 +1109,9 @@ class ActiveEventTable:
                         # a recycled row: compare atom by atom, not by position
                         if set(ids_ref.tolist()) != set(ids_comp.tolist()):
                             continue  # another environment, not a duplicate
-                        sad_comp = sad_comp[pd.Index(ids_comp).get_indexer(ids_ref)]
-                        min2_comp = min2_comp[pd.Index(ids_comp).get_indexer(ids_ref)]
+                        order = pd.Index(ids_comp).get_indexer(ids_ref)
+                        sad_comp = sad_comp[order]
+                        min2_comp = min2_comp[order]
                 delr_sad = compute_delr(sad_ref, sad_comp, cell)
                 delr_min2 = compute_delr(min2_ref, min2_comp, cell)
                 if (
@@ -1133,55 +1129,11 @@ class ActiveEventTable:
             counts = self.table.groupby(["atom_index", "num_reference_event"]).size()
             symmetric_num_ref = counts[counts > 1].index.get_level_values(1).unique()
 
-            # Loop on all num_ref symmetric event
             for num_ref in symmetric_num_ref:
                 subset = self.table[self.table["num_reference_event"] == num_ref]
-                indices = subset.index.to_list()
-
-                for i, idx in enumerate(indices):  # Loop over indice of subset
-                    central_atom1 = subset.loc[idx, "atom_index"]
-                    # atoms of env1, in the order of the row's saddle positions
-                    env1 = self._saddle_atom_ids(idx, neighbors_list)
-
-                    for jdx in indices[i + 1 :]:  # to not compare two times
-                        central_atom2 = subset.loc[jdx, "atom_index"]
-                        if (
-                            central_atom1 != central_atom2
-                        ):  # if yes already done in part 1.
-                            env2 = self._saddle_atom_ids(jdx, neighbors_list)
-                            # intersection of atoms in atomic environments
-                            common = set(env1) & set(env2)
-
-                            if not common:  # it's not a duplicate since they don't share atoms in their atomic environments
-                                continue
-
-                            if (
-                                central_atom1 not in env2
-                            ):  # TODO: confirm such events can never be duplicates.
-                                continue
-
-                            # extract saddle positions
-                            sad_pos1 = subset.loc[idx, "saddle_positions"]
-                            sad_pos2 = subset.loc[jdx, "saddle_positions"]
-
-                            # know we want to compare positions of share atoms, need to map.
-                            map1 = {
-                                a: k for k, a in enumerate(env1)
-                            }  # so we know that the first position is atom xxx, ect, eg {345:0, 439:1, ....}
-                            map2 = {a: k for k, a in enumerate(env2)}  # same for env2
-
-                            # map atom when they are in common
-                            index1 = [map1[a] for a in common]
-                            index2 = [map2[a] for a in common]
-
-                            # get subarray of sad_pos
-                            sad_pos1 = sad_pos1[index1]
-                            sad_pos2 = sad_pos2[index2]
-
-                            # now we can compare
-                            delr = compute_delr(sad_pos1, sad_pos2, cell)
-                            if delr < self.config.psr.matching_score_thr:
-                                duplicates.append(jdx)
+                duplicates.extend(
+                    self._symmetric_duplicates(subset, neighbors_list, cell)
+                )
 
         self.remove(duplicates)
 

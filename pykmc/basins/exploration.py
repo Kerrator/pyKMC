@@ -56,6 +56,9 @@ class BasinGenericEventExplorer(Explorer):
         self.reference_table: ReferenceEventTable = reference_table
         self.connectivity_table: StatesConnectivity = BasinStatesConnectivity()
         self.detector = DetectorThreshold()
+        explore_atoms = config.basin.explore_atoms
+        # optional atom subset: events centred elsewhere add no row
+        self.explore_atoms = None if explore_atoms is None else set(explore_atoms)
 
     def explore(
         self, state: "StateData", state_index: int = 0, start_index: int = 1
@@ -102,6 +105,8 @@ class BasinGenericEventExplorer(Explorer):
             )
             # All atoms on which we can apply the event :
             l_atoms = state.environment.get_atoms_with_id(df_event["event_id"])
+            if self.explore_atoms is not None:
+                l_atoms = [at for at in l_atoms if at in self.explore_atoms]
             # Find backward info
             backward_idx = self.reference_table.table.loc[idx].at["idx_backward"]
             dE_backward = self.reference_table.table[

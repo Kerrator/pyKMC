@@ -1,4 +1,7 @@
-"""Module implementing the Refinement class that deals with the event refinement procedure."""
+"""Module implementing the Refinement class that deals with the event refinement procedure.
+
+`[EventSearch] refine_style` picks the refiner: pARTn or Python ARTn.
+"""
 
 from .result import Result, EventRefinementOutput, ErrorInfo, ErrorType, Err, Ok
 from .psr import PointSetRegistration
@@ -7,13 +10,271 @@ from .config import Config
 from .system import System
 from .neighbors_list import NeighborsList
 from .log import LogKMC
-from .atomic_environment import AtomicEnvironment
+from .atomic_environment import AtomicEnvironment, frozen_atom_indices
 from .manager import Manager
 from .rng import draw_seed
+from .py_artn import RefineResult
+from .eventsearch.strategies.py_artn import py_artn_refine_options
+from .eventsearch.strategies.dimer import _then, movable_atom_indices
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Optional
+from . import constants
 import ase.geometry
+import logging
+import sys
+import math
 import numpy as np
 import pandas as pd
 import concurrent.futures
+
+if TYPE_CHECKING:
+    from .adaptive_cache import AdaptiveCache, AdaptiveTrial
+    from .event_cache import EventCache, Hit, Sphere
+
+# Spawn key of the refinement seeds' child of the [Control] seed.
+_REFINE_SPAWN_KEY = 1
+
+
+def displaced_outer_atoms(
+    system: System,
+    saddle_positions: np.ndarray,
+    neighbors: np.ndarray,
+    threshold: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return displaced atoms outside the ordered shell and all minimum-image vectors."""
+    displacements, distances = geometry.minimum_image(
+        saddle_positions - system.positions, system.cell, system.pbc
+    )
+    displaced = distances > threshold
+    displaced[neighbors] = False
+    return np.flatnonzero(displaced), displacements
+
+
+def refine_seed_stream(seed: Optional[int]) -> np.random.Generator:
+    """Return the Python ARTn refiner's seed stream, child 1 of `[Control] seed`.
+
+    It is not the run-wide `random` stream, so drawing refinement seeds shifts
+    no search seed. With no `[Control] seed` it is seeded from the OS.
+    """
+    return np.random.default_rng(
+        np.random.SeedSequence(seed, spawn_key=(_REFINE_SPAWN_KEY,))
+    )
+
+
+def draw_refine_seeds(seed_stream: np.random.Generator, config: Config) -> list[int]:
+    """Draw the ``r_max_attempts`` seeds of one Python ARTn refinement."""
+    return [
+        int(seed)
+        for seed in seed_stream.integers(0, 2**32, size=config.partn.r_max_attempts)
+    ]
+
+
+def map_reference_event(
+    config: Config,
+    positions: np.ndarray,
+    types: Any,
+    cell: Any,
+    neighbors: np.ndarray,
+    at_idx: int,
+    dfevent: pd.Series,
+) -> Optional[tuple[np.ndarray, list[np.ndarray]]]:
+    """Map a reference event onto a site, as :meth:`Refinement.refine_single` does.
+
+    `positions`, `types` and `cell` are the minimum the event starts from, and
+    `neighbors` the rcut atoms of the site `at_idx`, which takes the reference's
+    move atom.
+
+    Returns
+    -------
+    Optional[tuple[np.ndarray, list[np.ndarray]]]
+        The reference's initial positions on the site, and the final positions
+        of each symmetric copy, both in the order of `neighbors`. None if the
+        reference does not register onto the site.
+
+    """
+    neighbors = np.asarray(neighbors, dtype=int)
+    initial = dfevent.at["initial_positions"]
+    if len(initial) != len(neighbors):
+        return None
+    coords = geometry.unwrap_relative_to(positions[neighbors], positions[at_idx], cell)
+    if config.atomicenvironment.atom_coloring_mode == "full":
+        site_types = list(np.array(types)[neighbors])
+        reference_types = list(dfevent.at["types"])
+    else:
+        site_types = reference_types = ["X"] * len(coords)
+    result_psr = PointSetRegistration.create(
+        config.psr.style, config=config.ira
+    ).match_and_check(
+        len(coords),
+        site_types,
+        coords,
+        len(initial),
+        reference_types,
+        initial,
+        config.psr.matching_score_thr,
+        candidate1=int(np.flatnonzero(neighbors == at_idx)[0]),
+        candidate2=int(dfevent.at["move_atom_idx"]),
+    )
+    if not result_psr.is_ok():
+        return None
+    psr = result_psr.ok_value()
+
+    def onto_site(reference_positions: np.ndarray) -> np.ndarray:
+        return geometry.transform_positions(
+            reference_positions,
+            psr.rotation_matrix,
+            psr.translation_matrix,
+            psr.permutation_matrix,
+        )
+
+    displacement = dfevent.at["final_positions"] - initial
+    finals = [
+        onto_site(
+            initial + geometry.transform_positions(displacement, sym_matrix, 0, perm)
+        )
+        for sym_matrix, perm in zip(
+            dfevent.at["sym_matrix"], dfevent.at["sym_perm"], strict=False
+        )
+    ]
+    return onto_site(initial.copy()), finals
+
+
+def submit_py_artn_refine(
+    manager: Manager,
+    config: Config,
+    seed_stream: np.random.Generator,
+    central_atom_idx: int,
+    positions: np.ndarray,
+    cell: Any,
+    types: Any,
+    pbc: Any,
+    saddle_idx: Any,
+    saddle_positions: np.ndarray,
+    *,
+    adaptive: "AdaptiveTrial | None" = None,
+) -> concurrent.futures.Future:
+    """Submit one `py_artn_refine` operation and return its future `Result`.
+
+    The ``r_max_attempts`` seeds are drawn from `seed_stream` here, on rank 0
+    in submit order, so they do not depend on the worker count. The movable
+    atoms are the search's (within `rmov` with the active volume on, less
+    `[frozen_atoms]`), and the pre-relaxation holds the others. With AV
+    refinement forces the worker builds the active volume, `[frozen_atoms]`
+    go with it (``av_frozen``) and `py_artn_hold_buffer` holds the buffer
+    (``av_hold_buffer``); with full-system forces and the active volume on,
+    it pre-relaxes within `rmov`. `py_artn_force_backend = rust` and a
+    `py_artn_force_predictor` other than exact are passed on to the worker.
+
+    `positions` is the full-system minimum, (N, 3); `saddle_idx` are the rcut
+    atoms and `saddle_positions` their reference saddle after symmetry and PSR.
+    The future resolves to ``Ok(EventRefinementOutput)`` whose ``E_saddle`` is
+    the barrier itself, or ``Err`` with ``EVENT_NOT_FOUND``. An adaptive
+    trial receives the raw worker result. The coordinator resolves it in
+    submission order, outside the manager thread, before table insertion.
+    """
+    pbc = np.broadcast_to(np.asarray(pbc, dtype=bool), (3,)).copy()
+    system = SimpleNamespace(positions=positions, cell=cell, pbc=pbc, types=types)
+    movable = movable_atom_indices(config, central_atom_idx, system)
+    seeds = draw_refine_seeds(seed_stream, config)
+    options = py_artn_refine_options(config.partn)
+    if getattr(config.eventsearch, "py_artn_force_backend", "lammps") == "rust":
+        options["force_backend"] = "rust"
+    predictor = getattr(config.eventsearch, "py_artn_force_predictor", "exact")
+    if predictor != "exact":
+        options["force_predictor"] = predictor
+    relax_radius = None
+    if config.eventsearch.active_volume:
+        av = config.eventsearch
+        if config.py_artn_force_region == "av":
+            options["av_radii"] = (av.rmov, av.rbuff)
+            if av.py_artn_hold_buffer:
+                options["av_hold_buffer"] = True
+            if config.frozen_atoms is not None:
+                options["av_frozen"] = frozen_atom_indices(
+                    config.frozen_atoms, positions, types
+                )
+        else:
+            relax_radius = av.rmov
+    request = dict(
+        positions=positions,
+        types=types,
+        cell=cell,
+        pbc=pbc,
+        movable=movable,
+        central_atom=int(central_atom_idx),
+        saddle_idx=saddle_idx,
+        saddle_positions=saddle_positions,
+        seeds=seeds,
+        delr_sad_thr=config.partn.r_delr_sad_thr,
+        relax_radius=relax_radius,
+        options=options,
+    )
+    if adaptive is not None:
+        return adaptive.submit(manager, request)
+    return _then(
+        manager.py_artn_refine(**request),
+        lambda raw: py_artn_refine_result(
+            raw, int(central_atom_idx), config.partn.verbosity
+        ),
+    )
+
+
+def py_artn_refine_result(
+    raw: RefineResult, central_atom_idx: int, verbosity: int = 0
+) -> Result[EventRefinementOutput, ErrorInfo]:
+    """Turn the Python ARTn refiner's result into a refinement `Result`.
+
+    At positive `[pARTn] verbosity` the debug log has one line per attempt:
+    its seed, its end, ``delr_sad`` and force calls.
+    """
+    logger = logging.getLogger("log")
+    if verbosity > 0 and logger.isEnabledFor(logging.DEBUG):
+        for number, attempt in enumerate(raw.attempts, start=1):
+            logger.debug(
+                "Python ARTn refinement atom %d attempt %d seed %d: %s, delr_sad=%s A, "
+                "%d force calls%s",
+                central_atom_idx,
+                number,
+                attempt.seed,
+                attempt.reason or "saddle",
+                attempt.delr_sad,
+                attempt.force_calls,
+                f" ({attempt.force_calls_predicted} predicted)"
+                if attempt.force_calls_predicted
+                else "",
+            )
+    if raw.success:
+        return Ok(
+            EventRefinementOutput(
+                central_atom_index=central_atom_idx,
+                saddle_positions=raw.saddle_positions,
+                E_saddle=raw.barrier,
+                refined="T",
+            )
+        )
+    return Err(
+        ErrorInfo(
+            type=ErrorType.EVENT_NOT_FOUND,
+            message="no event found",
+            details=(1, raw.reason),
+            variables={
+                "central_atom": central_atom_idx,
+                "delr_sad": raw.delr_sad,
+                "refiner": "py_artn",
+                "seeds": [attempt.seed for attempt in raw.attempts],
+            },
+        )
+    )
+
+
+def is_adaptive_cache(cache: object) -> bool:
+    """Return whether `cache` is the adaptive cache, without importing that module.
+
+    An adaptive cache can exist only once its module has been imported, so a
+    run without one never loads it.
+    """
+    module = sys.modules.get("pykmc.adaptive_cache")
+    return module is not None and isinstance(cache, module.AdaptiveCache)
 
 
 class Refinement:
@@ -33,6 +294,11 @@ class Refinement:
         The atomic environment of the system.
     manager : Manager
         Manager that dispatches the refinements to the workers.
+    refine_seeds : Optional[np.random.Generator]
+        The refinement seed stream (:func:`refine_seed_stream`); needed with
+        `refine_style = py_artn`.
+    event_cache : Optional[EventCache]
+        The event cache, if `[EventCache] enabled`.
     rng : np.random.Generator, optional
         Generator used to draw the seed of each refinement. A fresh unseeded
         one is used if None.
@@ -47,6 +313,8 @@ class Refinement:
         neighbors_list: NeighborsList,
         atomic_environment: AtomicEnvironment,
         manager: Manager,
+        refine_seeds: Optional[np.random.Generator] = None,
+        event_cache: "EventCache | AdaptiveCache | None" = None,
         rng: np.random.Generator | None = None,
     ) -> None:
         self.config = config
@@ -56,7 +324,21 @@ class Refinement:
         self.atomic_environment = atomic_environment
         self.manager = manager
         self.rng = rng if rng is not None else np.random.default_rng()
+        self.refine_seeds = refine_seeds
+        if is_adaptive_cache(event_cache):
+            self.adaptive, self.event_cache = event_cache, None
+        else:
+            self.adaptive, self.event_cache = None, event_cache
         self.results = None
+        # Refinements submitted to the engine, audits of cache hits excluded
+        self.n_run = 0
+        self._spheres: "dict[int, Sphere]" = {}
+        # With [EventCache] search: the step's event searches, by move atom
+        self._searched: dict[int, list[SimpleNamespace]] = {}
+        # With [frozen_atoms]: the step's frozen atoms
+        self._frozen: Optional[np.ndarray] = None
+        if config.eventsearch.refine_style == "py_artn" and refine_seeds is None:
+            raise ValueError("refine_style = py_artn needs the run's refinement seeds")
 
     def execute(
         self,
@@ -67,6 +349,10 @@ class Refinement:
         """Execute event refinements for each reference event in the df_reference_events dataframe.
 
         It stores the results of the event refinements in self.results.
+
+        With `[EventCache] search`, a successful search of the step may be stored
+        at its move atom, under the reference row and copy it matches, just
+        before that copy's lookup; :meth:`_store_searched` makes the checks.
 
         Parameters
         ----------
@@ -82,11 +368,18 @@ class Refinement:
         """
         existing_pairs = existing_pairs or set()
         self.results = []
+        self._take_searches()
+        self._frozen = None
+        if self.config.frozen_atoms is not None:
+            # No refinement, executed event or cache hit may move one
+            self._frozen = frozen_atom_indices(
+                self.config.frozen_atoms, self.system.positions, self.system.types
+            )
 
         total_refinements, supposed_ktot = self.get_total_refinements_todo(
             df_reference_events
         )
-        e_thr = self.get_energy_thr_refine(df_reference_events, supposed_ktot)
+        k_thr = self.get_rate_thr_refine(df_reference_events, supposed_ktot)
         self.loggers.info("log", "\t :=> Refining {} events".format(total_refinements))
 
         all_futures = []
@@ -105,12 +398,34 @@ class Refinement:
                     continue
                 ###=>refine single generic
                 futures = self.refine_single(
-                    at_idx, dfevent, total_energy, future_context, e_thr
+                    at_idx, dfevent, total_energy, future_context, k_thr
                 )
                 if isinstance(futures, list):  # If symmetries
                     all_futures.extend(futures)
                 else:
                     all_futures.append(futures)
+
+        if self.event_cache is not None and self.event_cache.search:
+            for searched in self._searched.values():
+                for s in searched:
+                    if not s.used:
+                        # Matched only by copies whose saddle is not finite
+                        self.event_cache.search_not_stored(
+                            "not_finite" if s.not_finite else "unmatched"
+                        )
+            self.event_cache.release()
+
+        if self.adaptive is not None:
+            self.adaptive.guard_channels(list(future_context.values()), self.manager)
+            # A later failure can withdraw an earlier warm start. Resolve
+            # the complete batch before finalizing any result for selection.
+            for future in all_futures:
+                ctx = future_context[future]
+                if "adaptive" in ctx:
+                    ctx["resolved"] = ctx["adaptive"].finish(
+                        self.manager, future.result()
+                    )
+            self.adaptive.release()
 
         # Get results and update values :
         for f in all_futures:
@@ -124,36 +439,293 @@ class Refinement:
                 "progress", total_refinements - len(future_context), total_refinements
             )
 
+            if "adaptive" in ctx:
+                trial = ctx["adaptive"]
+                raw = trial.finalize(self.manager, ctx["resolved"])
+                self.n_run += trial.extra_runs
+                res = py_artn_refine_result(
+                    raw, int(trial.job["central_atom"]), self.config.partn.verbosity
+                )
+                if res.is_ok():
+                    res.ok_value().cache_guard_id = trial.guard_id
+                if trial.used is not None and res.is_ok():
+                    res.ok_value().cache_source = "adaptive"
+                    res.ok_value().cache_entry_id = trial.used
+            if "hit" in ctx:
+                # An audited cache hit: record the fresh refinement, use the hit.
+                self._record_audit(res, ctx, total_energy)
+                res = Ok(ctx["hit"])
+
+            # Checked here, not through event_cache, so a run without a
+            # cache never imports it.
+            if res.is_ok() and not all(
+                np.all(np.isfinite(np.asarray(value, dtype=float)))
+                for value in (res.ok_value().saddle_positions, res.ok_value().E_saddle)
+            ):
+                # Compressing to the neighbours and displaced outer atoms
+                # would drop a non-finite coordinate elsewhere unseen.
+                res = Err(
+                    ErrorInfo(
+                        type=ErrorType.REFINEMENT_INVALID_SADDLE,
+                        message="Non-finite refined saddle or energy",
+                        variables={"n_ref_event": ctx["num_reference_event"]},
+                    )
+                )
             # update result
             if res.is_ok():
                 res.ok_value().min2_positions = ctx["min2_positions"]
                 res.ok_value().num_reference_event = ctx["num_reference_event"]
+                # The saddle covers the whole system. Outside rcut, keep the
+                # atoms it displaces, so the executed event moves them as well.
+                outer_atoms, saddle_displacements = self._displaced_outer_atoms(
+                    res.ok_value().saddle_positions, ctx["neighbors"]
+                )
+                res.ok_value().outer_atoms = outer_atoms
+                res.ok_value().outer_saddle_displacements = saddle_displacements[
+                    outer_atoms
+                ]
                 res.ok_value().saddle_positions = res.ok_value().saddle_positions[
                     ctx["neighbors"]
                 ]
                 # Keep the order the stored positions follow: the neighbors list is
                 # rebuilt every step, so a recycled event cannot re-derive it.
                 res.ok_value().neighbors = np.asarray(ctx["neighbors"], dtype=int)
+                # Where those atoms are now: the shell-displacement recycling rule
+                # measures how far they have moved since.
+                res.ok_value().shell_positions = ctx.get("shell_positions")
                 # Now check if energy barrier consistent with generic one
                 # TODO: with the active volume, E_saddle holds the barrier instead of
                 # the saddle total energy. Return the same quantity in both cases.
-                if self.config.eventsearch.active_volume:
+                if self._barrier_given():
                     res.ok_value().dE_forward = res.ok_value().E_saddle
                 else:
                     res.ok_value().dE_forward = res.ok_value().E_saddle - total_energy
+                refined_barrier = res.ok_value().dE_forward
+                central_atom = res.ok_value().central_atom_index
                 res = self.check_refinement_energy(
                     res,
-                    abs(res.ok_value().dE_forward - ctx["reference_energy_barrier"]),
+                    abs(refined_barrier - ctx["reference_energy_barrier"]),
                     self.config.eventsearch.refined_energy_thr,
                 )
+                if (
+                    res.is_ok()
+                    and self.event_cache is not None
+                    and res.ok_value().refined == "T"
+                ):
+                    self.event_cache.store(
+                        int(ctx["num_reference_event"]),
+                        self._sphere(central_atom, self.system.positions),
+                        ctx["neighbors"],
+                        ctx["final_displacements"],
+                        saddle_displacements,
+                        refined_barrier,
+                    )
+                if not res.is_ok():
+                    self.loggers.info(
+                        "log",
+                        "\t :=> Refinement mismatch: reference event {}, atom {}: "
+                        "barrier {:.4f} eV against {:.4f} eV, |dE| = {:.4f} eV > {} eV".format(
+                            ctx["num_reference_event"],
+                            central_atom,
+                            refined_barrier,
+                            ctx["reference_energy_barrier"],
+                            abs(refined_barrier - ctx["reference_energy_barrier"]),
+                            self.config.eventsearch.refined_energy_thr,
+                        ),
+                    )
 
             else:
                 err = res.err_value()
                 if not isinstance(err.variables, dict):
                     err.variables = {}
                 err.variables["n_ref_event"] = ctx["num_reference_event"]
+                if err.variables.get("delr_sad") is not None:
+                    self.loggers.info(
+                        "log",
+                        "\t :=> Refinement mismatch: reference event {}, atom {}: "
+                        "saddle moved {:.4f} A >= r_delr_sad_thr {} A".format(
+                            ctx["num_reference_event"],
+                            err.variables.get("central_atom"),
+                            err.variables["delr_sad"],
+                            self.config.partn.r_delr_sad_thr,
+                        ),
+                    )
 
             self.results.append(res)
+
+    def _displaced_outer_atoms(
+        self, saddle_positions: np.ndarray, neighbors: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Return the outer atoms the saddle displaces and every atom's displacement.
+
+        Displacements run from the current minimum to the saddle, each the
+        minimum-image vector, shape (N, 3). Outer atoms are those outside
+        `neighbors` displaced by more than `Reconstruction.saddle_disp_thr`.
+        """
+        return displaced_outer_atoms(
+            self.system,
+            saddle_positions,
+            neighbors,
+            self.config.reconstruction.saddle_disp_thr,
+        )
+
+    def _sphere(self, atom: int, positions: np.ndarray) -> "Sphere":
+        """Return the cache sphere of `atom` at the current minimum, once per step."""
+        if atom not in self._spheres:
+            self._spheres[atom] = self.event_cache.sphere(
+                positions, self.system.types, atom
+            )
+        return self._spheres[atom]
+
+    def _hit_output(
+        self, at_idx: int, hit: "Hit", positions: np.ndarray, total_energy: float
+    ) -> EventRefinementOutput:
+        """Return a cache hit as a ``C`` refinement with a full-system saddle."""
+        saddle = positions.copy()
+        saddle[hit.atoms] += hit.displacements
+        return EventRefinementOutput(
+            central_atom_index=at_idx,
+            saddle_positions=saddle,
+            E_saddle=hit.barrier
+            if self._barrier_given()
+            else total_energy + hit.barrier,
+            refined="C",
+            cache_source=hit.source,
+            cache_entry_id=hit.entry_id,
+        )
+
+    def _record_audit(
+        self,
+        res: Result[EventRefinementOutput, ErrorInfo],
+        ctx: dict,
+        total_energy: float,
+    ) -> None:
+        """Give the cache the fresh refinement of an audited hit."""
+        refined = None
+        if res.is_ok():
+            refined = res.ok_value().E_saddle
+            if not self._barrier_given():
+                refined -= total_energy
+        self.event_cache.record_audit(
+            ctx["hit"].central_atom_index,
+            ctx["num_reference_event"],
+            ctx["cached_barrier"],
+            refined,
+            source=ctx["hit_source"],
+            turned=ctx["hit_turned"],
+        )
+
+    def _take_searches(self) -> None:
+        """Take the step's searches from the cache by move atom, less unusable ones."""
+        self._searched = {}
+        if self.event_cache is None or not self.event_cache.search:
+            return
+        from .event_cache import _finite
+
+        search_events, self.event_cache.searched = self.event_cache.searched, []
+        for event in search_events:
+            # A NaN compares False with every tolerance: such a search would
+            # pass the copy checks and claim a copy.
+            if not _finite(
+                event.min1_positions,
+                event.min2_positions,
+                event.saddle_positions,
+                event.dE_forward,
+            ):
+                self.event_cache.search_not_stored("not_finite")
+                continue
+            if (
+                self.config.eventsearch.active_volume
+                and event.central_atom_index != event.move1_atom_index
+            ):
+                # Its active volume is not the one a refinement of the move
+                # atom has, so its barrier is not that refinement's.
+                self.event_cache.search_not_stored("centre")
+                continue
+            self._searched.setdefault(int(event.move1_atom_index), []).append(
+                SimpleNamespace(event=event, used=False, not_finite=False)
+            )
+
+    def _store_searched(
+        self,
+        at_idx: int,
+        dfevent: pd.Series,
+        neighbors: np.ndarray,
+        final_displacements: np.ndarray,
+        saddle_displacements: np.ndarray,
+        positions: np.ndarray,
+        copy: int,
+    ) -> None:
+        """Store the step's searches that are this copy of the event at this atom."""
+        from .event_cache import COPY_ATOL, _finite
+
+        # final_displacements, saddle_displacements: the copy's final and saddle
+        # positions on the site less the reference's mapped initial positions;
+        # positions: the step's minimum; copy: the copy's index in `sym_matrix`
+        for searched in self._searched.get(at_idx, ()):
+            event = searched.event
+            if searched.used:
+                continue
+            final = ase.geometry.find_mic(
+                (event.min2_positions - event.min1_positions)[neighbors],
+                self.system.cell,
+                pbc=True,
+            )[0]
+            # This copy: final displacements within COPY_ATOL, saddle within
+            # position_tol of the copy's
+            if np.any(np.abs(final - final_displacements) > COPY_ATOL):
+                continue
+            if not _finite(saddle_displacements):
+                # Not claimed: a later copy whose saddle is finite may be it.
+                searched.not_finite = True
+                continue
+            saddle = ase.geometry.find_mic(
+                event.saddle_positions - event.min1_positions,
+                self.system.cell,
+                pbc=True,
+            )[0]
+            tolerance = self.event_cache.position_tol
+            if np.any(
+                np.linalg.norm(saddle[neighbors] - saddle_displacements, axis=1)
+                > tolerance
+            ):
+                continue
+            searched.used = True
+            # Offered to the cache once, with its own saddle and barrier, unless
+            # the row's barrier is not finite, it is not an event, its minimum
+            # is not the step's, or its barrier is off the row's.
+            if not _finite(dfevent["energy_barrier"]):
+                self.event_cache.search_not_stored("not_finite")
+                continue
+            if np.linalg.norm(final, axis=1).max() <= tolerance:
+                self.event_cache.search_not_stored("null")
+                continue
+            # Relative to the move atom: the search's positions are centred.
+            off_minimum = ase.geometry.find_mic(
+                (event.min1_positions - event.min1_positions[at_idx])
+                - (positions - positions[at_idx]),
+                self.system.cell,
+                pbc=True,
+            )[1]
+            if off_minimum.max() > tolerance:
+                self.event_cache.search_not_stored("minimum")
+                continue
+            if (
+                abs(event.dE_forward - dfevent["energy_barrier"])
+                > self.config.eventsearch.refined_energy_thr
+            ):
+                self.event_cache.search_not_stored("energy")
+                continue
+            self.event_cache.store(
+                int(dfevent["idx_ref"]),
+                self._sphere(at_idx, positions),
+                neighbors,
+                final_displacements,
+                saddle,
+                event.dE_forward,
+                source="search",
+                copy=copy,  # until the step's release, this copy only
+            )
 
     def refine_single(
         self,
@@ -161,7 +733,7 @@ class Refinement:
         dfevent: pd.Series,
         total_energy: float,
         future_context: dict,
-        e_thr: float,
+        k_thr: float,
     ) -> list[Result[EventRefinementOutput, ErrorInfo]]:
         """Perform a single reference event refinement.
 
@@ -177,8 +749,8 @@ class Refinement:
             Total energy of the current configuration.
         future_context : dict
             Maps each submitted future to its context. Filled by this method.
-        e_thr : float
-            Reference events with a higher barrier are not refined, their
+        k_thr : float
+            Rate (ps^-1) under which the reference event is not refined; its
             reference values are used.
 
         Returns
@@ -234,6 +806,15 @@ class Refinement:
             ##=> Get Saddle positions to refine
 
             output_psr = result_psr.ok_value()
+            if self.event_cache is not None or self.adaptive is not None:
+                # The reference's initial positions mapped onto the site: the
+                # final positions less these tell symmetric copies apart.
+                mapped_initial = geometry.transform_positions(
+                    dfevent.at["initial_positions"].copy(),
+                    output_psr.rotation_matrix,
+                    output_psr.translation_matrix,
+                    output_psr.permutation_matrix,
+                )
 
             displacement_saddle = (
                 dfevent.at["saddle_positions"].copy()
@@ -253,8 +834,8 @@ class Refinement:
                 self.system.positions.copy()
             )  # save to restore system after
 
-            for sym_matrix, perm_matrix in zip(
-                dfevent.at["sym_matrix"], dfevent.at["sym_perm"], strict=False
+            for copy, (sym_matrix, perm_matrix) in enumerate(
+                zip(dfevent.at["sym_matrix"], dfevent.at["sym_perm"], strict=False)
             ):
                 ###=> Apply symmetries to displacements
                 new_displacement_saddle = geometry.transform_positions(
@@ -286,14 +867,25 @@ class Refinement:
                     output_psr.permutation_matrix,
                 )
                 neighbors = self.neighbors_list.get_neighbors("rcut", at_idx).copy()
+                # The frozen rcut atoms stay where they are, in the saddle the
+                # refiner starts from and in the final positions the event is
+                # executed toward. The cache keeps the reference's displacements.
+                held_saddle, held_final = new_positions_saddle, new_positions_final
+                if self._frozen is not None:
+                    held = np.isin(neighbors, self._frozen)
+                    frozen_now = current_positions[np.asarray(neighbors)[held]]
+                    held_saddle = new_positions_saddle.copy()
+                    held_final = new_positions_final.copy()
+                    held_saddle[held] = frozen_now
+                    held_final[held] = frozen_now
 
                 ###=> move the system to the saddle point
                 self.system.update_positions(
-                    new_positions=new_positions_saddle, atom_idx=neighbors
+                    new_positions=held_saddle, atom_idx=neighbors
                 )
-                if (
-                    dfevent.at["energy_barrier"] > e_thr
-                ):  # We dont refine, we use generic date
+                hit = None
+                adaptive = None
+                if dfevent.at["k"] < k_thr:  # We dont refine, we use generic date
                     # create a fake future to store the result
                     f = concurrent.futures.Future()
                     # TODO: same as in execute(), E_saddle differs with the active volume.
@@ -303,7 +895,7 @@ class Refinement:
                                 central_atom_index=at_idx,
                                 saddle_positions=self.system.positions.copy(),
                                 E_saddle=dfevent["energy_barrier"]
-                                if self.config.eventsearch.active_volume
+                                if self._barrier_given()
                                 else total_energy + dfevent["energy_barrier"],
                                 refined="F",
                             )
@@ -311,11 +903,76 @@ class Refinement:
                     )
 
                 else:  # we refine
-                    # TODO: partn_refine takes different inputs with and without the
-                    # active volume. With it: the minimum positions plus the saddle
-                    # positions of the rcut atoms. Without it: all saddle positions.
-                    # Use the same inputs in both cases.
-                    if self.config.eventsearch.active_volume:
+                    if self.event_cache is not None:
+                        self._store_searched(
+                            at_idx,
+                            dfevent,
+                            neighbors,
+                            new_positions_final - mapped_initial,
+                            new_positions_saddle - mapped_initial,
+                            current_positions,
+                            copy,
+                        )
+                        hit = self.event_cache.lookup(
+                            int(dfevent["idx_ref"]),
+                            self._sphere(at_idx, current_positions),
+                            neighbors,
+                            new_positions_final - mapped_initial,
+                            copy=copy,
+                            saddle_displacements=new_positions_saddle - mapped_initial,
+                            barrier=dfevent["energy_barrier"],
+                            frozen=self._frozen,
+                        )
+                    # TODO : same here, we should send the same information to the partn_refine function
+                    # TODO : when AV, partn_refine needs the minimum positions to compute the initial energy with AV
+                    # TODO : but this is the third parameter here, and without AV, the third parameter is the saddle positions.
+                    # TODO : and with AV, you only need to send saddle positions in the rcut, while without we send all saddle positions, this is just too confusing
+                    if hit is not None and not self.event_cache.audit:
+                        if self.config.eventsearch.refine_style == "py_artn":
+                            # Draw the seeds the refinement would have used, so
+                            # the refinements that do run keep theirs.
+                            draw_refine_seeds(self.refine_seeds, self.config)
+                        f = concurrent.futures.Future()
+                        f.set_result(
+                            Ok(
+                                self._hit_output(
+                                    at_idx, hit, current_positions, total_energy
+                                )
+                            )
+                        )
+                    elif self.config.eventsearch.refine_style == "py_artn":
+                        if self.adaptive is not None:
+                            from .adaptive_cache import AdaptiveTrial, Placement
+
+                            copy_info = Placement(
+                                reference=int(dfevent["idx_ref"]),
+                                barrier=float(dfevent["energy_barrier"]),
+                                final=held_final.copy(),
+                                destination=self.adaptive.delta(
+                                    new_positions_final - mapped_initial
+                                ),
+                                turn=np.asarray(sym_matrix).T
+                                @ np.asarray(output_psr.rotation_matrix).T,
+                                core_order=np.asarray(perm_matrix)[
+                                    output_psr.permutation_matrix
+                                ],
+                                frozen=self._frozen,
+                            )
+                            adaptive = AdaptiveTrial(self.adaptive, copy_info)
+                        f = submit_py_artn_refine(
+                            self.manager,
+                            self.config,
+                            self.refine_seeds,
+                            at_idx,
+                            current_positions.copy(),
+                            self.system.cell,
+                            self.system.types.copy(),
+                            self.system.pbc,
+                            neighbors.copy(),
+                            self.system.positions.copy()[neighbors.copy()],
+                            adaptive=adaptive,
+                        )
+                    elif self.config.eventsearch.active_volume:
                         # add a job to manager queue
                         f = self.manager.partn_refine(
                             config=self.config,
@@ -341,21 +998,46 @@ class Refinement:
                             saddle_idx=neighbors.copy(),
                             zseed=draw_seed(self.rng),
                         )  # send copy not reference !
+                    if hit is None:
+                        self.n_run += 1
                 futures.append(f)
 
                 # NOTE: TEMPORARY, NEED TO FIND A BETTER WAY
                 future_context[f] = {
                     "min2_positions": ase.geometry.wrap_positions(
-                        new_positions_final, cell=self.system.cell, pbc=True
+                        held_final, cell=self.system.cell, pbc=self.system.pbc
                     ),
                     "num_reference_event": dfevent["idx_ref"],
                     "reference_energy_barrier": dfevent["energy_barrier"],
                     "neighbors": neighbors.copy(),
+                    "shell_positions": current_positions[neighbors].copy(),
                 }
+                if self.adaptive is not None:
+                    future_context[f]["central_atom"] = int(at_idx)
+                if adaptive is not None:
+                    future_context[f]["adaptive"] = adaptive
+                if self.event_cache is not None:
+                    future_context[f]["final_displacements"] = (
+                        new_positions_final - mapped_initial
+                    )
+                    if hit is not None and self.event_cache.audit:
+                        future_context[f]["hit"] = self._hit_output(
+                            at_idx, hit, current_positions, total_energy
+                        )
+                        future_context[f]["cached_barrier"] = hit.barrier
+                        future_context[f]["hit_source"] = hit.source
+                        future_context[f]["hit_turned"] = hit.turned
 
                 # => Restore the system to its initial state
                 self.system.update_positions(current_positions)
             return futures
+
+    def _barrier_given(self) -> bool:
+        """Return whether `E_saddle` is the barrier: pARTn with AV, or Python ARTn."""
+        return bool(
+            self.config.eventsearch.active_volume
+            or self.config.eventsearch.refine_style == "py_artn"
+        )
 
     def check_refinement_energy(
         self,
@@ -415,25 +1097,27 @@ class Refinement:
             supposed_ktot += dfevent.at["k"] * n_atoms
         return total, supposed_ktot
 
-    def get_energy_thr_refine(
+    def get_rate_thr_refine(
         self, df_reference_events: pd.DataFrame, supposed_ktot: float
     ) -> float:
-        """Return the energy barrier above which events are not refined."""
-        tol = self.config.control.refine_thr
-        k_thr = supposed_ktot * tol
+        """Return the rate (ps^-1) under which reference events are not refined.
 
-        # get energy corresponding to the first k value just under k_thr
-        mask = df_reference_events["k"] < k_thr
+        The cut is `refine_thr` times `supposed_ktot`, the total rate if every
+        reference event were applied on every atom it fits. The threshold is
+        the largest reference rate under the cut, lowered by the Boltzmann
+        factor of 0.1 eV as a margin; with no rate under the cut, it is the
+        rate of a 0.1 eV barrier with the prefactor `k0`.
+        """
+        # A generic rate alone cannot qualify a directed placement. Even a
+        # slow reverse must get the opportunity to refine at the live source.
+        if getattr(self.config.reconstruction, "preselect_directions", False):
+            return 0.0
+        margin = math.exp(-0.1 / (constants.KB * self.config.rateconstant.T))
+        k_cut = supposed_ktot * self.config.control.refine_thr
+        mask = df_reference_events["k"] < k_cut
         if mask.any():
-            e_value = (
-                df_reference_events.loc[mask]
-                .sort_values("k")
-                .iloc[-1]["energy_barrier"]
-            )
-        else:  # refine no event
-            e_value = 0.0
-        e_value += 0.1  # to be sure want using condition
-        return e_value
+            return float(df_reference_events.loc[mask, "k"].max()) * margin
+        return self.config.rateconstant.k0 * margin
 
     def get_successes_results(self) -> list[EventRefinementOutput]:
         """Return successful results.

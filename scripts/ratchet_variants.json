@@ -1,0 +1,856 @@
+{
+  "about": [
+    "Variants of the examples for scripts/examples_ratchet.py: an example ('base') with some input keys set ('set', by section; section names match case-insensitively, a missing section is added).",
+    "A baseline entry in scripts/examples_baseline.json can name a variant in place of an example.",
+    "'seeds' makes a seeded variant: each seed sets [Control] seed and is recorded and checked on its own (see the ratchet's docstring). A seeded check is compared with the entry's tolerances on every platform; the recording platform and exact repeats are reported, never a verdict. --update records at least --runs distinct seeds, adding seeds after the declared ones if there are fewer.",
+    "'require' holds hard checks, independent of the tolerance floors: 'min'/'max' bound a count, 'below' names an entry whose median the count must stay under, and 'same_events' names another seeded variant ('entry') whose run with the same seed on the checking host must select the same events ('contract' says which). A comparison that cannot be made is reported as missing coverage, not passed.",
+    "--update never rewrites this file."
+  ],
+  "variants": {
+    "Ni_fcc_2047at_monovacancy+py_artn": {
+      "about": "pyKMC's Python ARTn for the search and the refinement, a run seed, and one frozen atom (617, 9.6 A from the vacancy, outside the atoms an event moves in these 3 steps). nsearch 20: with 10, about 1 seeded run in 10 finds no event at step 1.",
+      "base": "Ni_fcc_2047at_monovacancy",
+      "set": {
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn",
+          "nsearch": 20
+        },
+        "Frozen_Atoms": {
+          "indices": "617"
+        }
+      },
+      "seeds": [
+        1,
+        2,
+        3
+      ]
+    },
+    "Ni_fcc_2047at_monovacancy+py_artn+rust": {
+      "about": "The variant above with Python ARTn's search and refinement forces from the Rust EAM library ([EventSearch] py_artn_force_backend = rust); the refinement's pre-relaxation, the first minimization and event execution stay on LAMMPS. The forces are the same, so it is held to the step-1 counters and the force calls per search of Ni_fcc_2047at_monovacancy+py_artn. Skipped where the library is not built (PYKMC_BUILD_RUST_EAM=1).",
+      "base": "Ni_fcc_2047at_monovacancy",
+      "needs": "rust_eam",
+      "set": {
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn",
+          "nsearch": 20,
+          "py_artn_force_backend": "rust"
+        },
+        "Frozen_Atoms": {
+          "indices": "617"
+        }
+      },
+      "seeds": [
+        1,
+        2,
+        3
+      ],
+      "require": {
+        "counters_of": {
+          "entry": "Ni_fcc_2047at_monovacancy+py_artn",
+          "counters": [
+            "energy_1",
+            "k_ratio_1",
+            "nmoved_1",
+            "drmax_1",
+            "force_calls_per_search"
+          ]
+        }
+      }
+    },
+    "Ni_fcc_2047at_monovacancy+py_artn+rust+reuse": {
+      "about": "The variant above with predicted forces in Python ARTn's perpendicular relaxation ([EventSearch] py_artn_force_predictor = reuse: it returns the last exact force again for some calls; every relaxation exit, Lanczos probe and uphill move stays exact). Saddles and barriers come from exact forces, so it is held to the step-1 counters of Ni_fcc_2047at_monovacancy+py_artn+rust; its force calls per search differ by design and are its own. Skipped where a library it needs is not built (PYKMC_BUILD_RUST_EAM=1).",
+      "base": "Ni_fcc_2047at_monovacancy",
+      "needs": "rust_eam",
+      "set": {
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn",
+          "nsearch": 20,
+          "py_artn_force_backend": "rust",
+          "py_artn_force_predictor": "reuse"
+        },
+        "Frozen_Atoms": {
+          "indices": "617"
+        }
+      },
+      "seeds": [
+        1,
+        2,
+        3
+      ],
+      "require": {
+        "counters_of": {
+          "entry": "Ni_fcc_2047at_monovacancy+py_artn+rust",
+          "counters": [
+            "energy_1",
+            "k_ratio_1",
+            "nmoved_1",
+            "drmax_1"
+          ]
+        }
+      }
+    },
+    "Ni_fcc_2047at_monovacancy+py_artn+rust+chemgp": {
+      "about": "The variant above with predicted forces in Python ARTn's perpendicular relaxation ([EventSearch] py_artn_force_predictor = chemgp: it predicts with ChemGP's Gaussian process for some calls; every relaxation exit, Lanczos probe and uphill move stays exact). Saddles and barriers come from exact forces, so it is held to the step-1 counters of Ni_fcc_2047at_monovacancy+py_artn+rust; its force calls per search differ by design and are its own. Skipped where a library it needs is not built (PYKMC_BUILD_RUST_EAM=1, PYKMC_BUILD_CHEMGP=1).",
+      "base": "Ni_fcc_2047at_monovacancy",
+      "needs": [
+        "rust_eam",
+        "chemgp"
+      ],
+      "set": {
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn",
+          "nsearch": 20,
+          "py_artn_force_backend": "rust",
+          "py_artn_force_predictor": "chemgp"
+        },
+        "Frozen_Atoms": {
+          "indices": "617"
+        }
+      },
+      "seeds": [
+        1,
+        2,
+        3
+      ],
+      "require": {
+        "counters_of": {
+          "entry": "Ni_fcc_2047at_monovacancy+py_artn+rust",
+          "counters": [
+            "energy_1",
+            "k_ratio_1",
+            "nmoved_1",
+            "drmax_1"
+          ]
+        }
+      }
+    },
+    "Ni_fcc_2047at_monovacancy+py_artn+av": {
+      "about": "Ni_fcc_2047at_monovacancy+py_artn on pARTn's active volume (active_volume = True, py_artn_forces = av), with the rmov and rbuff of Ni_fcc_2047at_monovacancy+dimer: the search and the refinement see zero force on the buffer beyond rmov but move it, and the frozen atom 617 is held wherever it falls in the active volume. The LAMMPS reference for the Rust variant below.",
+      "base": "Ni_fcc_2047at_monovacancy",
+      "set": {
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn",
+          "nsearch": 20,
+          "active_volume": "True",
+          "rmov": 9.0,
+          "rbuff": 7.0,
+          "py_artn_forces": "av"
+        },
+        "Frozen_Atoms": {
+          "indices": "617"
+        }
+      },
+      "seeds": [
+        1,
+        2,
+        3
+      ]
+    },
+    "Ni_fcc_2047at_monovacancy+py_artn+av+rust": {
+      "about": "The variant above with Python ARTn's search and refinement forces from the Rust EAM library ([EventSearch] py_artn_force_backend = rust). LAMMPS still builds the active volume, pre-relaxes each refinement and gives its minimum energy E_init; the Rust evaluator follows the moving buffer atoms. The forces are the same, so it is held to the step-1 counters and the force calls per search of Ni_fcc_2047at_monovacancy+py_artn+av. Skipped where the library is not built (PYKMC_BUILD_RUST_EAM=1).",
+      "base": "Ni_fcc_2047at_monovacancy",
+      "needs": "rust_eam",
+      "set": {
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn",
+          "nsearch": 20,
+          "active_volume": "True",
+          "rmov": 9.0,
+          "rbuff": 7.0,
+          "py_artn_forces": "av",
+          "py_artn_force_backend": "rust"
+        },
+        "Frozen_Atoms": {
+          "indices": "617"
+        }
+      },
+      "seeds": [
+        1,
+        2,
+        3
+      ],
+      "require": {
+        "counters_of": {
+          "entry": "Ni_fcc_2047at_monovacancy+py_artn+av",
+          "counters": [
+            "energy_1",
+            "k_ratio_1",
+            "nmoved_1",
+            "drmax_1",
+            "force_calls_per_search"
+          ]
+        }
+      }
+    },
+    "NiCr_fcc_447at_slab_monovacancy+py_artn": {
+      "about": "The NiCr slab, two species (Bonny's Fe-Ni-Cr setfl mapped Cr Ni), with pyKMC's Python ARTn for the search and the refinement, and a run seed: the LAMMPS reference for the Rust variant below. Not in the default list.",
+      "base": "NiCr_fcc_447at_slab_monovacancy",
+      "set": {
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        }
+      },
+      "seeds": [
+        1,
+        2,
+        3
+      ]
+    },
+    "NiCr_fcc_447at_slab_monovacancy+py_artn+rust": {
+      "about": "The variant above with Python ARTn's search and refinement forces from the Rust EAM library ([EventSearch] py_artn_force_backend = rust), on two species: each type takes its element's tables and mass from the setfl file, as LAMMPS eam/alloy maps them. The refinement's pre-relaxation, the first minimization and event execution stay on LAMMPS. It is checked against its own baseline entry, pooled from its own seeds, and is not held to NiCr_fcc_447at_slab_monovacancy+py_artn: the two pools can keep different seeds. Its agreement with LAMMPS is shown seed by seed (the same step rows for the same seed) in the verification record. Skipped where the library is not built (PYKMC_BUILD_RUST_EAM=1). Not in the default list.",
+      "base": "NiCr_fcc_447at_slab_monovacancy",
+      "needs": "rust_eam",
+      "set": {
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn",
+          "py_artn_force_backend": "rust"
+        }
+      },
+      "seeds": [
+        1,
+        2,
+        3
+      ]
+    },
+    "Ni_fcc_4000at_monovacancy+sia+py_artn": {
+      "about": "The shipped active-volume example (active_volume = True) with pyKMC's Python ARTn for the search and the refinement, and a run seed. On a CPU search instance its force region is the full system with the atoms beyond rmov held fixed (py_artn_forces unset).",
+      "base": "Ni_fcc_4000at_monovacancy+sia",
+      "set": {
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        }
+      },
+      "seeds": [
+        1,
+        2,
+        3
+      ]
+    },
+    "Ni_fcc_2047at_monovacancy+dimer": {
+      "about": "The dimer search with pyKMC's Python ARTn refinement and a run seed. The active volume is on, as the dimer design record rules for gate runs (2026-11-17): atoms within rmov of the central atom move; rmov and rbuff are those of the shipped active-volume example. [Dimer] dav is set to True, its default when this variant was written, so the baseline does not move if that default changes. start_radius 3.0 as in the user guide.",
+      "base": "Ni_fcc_2047at_monovacancy",
+      "set": {
+        "EventSearch": {
+          "style": "dimer",
+          "refine_style": "py_artn",
+          "nsearch": 20,
+          "active_volume": "True",
+          "rmov": 9.0,
+          "rbuff": 7.0
+        },
+        "Dimer": {
+          "start_radius": 3.0,
+          "dav": "True"
+        }
+      },
+      "seeds": [
+        1,
+        2,
+        3
+      ]
+    },
+    "Ni_fcc_2047at_monovacancy+dimer+partn+frozen": {
+      "about": "The seeded Ni monovacancy dimer variant with pARTn refinement and two second-shell atoms frozen (910 and 1197, inside rcut and the active volume's core). It guards the bug that KMC steps moved frozen atoms (issue 192). [pARTn] zseed = 1, as in the loop decks, so each seed repeats exactly: with zseed = 0 pARTn seeds itself from the clock, the refined rates vary in their last printed digits, and seed 1, on the edge of the k_ratio_1 band, fell outside it.",
+      "base": "Ni_fcc_2047at_monovacancy",
+      "set": {
+        "EventSearch": {
+          "style": "dimer",
+          "refine_style": "partn",
+          "nsearch": 20,
+          "active_volume": "True",
+          "rmov": 9.0,
+          "rbuff": 7.0
+        },
+        "Dimer": {
+          "start_radius": 3.0,
+          "dav": "True"
+        },
+        "Frozen_Atoms": {
+          "indices": "910 1197"
+        },
+        "pARTn": {
+          "zseed": 1
+        }
+      },
+      "seeds": [
+        1,
+        2,
+        3
+      ]
+    },
+    "Fe_bcc_6746at_bivacancies+py_artn": {
+      "about": "Two vacancies with pyKMC's Python ARTn for the search and the refinement, a run seed and 5 workers: the event cache variants' run with the cache off.",
+      "base": "Fe_bcc_6746at_bivacancies",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        }
+      },
+      "seeds": [
+        1
+      ]
+    },
+    "Fe_bcc_6746at_bivacancies+py_artn+rust": {
+      "about": "The variant above with Python ARTn's search and refinement forces from the Rust EAM library ([EventSearch] py_artn_force_backend = rust), on one element (Fe) of a two-element setfl file (Fe C). The refinement's pre-relaxation, the first minimization and event execution stay on LAMMPS. The forces are the same, so it is held to the step-1 counters and the force calls per search of Fe_bcc_6746at_bivacancies+py_artn. Skipped where the library is not built (PYKMC_BUILD_RUST_EAM=1). Each check also runs the LAMMPS entry with the same seed and requires the same events (require.same_events). Not in the default list (the baseline's large set).",
+      "base": "Fe_bcc_6746at_bivacancies",
+      "needs": "rust_eam",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn",
+          "py_artn_force_backend": "rust"
+        }
+      },
+      "seeds": [
+        1
+      ],
+      "require": {
+        "counters_of": {
+          "entry": "Fe_bcc_6746at_bivacancies+py_artn",
+          "counters": [
+            "energy_1",
+            "k_ratio_1",
+            "nmoved_1",
+            "drmax_1",
+            "force_calls_per_search"
+          ]
+        },
+        "same_events": {
+          "entry": "Fe_bcc_6746at_bivacancies+py_artn",
+          "contract": "force-source event identity: with the same seed on the checking host, every step selects the same hop (central atom and reference event in pykmc.events, Ref and Nmoved in pykmc.out) with the same selection draws, barrier Ea within 1e-6 eV and E within 1e-7 eV. The variant's tolerances and require bounds still apply."
+        }
+      }
+    },
+    "Fe_bcc_6746at_bivacancies+py_artn+event_cache": {
+      "about": "The run above with the event cache on (move_atom centre, same orientation, radius 10 A, position_tol 0.02 A). Hits must come from step 2 on, and fewer refinements must run than with the cache off.",
+      "base": "Fe_bcc_6746at_bivacancies",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        },
+        "EventCache": {
+          "enabled": "True"
+        }
+      },
+      "seeds": [
+        1
+      ],
+      "require": {
+        "min": {
+          "cache_hits_after_step_1": 1
+        },
+        "below": {
+          "refinements_run": "Fe_bcc_6746at_bivacancies+py_artn"
+        }
+      }
+    },
+    "Fe_bcc_6746at_bivacancies+py_artn+event_cache+audit": {
+      "about": "The event cache run above with audit on: every hit is refined anyway and the barrier difference recorded. It must select the same events as with audit off (require.same_events, run on the checking host; this replaced the exact step-row match with the audit-off recording). Hits over 2.5 meV are reported, not failed: passing that line on this cell is the radius and tolerance scan's job.",
+      "base": "Fe_bcc_6746at_bivacancies",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True"
+        }
+      },
+      "seeds": [
+        1
+      ],
+      "require": {
+        "same_events": {
+          "entry": "Fe_bcc_6746at_bivacancies+py_artn+event_cache",
+          "contract": "audit on/off event identity: with the same seed on the checking host, every step selects the same hop (central atom and reference event in pykmc.events, Ref and Nmoved in pykmc.out) with the same selection draws (time draw dT*k_tot equal within the ratchet's DRAW_TOLERANCE), and the same step state within physical bounds (barrier Ea within 1e-6 eV; E within 1e-7 eV, drmax and drtot within 0.01 A, one unit of what pykmc.out prints). A value either run lacks is missing coverage. In a basin step the hop from pykmc.events is the event selected before the basin, while pykmc.out records the basin exit's Ref; this variant runs with the basin off. The variant's tolerances and require bounds still apply."
+        }
+      }
+    },
+    "Fe_bcc_1999at_monovacancy+py_artn+event_cache+audit": {
+      "about": "One vacancy: the event cache on with audit, Python ARTn search and refinement, a run seed, 5 workers. Seeds 2 and 3 hop the vacancy at step 2, so step 3's hits are lattice translations of the events stored at step 1; seed 1 steps back to the start, so its hits are the same sites. Seed 2 is first so that a check runs a translation. Every audited hit must be within 2.5 meV of its fresh refinement.",
+      "base": "Fe_bcc_1999at_monovacancy",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True"
+        }
+      },
+      "seeds": [
+        2,
+        3,
+        1
+      ],
+      "require": {
+        "max": {
+          "cache_worst_audit_error": 0.0025
+        },
+        "min": {
+          "cache_audited": 1
+        }
+      }
+    },
+    "Fe_bcc_1999at_monovacancy+py_artn+event_cache+midpoint+audit": {
+      "about": "The one-vacancy event cache run above with centre = midpoint: the sphere is centred on the displacement-weighted mean of the initial and final positions of the atoms the mapped reference event moves, not on the move atom. Same seeds, radius and tolerance. Every audited hit must be within 2.5 meV of its fresh refinement.",
+      "base": "Fe_bcc_1999at_monovacancy",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True",
+          "centre": "midpoint"
+        }
+      },
+      "seeds": [
+        2,
+        3,
+        1
+      ],
+      "require": {
+        "max": {
+          "cache_worst_audit_error": 0.0025
+        },
+        "min": {
+          "cache_audited": 1
+        }
+      }
+    },
+    "Ni_fcc_4001at_sia+py_artn+event_cache+audit": {
+      "about": "The Ni self-interstitial example with the event cache on with audit, Python ARTn search and refinement, a run seed, 5 workers. Hits over 2.5 meV are reported, not failed: passing that line on this cell is the radius and tolerance scan's job.",
+      "base": "Ni_fcc_4001at_sia",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True"
+        },
+        "Lammps": {
+          "minimize": "0.0 1e-4 10000 100000"
+        }
+      },
+      "seeds": [
+        1
+      ]
+    },
+    "Ni_fcc_4001at_sia+py_artn+event_cache+midpoint+audit": {
+      "about": "The Ni self-interstitial event cache run above with centre = midpoint. The centre sits about 0.9 A from the move atom and rcut is 9.35 A, so a 10 A sphere would leave rcut atoms outside: each event's radius is raised to rcut plus its centre's offset (about 10.25 A). It must store events and use them after step 1; without that floor it stores nothing. Hits over 2.5 meV are reported, not failed, as for the run above.",
+      "base": "Ni_fcc_4001at_sia",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True",
+          "centre": "midpoint"
+        },
+        "Lammps": {
+          "minimize": "0.0 1e-4 10000 100000"
+        }
+      },
+      "seeds": [
+        1
+      ],
+      "require": {
+        "min": {
+          "cache_stored": 1,
+          "cache_hits_after_step_1": 1
+        }
+      }
+    },
+    "Ni_fcc_4001at_sia+py_artn+event_cache+midpoint+mapped+audit": {
+      "about": "The midpoint run above with lookup_centre = mapped: a lookup cuts the site's sphere around the site's own centre, from the reference event mapped onto it, and atoms near the surface of either sphere may go unpaired. It must store events and use them after step 1. Hits over 2.5 meV are reported, not failed.",
+      "base": "Ni_fcc_4001at_sia",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True",
+          "centre": "midpoint",
+          "lookup_centre": "mapped"
+        },
+        "Lammps": {
+          "minimize": "0.0 1e-4 10000 100000"
+        }
+      },
+      "seeds": [
+        1
+      ],
+      "require": {
+        "min": {
+          "cache_stored": 1,
+          "cache_hits_after_step_1": 1
+        }
+      }
+    },
+    "Fe_bcc_1999at_monovacancy+py_artn+event_cache+any+audit": {
+      "about": "The one-vacancy event cache run with audit, with orientation = any: a rotated or mirrored copy of a stored event is a hit. The hops of the vacancy's neighbours are copies of one event, so hits that needed a turn must occur. Every audited hit must be within 2.5 meV of its fresh refinement, and no cached event may fail endpoint validation. The step record must carry entries_without_turns, the stored entries that get no turns; the most at any step is part of each seed's record.",
+      "base": "Fe_bcc_1999at_monovacancy",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True",
+          "orientation": "any"
+        }
+      },
+      "seeds": [
+        2,
+        3,
+        1
+      ],
+      "require": {
+        "max": {
+          "cache_worst_audit_error": 0.0025,
+          "cache_failed_cached": 0
+        },
+        "min": {
+          "cache_audited": 1,
+          "cache_turned_hits": 1,
+          "cache_entries_without_turns": 0
+        }
+      }
+    },
+    "Fe_bcc_1999at_monovacancy+py_artn+event_cache+search+audit": {
+      "about": "The one-vacancy event cache run with audit, and each event search of the step stored at its own move atom as well ([EventCache] search). The searches of step 1 find the vacancy hop at several of the eight neighbours, so the refinements of those atoms are hits in step 1 and fewer refinements run than in the Fe_bcc_1999at_monovacancy+py_artn+event_cache+audit run (a seed's record keeps the search hits, the search entries stored and the refinements run at each step). Every audited hit, from either source, must be within 2.5 meV of its fresh refinement.",
+      "base": "Fe_bcc_1999at_monovacancy",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True",
+          "search": "True"
+        }
+      },
+      "seeds": [
+        2,
+        3,
+        1
+      ],
+      "require": {
+        "max": {
+          "cache_worst_audit_error": 0.0025
+        },
+        "min": {
+          "cache_audited": 1,
+          "cache_hits_search": 1
+        },
+        "below": {
+          "refinements_run": "Fe_bcc_1999at_monovacancy+py_artn+event_cache+audit"
+        }
+      }
+    },
+    "Fe_bcc_1999at_monovacancy+py_artn+event_cache+reverse+audit": {
+      "about": "The one-vacancy event cache run with audit, and the reverse of each executed event stored as well ([EventCache] reverse). Step 1's hop ends in the split state; the hop back from there is the reverse entry, so the run must have a hit from it (it comes at step 2, and a seed's record keeps the hits of each step). Every audited hit, from either source, must be within 2.5 meV of its fresh refinement.",
+      "base": "Fe_bcc_1999at_monovacancy",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True",
+          "reverse": "True"
+        }
+      },
+      "seeds": [
+        2,
+        3,
+        1
+      ],
+      "require": {
+        "max": {
+          "cache_worst_audit_error": 0.0025
+        },
+        "min": {
+          "cache_audited": 1,
+          "cache_hits_reverse": 1
+        }
+      }
+    },
+    "Fe_bcc_1999at_monovacancy+py_artn+event_cache+reverse+from_hits+audit": {
+      "about": "The reverse variant with [EventCache] reverse_from_hits: an executed event that was a cache hit gives a reverse too. It is for a run long enough that a step executes a hit and a later step hits its reverse, so the run must have a hit of that source as well as one on the reverse of a refined event. No baseline is recorded for it yet. Every audited hit, from any source, must be within 2.5 meV (this ratchet's audit tolerance, not a pyKMC setting) of its fresh refinement.",
+      "base": "Fe_bcc_1999at_monovacancy",
+      "set": {
+        "Control": {
+          "n_sessions": 5
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True",
+          "reverse": "True",
+          "reverse_from_hits": "True"
+        }
+      },
+      "seeds": [
+        2,
+        3,
+        1
+      ],
+      "require": {
+        "max": {
+          "cache_worst_audit_error": 0.0025
+        },
+        "min": {
+          "cache_audited": 1,
+          "cache_hits_reverse": 1,
+          "cache_hits_reverse_hit": 1
+        }
+      }
+    },
+    "Fe_bcc_1999at_monovacancy+dimer": {
+      "about": "Seeded Fe vacancy search with the dimer ported from SEAKMC. The movable radius (10.7 angstroms) and local start (3 angstroms) match the Fe vacancy paired benchmark. One KMC step records the hop, its barrier and the search force calls.",
+      "base": "Fe_bcc_1999at_monovacancy",
+      "set": {
+        "Control": {
+          "n_sessions": 3
+        },
+        "EventSearch": {
+          "style": "dimer",
+          "refine_style": "py_artn",
+          "nsearch": 2,
+          "active_volume": "True",
+          "rmov": 10.7,
+          "rbuff": 7.0
+        },
+        "Dimer": {
+          "start_radius": 3.0,
+          "dav": "True"
+        }
+      },
+      "seeds": [
+        1
+      ],
+      "record_saddles": true
+    },
+    "Fe_bcc_3457at_sia+dimer": {
+      "about": "Three seeded KMC steps on the relaxed Fe self-interstitial with the local-system dimer, DAV and pARTn refinement. Records the catalogued saddle coordinates and dimer search data.",
+      "base": "Fe_bcc_3457at_sia",
+      "set": {
+        "EventSearch": {
+          "style": "dimer"
+        },
+        "pARTn": {
+          "zseed": 1
+        },
+        "Dimer": {
+          "dav": "True",
+          "local_system": "True"
+        }
+      },
+      "seeds": [
+        20261118,
+        20261119
+      ],
+      "record_saddles": true
+    },
+    "Fe_bcc_1998at_divacancy+py_artn+event_cache+search+recycle+audit": {
+      "about": "Two vacancies in bcc Fe (FeP_mm, eam/fs) with the test settings of the fast Python ARTn stack: Python ARTn search and refinement on the active volume (py_artn_forces = av), the event cache with its defaults plus the search source, audit on, and recycling on. The vacancies start 13.0 A apart, so recycling carries refined rows (RT) between steps and the cache serves hits after step 1. It is the one entry that runs recycling, and recycling together with the cache. Every audited hit must be within 2.5 meV of its fresh refinement.",
+      "base": "Fe_bcc_1998at_divacancy",
+      "set": {
+        "Control": {
+          "n_sessions": 5,
+          "recycle": "True"
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn",
+          "active_volume": "True",
+          "rmov": 7.7,
+          "rbuff": 6.3,
+          "py_artn_forces": "av"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True",
+          "search": "True"
+        },
+        "EventRecycling": {
+          "style": "displacement"
+        }
+      },
+      "seeds": [
+        1,
+        2
+      ],
+      "require": {
+        "max": {
+          "cache_worst_audit_error": 0.0025
+        },
+        "min": {
+          "cache_audited": 1,
+          "cache_hits_after_step_1": 1,
+          "recycled_rows": 1
+        }
+      }
+    },
+    "Fe_bcc_1998at_divacancy+py_artn+event_cache+search+recycle+audit+rust": {
+      "about": "The x10v2 entry above (FeP_mm, eam/fs, active volume, event cache with the search source and audit, recycling) with Python ARTn's search and refinement forces from the Rust EAM library ([EventSearch] py_artn_force_backend = rust): the eam/fs file read with one element (Fe) mapped. LAMMPS still builds the active volume, pre-relaxes each refinement, gives E_init and executes events. The forces are the same, so it is held to the step-1 counters and the force calls per search of the LAMMPS entry, with its cache and recycling checks. Skipped where the library is not built (PYKMC_BUILD_RUST_EAM=1). Each check also runs the LAMMPS entry with the same seed and requires the same events (require.same_events). Not in the default list (the baseline's large set).",
+      "base": "Fe_bcc_1998at_divacancy",
+      "needs": "rust_eam",
+      "set": {
+        "Control": {
+          "n_sessions": 5,
+          "recycle": "True"
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn",
+          "active_volume": "True",
+          "rmov": 7.7,
+          "rbuff": 6.3,
+          "py_artn_forces": "av",
+          "py_artn_force_backend": "rust"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True",
+          "search": "True"
+        },
+        "EventRecycling": {
+          "style": "displacement"
+        }
+      },
+      "seeds": [
+        1,
+        2
+      ],
+      "require": {
+        "max": {
+          "cache_worst_audit_error": 0.0025
+        },
+        "min": {
+          "cache_audited": 1,
+          "cache_hits_after_step_1": 1,
+          "recycled_rows": 1
+        },
+        "counters_of": {
+          "entry": "Fe_bcc_1998at_divacancy+py_artn+event_cache+search+recycle+audit",
+          "counters": [
+            "energy_1",
+            "k_ratio_1",
+            "nmoved_1",
+            "drmax_1",
+            "force_calls_per_search"
+          ]
+        },
+        "same_events": {
+          "entry": "Fe_bcc_1998at_divacancy+py_artn+event_cache+search+recycle+audit",
+          "contract": "force-source event identity: with the same seed on the checking host, every step selects the same hop (central atom and reference event in pykmc.events, Ref and Nmoved in pykmc.out) with the same selection draws, barrier Ea within 1e-6 eV and E within 1e-7 eV. The variant's tolerances and require bounds still apply."
+        }
+      }
+    },
+    "Fe_bcc_1998at_divacancy+py_artn+event_cache+search+recycle_shell+audit": {
+      "about": "The x10v2 entry above with [EventRecycling] style = shell_displacement (shell_thr 0.005 A): a row is carried only while no atom of its rcut shell has moved more than shell_thr since it was refined. It must carry rows and serve cache hits after step 1, and every audited hit must be within 2.5 meV. It is the one entry on the shell rule.",
+      "base": "Fe_bcc_1998at_divacancy",
+      "set": {
+        "Control": {
+          "n_sessions": 5,
+          "recycle": "True"
+        },
+        "EventSearch": {
+          "style": "py_artn",
+          "refine_style": "py_artn",
+          "active_volume": "True",
+          "rmov": 7.7,
+          "rbuff": 6.3,
+          "py_artn_forces": "av"
+        },
+        "EventCache": {
+          "enabled": "True",
+          "audit": "True",
+          "search": "True"
+        },
+        "EventRecycling": {
+          "style": "shell_displacement"
+        }
+      },
+      "seeds": [
+        1,
+        2
+      ],
+      "require": {
+        "max": {
+          "cache_worst_audit_error": 0.0025
+        },
+        "min": {
+          "cache_audited": 1,
+          "cache_hits_after_step_1": 1,
+          "recycled_rows": 1
+        }
+      }
+    }
+  }
+}

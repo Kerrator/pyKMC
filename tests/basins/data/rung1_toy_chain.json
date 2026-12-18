@@ -1,0 +1,187 @@
+{
+ "entry_id": "rung1-toy-chain",
+ "entry_state": 0,
+ "exits": [
+  {
+   "cell_shift": [
+    0,
+    0,
+    0
+   ],
+   "displacement": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "field": "field_state_2",
+   "reason": "A",
+   "state": 3
+  },
+  {
+   "cell_shift": [
+    0,
+    0,
+    0
+   ],
+   "displacement": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "field": "field_state_3",
+   "reason": "B",
+   "state": 4
+  }
+ ],
+ "footprint": {
+  "coverage": "full",
+  "disp_thr_A": 0.1,
+  "margin_A": 2.7
+ },
+ "format": "superbasin-entry/1",
+ "geometry_file": "rung1_toy_chain.npz",
+ "geometry_keys": [
+  "field_state_0",
+  "field_state_1",
+  "field_state_2",
+  "field_state_3",
+  "footprint_core",
+  "footprint_indices",
+  "footprint_positions",
+  "footprint_species",
+  "key_positions",
+  "key_species",
+  "transient_fields",
+  "validity_cores"
+ ],
+ "leads": [],
+ "provenance": {
+  "build_anchor_A": [
+   14.350000000000001,
+   14.350000000000001,
+   14.350000000000001
+  ],
+  "build_cell_A": [
+   [
+    28.700000000000003,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    28.700000000000003,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    28.700000000000003
+   ]
+  ],
+  "builder": "rung1-toy",
+  "key_radius_A": 10.0,
+  "position_tol_A": 0.02,
+  "temperature_K": 800.0,
+  "trigger_row": 7
+ },
+ "reference": {
+  "identity": "sha256:58657d06a19cc6fa0188da4aee45b31eb4abe05313ed374646e193074227c6e6",
+  "rows": []
+ },
+ "saddles": [
+  {
+   "a": 0,
+   "b": 1,
+   "copies_ab": 1,
+   "copies_ba": 1,
+   "energy": 0.0,
+   "label": "0-1",
+   "prefactor_ab": 5.0,
+   "prefactor_ba": 5.0,
+   "prefactor_source": "constant",
+   "reference_row": null,
+   "refined": false
+  },
+  {
+   "a": 1,
+   "b": 2,
+   "copies_ab": 1,
+   "copies_ba": 1,
+   "energy": 0.0,
+   "label": "1-2",
+   "prefactor_ab": 1.0,
+   "prefactor_ba": 1.0,
+   "prefactor_source": "constant",
+   "reference_row": null,
+   "refined": false
+  },
+  {
+   "a": 0,
+   "b": 3,
+   "copies_ab": 1,
+   "copies_ba": 1,
+   "energy": 0.0,
+   "label": "0-A",
+   "prefactor_ab": 0.2,
+   "prefactor_ba": 0.2,
+   "prefactor_source": "constant",
+   "reference_row": null,
+   "refined": false
+  },
+  {
+   "a": 2,
+   "b": 4,
+   "copies_ab": 1,
+   "copies_ba": 1,
+   "energy": 0.0,
+   "label": "2-B",
+   "prefactor_ab": 2.0,
+   "prefactor_ba": 2.0,
+   "prefactor_source": "constant",
+   "reference_row": null,
+   "refined": false
+  }
+ ],
+ "states": [
+  {
+   "copies": 1,
+   "energy": 0.0,
+   "expanded": false,
+   "label": "0",
+   "transient": true
+  },
+  {
+   "copies": 1,
+   "energy": 0.0,
+   "expanded": false,
+   "label": "1",
+   "transient": true
+  },
+  {
+   "copies": 1,
+   "energy": 0.0,
+   "expanded": false,
+   "label": "2",
+   "transient": true
+  },
+  {
+   "copies": 1,
+   "energy": 0.0,
+   "expanded": false,
+   "label": "A",
+   "transient": false
+  },
+  {
+   "copies": 1,
+   "energy": 0.0,
+   "expanded": false,
+   "label": "B",
+   "transient": false
+  }
+ ],
+ "status": "provisional",
+ "validity": {
+  "rate_style": "constant",
+  "temperature_K": 800.0
+ }
+}

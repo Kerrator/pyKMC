@@ -87,7 +87,6 @@ class TestLammpsEngineMPI(EngineContractTests):
 
     @property
     def is_rank0(self) -> bool:
-
         return self.comm.Get_rank() == 0
 
     def make_engine(self) -> Engine:

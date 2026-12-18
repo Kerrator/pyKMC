@@ -96,20 +96,31 @@ def test_core_shell_labels() -> None:
     assert region.select("outside") == [4, 5]
 
 
-def test_core_shell_matches_sphere_and_shell_with_cell() -> None:
+@pytest.mark.parametrize(
+    "boundary, core, shell",
+    [
+        ({}, [1, 2, 5], [0, 3]),
+        ({"pbc": (True, True, False)}, [1, 2, 5], [0, 3]),
+        ({"pbc": np.array([False, True, True])}, [5], []),
+        ({"pbc": False}, [5], []),
+    ],
+    ids=["default", "periodic-x", "open-x", "open-all"],
+)
+def test_core_shell_matches_sphere_and_shell_with_cell(boundary, core, shell) -> None:
+    # Atoms 0-3 reach the core or shell of atom 5 only across the x boundary.
     cell = np.diag([6.0, 20.0, 20.0])
     core_shell = Region.create(
         "core_shell",
         config=SimpleNamespace(center_atom=5, core_radius=1.0, shell_thickness=1.0),
-    ).compute(POSITIONS, cell=cell)
+    ).compute(POSITIONS, cell=cell, **boundary)
     sphere_core = Region.create(
         "sphere", config=SimpleNamespace(center_atom=5, radius=1.0)
-    ).compute(POSITIONS, cell=cell)
+    ).compute(POSITIONS, cell=cell, **boundary)
     shell_region = Region.create(
         "shell", config=SimpleNamespace(center_atom=5, radius=2.0, inner_radius=1.0)
-    ).compute(POSITIONS, cell=cell)
-    assert core_shell.select("core") == sphere_core.select("inside")
-    assert core_shell.select("shell") == shell_region.select("inside")
+    ).compute(POSITIONS, cell=cell, **boundary)
+    assert core_shell.select("core") == sphere_core.select("inside") == core
+    assert core_shell.select("shell") == shell_region.select("inside") == shell
 
 
 def test_core_shell_zero_thickness_gives_empty_shell() -> None:
@@ -433,10 +444,20 @@ def test_params_dataclasses(shape, params, expected) -> None:
     )
 
 
-def test_center_atom_out_of_range() -> None:
-    region = Region.create("sphere", config=SimpleNamespace(center_atom=6, radius=1.0))
+@pytest.mark.parametrize(
+    "positions, covered",
+    [(POSITIONS, False), (POSITIONS, True), (POSITIONS[:0], False)],
+    ids=["single", "after-full-coverage", "empty"],
+)
+def test_center_atom_out_of_range(positions, covered) -> None:
+    bad = SimpleNamespace(center_atom=6, radius=1.0)
+    if covered:
+        first = RegionStrategy.create("sphere", config=sphere(5.0))
+        region = Region(strategy=[first, RegionStrategy.create("sphere", config=bad)])
+    else:
+        region = Region.create("sphere", config=bad)
     with pytest.raises(IndexError, match="center_atom=6"):
-        region.compute(POSITIONS)
+        region.compute(positions)
 
 
 def test_config_center_atom() -> None:

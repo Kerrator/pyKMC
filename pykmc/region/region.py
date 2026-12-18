@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
 import numpy as np
 
@@ -71,6 +71,8 @@ class Region:
         positions: np.ndarray,
         atom_types: list[str] | None = None,
         cell: np.ndarray | None = None,
+        *,
+        pbc: bool | Sequence[bool] | np.ndarray | None = None,
     ) -> Region:
         """Evaluate and keep the label of each atom, then return the region.
 
@@ -81,8 +83,9 @@ class Region:
         atom_types : list[str], optional
             Chemical symbol of each atom. Required when `types` is not empty.
         cell : np.ndarray, shape (3, 3), optional
-            Simulation cell. When given, the shapes are evaluated with periodic
-            boundary conditions.
+            Simulation cell. Without it, shapes use the given coordinates.
+        pbc : bool or sequence of 3 bool, optional
+            Periodic cell vectors. With a cell, all three are periodic by default.
 
         Returns
         -------
@@ -93,6 +96,8 @@ class Region:
         ------
         ValueError
             If `types` is not empty and `atom_types` is None.
+        IndexError
+            If any shape refers to an out-of-range center atom.
 
         """
         n = len(positions)
@@ -100,13 +105,14 @@ class Region:
 
         if self._strategies:
             for strategy in self._strategies:
-                # Atoms not labeled yet by a previous shape.
+                # Evaluate every shape to check its center, but keep the first label.
+                zones = (
+                    strategy.labels(positions, cell)
+                    if pbc is None
+                    else strategy.labels(positions, cell, pbc=pbc)
+                )
                 free = labels == Label.OUTSIDE
-                if not free.any():
-                    break
-                # Only these atoms take the label of this shape: an atom in
-                # several shapes keeps the label of the first one.
-                labels[free] = strategy.labels(positions, cell)[free]
+                labels[free] = zones[free]
             if self.invert:
                 labels = np.where(
                     labels == Label.OUTSIDE, Label.INSIDE, Label.OUTSIDE

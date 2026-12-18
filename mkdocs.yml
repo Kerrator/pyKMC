@@ -36,10 +36,16 @@ nav:
       - User Guide: user_guide.md
       - Output Files: output_files.md
       - Atomic Environment: atomic_environments.md
+      - Event Cache: event_cache.md
+      - Adaptive Refinement Starts: adaptive_event_cache.md
+      - Checking the Cache in bcc Fe: fe_event_cache.md
       - Event Recycling: recycling.md
       - Active Volumes: active_volumes.md
       - Basins: basins.md
       - Symmetries: symmetries.md
+      - Best Practices: best_practices.md
+      - HTST prefactors: htst.md
+  - Known Issues: known_issues.md
   - KMC Parameters: parameters.md
   - Developer Guide: 
       - Strategy pattern : dev_strategy_pattern.md
@@ -49,6 +55,7 @@ nav:
       - Manager and Parallelization : dev_parallelization_manager.md
       - Random numbers : dev_random.md
       - Code formatting : dev_code_formatting.md
+      - Examples ratchet: dev_examples_ratchet.md
   - API Reference: 
       - Simulation:
           - KMC: api/kmc.md

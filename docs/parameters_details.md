@@ -131,9 +131,13 @@
   Event search parameters.
 </details>
 
-- **`style`** : `Literal['partn']`, mandatory
+- **`style`** : `Literal['partn', 'dimer', 'py_artn']`, mandatory
   <details><summary>Description</summary>
-  Method used to find events.
+  Method used to find events: 'partn', 'dimer' (requires both a [Dimer] and a [pARTn] section), or 'py_artn' (Python ARTn, using the [pARTn] parameters and [Control] seed; neigen other than 1 and a set zseed are logged as ignored for searches). `refine_style` chooses the refiner for every search style.
+  </details>
+- **`refine_style`** : `Literal['partn', 'py_artn']`, default = `'partn'`
+  <details><summary>Description</summary>
+  Event refiner for any search style. Defaults to 'py_artn' when the active volume is enabled and the search instance requests a Kokkos GPU and can minimize under KOKKOS ([Lammps] min_style = cg with -sf kk), and to 'partn' otherwise. Both use the [pARTn] r_* parameters. Python ARTn stops at the saddle and seeds each attempt from a child of the [Control] seed stream. It ignores r_neigen values other than 1 and logs them.
   </details>
 - **`nsearch`** : `int`, mandatory
   <details><summary>Description</summary>
@@ -183,6 +187,22 @@
   <details><summary>Description</summary>
   Active volume: thickness (in Angstrom) of the fixed buffer around the movable atoms. The active volume radius is `rmov + rbuff`. Required when `active_volume` is True, ignored otherwise.
   </details>
+- **`py_artn_forces`** : `Literal['full', 'av']`, optional
+  <details><summary>Description</summary>
+  Force region for Python ARTn searches and refinements when the active volume is enabled. 'full' uses the full system with atoms beyond `rmov` held fixed. 'av' uses pARTn's active volume, which contains the atoms within `rmov + rbuff` and applies zero force to the buffer beyond `rmov`. When omitted (None), both use 'av' on a Kokkos GPU search instance that can minimize under KOKKOS ([Lammps] min_style = cg with -sf kk) and 'full' otherwise. 'av' needs an orthogonal cell with its edges along x, y and z.
+  </details>
+- **`py_artn_hold_buffer`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  With Python ARTn on the active volume (`py_artn_forces = av`): keep the buffer (beyond `rmov`) out of the atoms the search moves, as pARTn's own buffer is with if_pos = 0. False moves it as pARTn's fix artn does: the random first Lanczos vector and the eigenvector pushes then displace buffer atoms that no force moves back, which can shift the start, saddle and minima together. Searches and refinements; no effect on the full force region.
+  </details>
+- **`py_artn_force_backend`** : `Literal['lammps', 'rust']`, default = `'lammps'`
+  <details><summary>Description</summary>
+  Where Python ARTn searches and refinements get their forces: 'lammps' (the default) or 'rust', an EAM evaluator in pyKMC (one force worker by default; the optional environment variable PYKMC_RUST_EAM_THREADS sets 1 to 1024) that must be built at install time with PYKMC_BUILD_RUST_EAM=1 (user guide, 'Python ARTn forces from Rust'). 'rust' supplies forces only to the Python ARTn stages: searches with `style = py_artn` and refinements with `refine_style = py_artn`, on the full system including the refinement's minimum energy. With `refine_style = partn`, the default, refinement stays on pARTn and LAMMPS; the default is `refine_style = py_artn` instead, so refinement gets Rust forces too, when the active volume is enabled on a Kokkos GPU search instance that can minimize under KOKKOS. The refinement's pre-relaxation, the initial minimization and event execution stay on LAMMPS. It needs `style` or `refine_style` = py_artn, `pair_style eam/alloy` with one `pair_coeff * * <file> <elements>` naming every species in alphabetical order (each type takes its element's tables and mass from the file, as LAMMPS maps them), or `pair_style eam/fs` with one species and one `pair_coeff * * <file> <element>`, a fully periodic orthorhombic cell with the potential cutoff plus 0.5 A under half its shortest edge, and one MPI rank per session. With `py_artn_forces = av` the active volume, its pre-relaxation and the refinement's minimum energy (E_init) stay on LAMMPS.
+  </details>
+- **`py_artn_force_predictor`** : `Literal['exact', 'reuse', 'chemgp']`, default = `'exact'`
+  <details><summary>Description</summary>
+  Whether Python ARTn's perpendicular relaxation may use a predicted force in place of some exact force calls: 'exact' (the default) never does; 'reuse' returns the last exact force again; 'chemgp' predicts with a Gaussian process (ChemGP) fitted to the last three exact energies and forces, and needs the ChemGP library built at install time with PYKMC_BUILD_CHEMGP=1 (user guide, 'Predicted forces in Python ARTn'). The start, the pushes, every Lanczos probe, every uphill move, the relaxations to the minima and every relaxation exit stay exact, so saddles and barriers come from exact forces; a single search may still reach another event. It needs `py_artn_force_backend = rust`; 'chemgp' is refused with `py_artn_forces = av`.
+  </details>
 
 ---
 
@@ -198,7 +218,10 @@
   </details>
 - **`matching_score_thr`** : `float`, default = `0.1`
   <details><summary>Description</summary>
-  Maximum value of the matching score of the algorithm used.
+  Maximum value of the registration score. Reconstruction also uses this
+  threshold in angstroms for the largest per-atom minimum-image deviation.
+  The recovered source must match the whole cell in atom order. The product
+  check uses the neighbours with stored final positions.
   </details>
 
 ---
@@ -209,18 +232,35 @@
   Rate constant computation parameters.
 </details>
 
-- **`style`** : `Literal['constant']`, mandatory
+- **`style`** : `Literal['constant', 'htst']`, mandatory
   <details><summary>Description</summary>
-  Method used to compute the prefactor of the rate constant. 
+  Method used to compute the prefactor of the rate constant. 'constant': k = k0 exp(-dE/(kb T)). 'htst' (experimental, off unless selected): k = nu0 exp(-dE/(kb T)) with a harmonic (Vineyard) nu0 per reference event from LAMMPS dynamical_matrix (needs the PHONON package); a reference event without a nu0 uses k0. See the HTST prefactors page.
   </details>
 - **`k0`** : `float`, default = `1.0`
   <details><summary>Description</summary>
   When `style` is set to **'constant'**, this value is used directly as the pre-exponential factor ($k_0$) 
   $$ k = k_{0} \exp\left(-\frac{\Delta E}{k_{b}T}\right) $$
+  Under 'htst', k0 (ps^-1) is the prefactor of every reference event whose nu0 could not be computed; values above 1000 ps^-1 are refused.
   </details>
 - **`T`** : `float`, default = `300`
   <details><summary>Description</summary>
   Temperature (in Kelvin) used for computing rate constants.
+  </details>
+- **`rmov`** : `float`, default = `8.0`
+  <details><summary>Description</summary>
+  'htst': radius (Angstrom) of the sphere of displaced atoms around the moving atom's saddle position. It is separate from [EventSearch] rmov: the Hessian region is the same with or without the active volume. Converge it on the events of your system before a long run.
+  </details>
+- **`rbuff`** : `float`, optional
+  <details><summary>Description</summary>
+  'htst': thickness (Angstrom) of the frozen shell kept around the displaced sphere (separate from [EventSearch] rbuff); atoms beyond are left out. Default: two force cutoffs read from LAMMPS at startup.
+  </details>
+- **`hessian_dir`** : `str`, optional
+  <details><summary>Description</summary>
+  'htst': directory for the Hessian scratch files (pykmc_htst_*, each deleted after its event). Default: the system temp directory (honours $TMPDIR). A relative path is taken from the run directory. Created if missing.
+  </details>
+- **`fd_step`** : `float`, default = `0.01`
+  <details><summary>Description</summary>
+  'htst': finite-difference displacement (Angstrom) for dynamical_matrix. Do not go below 0.01 with tabulated EAM potentials.
   </details>
 
 ---
@@ -254,6 +294,30 @@
 - **`verbosity`** : `int`, optional
   <details><summary>Description</summary>
   LAMMPS log verbosity. None inherits control.verbosity. 0 disables log file.
+  </details>
+- **`library`** : `str`, optional
+  <details><summary>Description</summary>
+  Name of the LAMMPS shared library to open, the `name` argument of `lammps(...)`: `mtpkk` opens `liblammps_mtpkk.so`. None opens the default `liblammps.so`.
+  </details>
+- **`cmdargs`** : `list[str]`, optional
+  <details><summary>Description</summary>
+  Extra LAMMPS command-line arguments for every LAMMPS instance of the run, written as on a command line and added after pyKMC's own `-screen none -log <file>`. KOKKOS arguments belong in `search_cmdargs` and `group_cmdargs`.
+  </details>
+- **`search_cmdargs`** : `list[str]`, optional
+  <details><summary>Description</summary>
+  LAMMPS arguments added after `cmdargs` on the private force instance for dimer and Python ARTn searches. Python ARTn active-volume refinement also uses this instance for pre-relaxation and saddle refinement. For KOKKOS active-volume refinement, set `min_style = cg` and include `-sf kk` in these arguments: without them a GPU input keeps the pARTn refiner, and an explicit `py_artn_forces = av` refinement is refused.
+  </details>
+- **`search_pair_style`** : `str`, optional
+  <details><summary>Description</summary>
+  Lammps pair_style command for the LAMMPS instance a `dimer` or `py_artn` search makes for its force calls, when it must differ from `pair_style`; `pair_coeff` is shared. E.g. `mtp/small pot.mtp chunksize 32768` with KOKKOS in `search_cmdargs`: `mtp/small/kk` is the fast style for a few hundred to a few thousand atoms and has no CPU version. None uses `pair_style`.
+  </details>
+- **`group_cmdargs`** : `list[str]`, optional
+  <details><summary>Description</summary>
+  LAMMPS command-line arguments added, after `cmdargs`, only for the group instance (`lammps.log.0`), which does the full-cell minimizations: the first one and those of event execution. It never runs pARTn, so KOKKOS arguments can go here, e.g. `-k on g 1 -sf kk -pk kokkos newton on neigh half`; they need `-sf kk`, `min_style = cg` (the only minimizer KOKKOS has) and, on one GPU, `[Control] group_size = 1`.
+  </details>
+- **`group_pair_style`** : `str`, optional
+  <details><summary>Description</summary>
+  Lammps pair_style command for the group instance (`lammps.log.0`, the full-cell minimizations), when it must differ from `pair_style`; `pair_coeff` is shared. E.g. `mtp/small pot.mtp chunksize 32768` with KOKKOS in `group_cmdargs`. None uses `pair_style`.
   </details>
 
 ---
@@ -359,6 +423,10 @@
   <details><summary>Description</summary>
   dmax parameter used in fix ID all artn dmax value lammps command. should be higher than push_step_size.
   </details>
+- **`fire_step_scale`** : `float`, default = `1.0`
+  <details><summary>Description</summary>
+  Python ARTn searches only: factor on FIRE's step per unit force (dt0^2/m) in the perpendicular relaxation and the relaxation to the minima. 1 is LAMMPS FIRE as pARTn's fix runs it; pARTn's own FIRE (next_displ) is about 52 for Fe. pARTn searches and refinements ignore it.
+  </details>
 - **`r_nevalf_max`** : `int`, default = `300`
   <details><summary>Description</summary>
   Stop an artn refinement before end when the number of force evaluations by the force engine is greater to nevalf_max.
@@ -375,11 +443,11 @@
   <details><summary>Description</summary>
   Determines how the initial atomic displacement (push) is generated around the central atom of the currently explored environment:
   - **'list'**: The push is applied *only* to the central atom.
-  - **'rad'**: The push is applied to *all atoms* within a specified radial distance (`push_dist_thr`) from the central atom.
+  - **'rad'**: The push is applied to *all atoms* within a specified radial distance (`r_push_dist_thr`) from the central atom.
   </details>
 - **`r_push_dist_thr`** : `float`, default = `1.0`
   <details><summary>Description</summary>
-  If `push_mode` is **'rad'**, this defines the radial cutoff (in Angstrom) from the central atom within which all atoms receive an initial displacement.
+  If `r_push_mode` is **'rad'**, this defines the radial cutoff (in Angstrom) from the central atom within which all atoms receive an initial displacement.
   </details>
 - **`r_push_step_size`** : `float`, default = `0.0001`
   <details><summary>Description</summary>
@@ -448,6 +516,124 @@
 
 ---
 
+## `Dimer` Section (optional)
+
+<details><summary>Section Overview</summary>
+  Dimer parameters, used when `[EventSearch] style = dimer`.
+  
+  The dimer moves the atoms within `rmov` of the central atom when
+  `[EventSearch] active_volume = True`, and every atom otherwise; atoms in
+  `[frozen_atoms]` never move. The refiner chosen by `refine_style` reads
+  the `[pARTn]` section.
+</details>
+
+- **`start`** : `Literal['local', 'region']`, default = `'local'`
+  <details><summary>Description</summary>
+  How the starting direction is drawn: 'local' on the movable atoms within `start_radius` of the central atom, 'region' on all movable atoms.
+  </details>
+- **`start_radius`** : `float`, optional
+  <details><summary>Description</summary>
+  Radius (in Angstrom) of the 'local' start, around the central atom. Required when `start = local`.
+  </details>
+- **`convergence`** : `Literal['max_component', 'norm']`, default = `'max_component'`
+  <details><summary>Description</summary>
+  Force measure for convergence, over the movable atoms: 'max_component', the largest absolute force component (as pARTn's `forc_thr`), or 'norm', the 3N norm of the force.
+  </details>
+- **`force_tolerance`** : `float`, default = `0.001`
+  <details><summary>Description</summary>
+  Convergence threshold (in eV/Angstrom) on that measure, for the saddle and for both minima. A saddle also needs a negative curvature, unless `seakmc_acceptance` is set.
+  </details>
+- **`separation`** : `float`, default = `0.005`
+  <details><summary>Description</summary>
+  Distance (in Angstrom) from the dimer centre to the evaluated image.
+  </details>
+- **`trial_step`** : `float`, default = `0.015`
+  <details><summary>Description</summary>
+  Trial translation step (in Angstrom). Must be smaller than `max_step`.
+  </details>
+- **`max_step`** : `float`, default = `0.05`
+  <details><summary>Description</summary>
+  Largest translation step (in Angstrom).
+  </details>
+- **`step_decay`** : `Literal['fixed', 'staircase', 'exponential']`, default = `'fixed'`
+  <details><summary>Description</summary>
+  SEAKMC DecayStyle for nonnegative curvature. Use 'fixed' for constant steps, 'staircase' to decrease them every decay_steps, or 'exponential' to decrease them at every translation.
+  </details>
+- **`decay_steps`** : `int`, default = `20`
+  <details><summary>Description</summary>
+  Translation steps per decay period.
+  </details>
+- **`decay_rate`** : `float`, default = `0.71`
+  <details><summary>Description</summary>
+  Step-size multiplier per decay period.
+  </details>
+- **`min_trial_step`** : `float`, default = `0.003`
+  <details><summary>Description</summary>
+  Trial-step floor (in Angstrom) added to the decaying trial step. The maximum-step floor has the same maximum-to-trial ratio.
+  </details>
+- **`perpendicular_relaxation`** : `float`, default = `0.0`
+  <details><summary>Description</summary>
+  SEAKMC PerpRelax4posDC. For positive curvature, multiply the trial-point force perpendicular to the dimer by this coefficient (Angstrom²/eV) and add that displacement after the secant step, capped in the full movable space.
+  </details>
+- **`trans_horizon`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  Enable SEAKMC's translation horizon. After the dimer leaves its initial basin, it can move along the force perpendicular to its mode when rotational curvature becomes positive again.
+  </details>
+- **`horizon_energy`** : `float`, default = `0.1`
+  <details><summary>Description</summary>
+  Minimum energy above the initial state (eV) at the final rotation image for the translation horizon to activate.
+  </details>
+- **`seakmc_acceptance`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  Accept the converged dimer centre as the saddle as SEAKMC does: no final rotation, no curvature test and no saddle order check. Use it to compare with SEAKMC; the default checks reject higher-order and unverified saddles.
+  </details>
+- **`order_max_iterations`** : `int`, default = `40`
+  <details><summary>Description</summary>
+  Iterations (one force call each) the saddle order check may take to show that the converged saddle has no second negative curvature. A saddle whose check does not settle within them is rejected as `saddle_order_unverified`. The check stops once it settles, so a larger value costs calls only where needed. Large active volumes need more: the Fe interstitial loop settles in 39 to 98 iterations, and its inputs set 150. Ignored with `seakmc_acceptance`.
+  </details>
+- **`measured_curvature`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  Translate with the curvature measured before the last rotation of each step, as SEAKMC does, instead of the value fitted along the new direction. Use it to follow SEAKMC's search path.
+  </details>
+- **`negative_curvature_step`** : `float`, optional
+  <details><summary>Description</summary>
+  SEAKMC Stepsize4negDC. At negative curvature use this maximum step (in Angstrom) and scale the trial step in the original ratio. Omit to use the original trial and maximum steps in this stage.
+  </details>
+- **`dav`** : `bool`, default = `True`
+  <details><summary>Description</summary>
+  Dynamic active volume (SEAKMC, Liang and Xu 2023): while the dimer climbs out of the basin, its direction is weighted atom by atom towards the atoms that move most. It never adds or removes atoms, and it is separate from `[EventSearch] active_volume`.
+  </details>
+- **`angle_check`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  Stop a dimer search whose displacement points towards a saddle already found from the same state and movable atom set.
+  </details>
+- **`angle_cut`** : `float`, default = `2.0`
+  <details><summary>Description</summary>
+  Strict angular threshold in degrees for the dimer angle check.
+  </details>
+- **`angle_check_steps`** : `int`, default = `50`
+  <details><summary>Description</summary>
+  Check the displacement on each multiple of this many translations after the initial convergence delay. The Fe loop uses 20.
+  </details>
+- **`dav_ras_ratio`** : `float`, optional
+  <details><summary>Description</summary>
+  With DAV enabled, also weight the direction by initial distance rank in the active volume (SEAKMC LOGVNRAS). The value sets the midpoint of the rank sigmoid, measured from the outermost atom toward the centre. Omit for ordinary LOGN weighting. The Fe loop benchmark uses 0.3.
+  </details>
+- **`reuse_neighbor_list`** : `bool`, default = `True`
+  <details><summary>Description</summary>
+  Reuse the LAMMPS neighbor list between dimer force evaluations. Supported for the eam/alloy, eam/fs, mtp, mtp/small and sw pair styles and their KOKKOS (/kk) variants. With another pair style the default is off, and setting `True` is an error.
+  </details>
+- **`local_system`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  Run each dimer search on a local system instead of the full cell: the movable atoms and a fixed shell of two force cutoffs plus `local_system_margin` around them, cut once per search (once per volume with `angle_check`). No full-cell LAMMPS instance is built and no frozen group is used. A search in which a movable atom moves more than the margin beyond the movable atoms' starting radius around the central atom ends with `left_active_volume`. Search energies are relative to the starting minimum (0 at the start), not full-cell totals; barriers are unchanged. Supported for the native eam/alloy and eam/fs pair styles.
+  </details>
+- **`local_system_margin`** : `float`, default = `0.5`
+  <details><summary>Description</summary>
+  With `local_system`, how far (in Angstrom) a movable atom may move beyond the movable atoms' starting radius around the central atom before the search ends with `left_active_volume`. The local system's fixed shell is widened by the same amount.
+  </details>
+
+---
+
 ## `Ira` Section (optional)
 
 <details><summary>Section Overview</summary>
@@ -482,6 +668,28 @@
 
 ---
 
+## `Experimental` Section (optional)
+
+<details><summary>Section Overview</summary>
+  Opt-in keys of experimental features. All are off unless set true, and an
+  unknown key is refused. A deck that sets a key's selection without the key
+  is refused when it is read. The adaptive `[EventCache]` strategies,
+  `[RateConstant] style = htst` and `[Reconstruction] preselect_directions`
+  are experimental too: each is off unless its own selector is set, and
+  needs no key here. A run logs every experimental feature it uses.
+</details>
+
+- **`local_basins`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  Permit the local-basin keys of [Basin]: chain lookup (style = chain_detect_placeholder, chain_detect_base_style), max_states, solver, max_failed_fraction, explore_atoms, whole_defect_volume_placeholder, d_exit, one_event_placeholder and one_event_truncate_cap. Without it a [Control] basin run explores, solves and draws its exit as it did before local basins.
+  </details>
+- **`adaptive_basins`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  Permit an adaptive [EventCache] strategy in a run with [Control] basin = True, for ordinary events and the exits of live displacement basins. Needs local_basins.
+  </details>
+
+---
+
 ## `Reconstruction` Section (mandatory)
 
 <details><summary>Section Overview</summary>
@@ -492,6 +700,37 @@
   <details><summary>Description</summary>
   Fraction used to push the system from the saddle point toward each minimum during reconstruction.
   </details>
+- **`saddle_disp_thr`** : `float`, default = `0.001`
+  <details><summary>Description</summary>
+  Angstroms. An atom outside rcut that the refined saddle displaces from the initial minimum by more than this is kept with the event and moved to the saddle when the event is executed.
+  The source check includes even atoms below this threshold. If the neighbours
+  match but the exterior fails, ordinary KMC drops that active placement and
+  draws again from the remaining rates. The reference, its reverse and the
+  visited environment stay available. Cache withdrawal checks still apply.
+  </details>
+- **`preselect_directions`** (bool, default `False`)
+  <details><summary>Description</summary>
+  Experimental, off unless set. Refine every proposed placement, reconstruct it before sampling and use
+  one rate per distinct directed path. This overrides the generic-rate
+  shortcut in `Control.refine_thr`. Requires `saddle_disp_thr = 0`, a fully
+  periodic orthorhombic cell and ordinary KMC without bias, recycling,
+  basins or an event cache. See [directional selection](user_guide.md#directional-selection).
+  </details>
+- **`direction_position_thr`** (positive float, default `0.05` Å)
+  <details><summary>Description</summary>
+  Maximum single-atom minimum-image distance at the source and between
+  corresponding sources, saddles and products. The local product check
+  still uses `PSR.matching_score_thr`.
+  </details>
+- **`direction_energy_thr`** (positive float, default `0.005` eV)
+  <details><summary>Description</summary>
+  Maximum source energy mismatch and maximum difference between copies
+  in either energy drop or the forward barrier.
+  </details>
+- **`direction_rate_rtol`** (float in [0, 1), default `0.001`)
+  <details><summary>Description</summary>
+  Relative tolerance on both rates and prefactors of copies of a path.
+  </details>
 
 ---
 
@@ -501,9 +740,9 @@
   Event recycling parameters. Required when control.recycle = True.
 </details>
 
-- **`style`** : `Literal['displacement']`, mandatory
+- **`style`** : `Literal['displacement', 'shell_displacement']`, mandatory
   <details><summary>Description</summary>
-  Method used to decide which events can be recycled. 'displacement' = central atom moved less than movement_thr AND is farther than distance_thr from the executed event.
+  Method used to decide which events can be recycled. 'displacement' = central atom moved less than movement_thr AND is farther than distance_thr from the executed event. 'shell_displacement' = no atom within rcut of the central atom has moved more than shell_thr since the event was refined.
   </details>
 - **`movement_thr`** : `float`, default = `0.02`
   <details><summary>Description</summary>
@@ -512,6 +751,67 @@
 - **`distance_thr`** : `float`, default = `10.0`
   <details><summary>Description</summary>
   Angstroms. Candidate events whose central atom is farther than this (PBC-aware minimum-image) from the executed event's central atom pass the distance check.
+  </details>
+- **`shell_thr`** : `float`, default = `0.005`
+  <details><summary>Description</summary>
+  Angstroms. Used by style = shell_displacement: an event is recycled while every atom within rcut of its central atom is closer than this (PBC-aware minimum-image) to where it was when the event was refined.
+  </details>
+
+---
+
+## `Eventcache` Section (optional)
+
+<details><summary>Section Overview</summary>
+  Event cache parameters (`pykmc.event_cache`).
+</details>
+
+- **`strategy`** : `Literal['direct', 'adaptive_check', 'adaptive_refine']`, default = `'direct'`
+  <details><summary>Description</summary>
+  With enabled = True, direct uses a cached saddle and barrier. Experimental adaptive_check compares fresh warm and ordinary Python ARTn refinements and keeps the ordinary result. Experimental adaptive_refine can use the fresh warm result after path and endpoint checks. It checks each entry's first hit in each orientation and samples 10% thereafter. With audit = True both adaptive strategies keep the ordinary result on every hit.
+  </details>
+- **`enabled`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  Enable the selected strategy. With direct, store each refined event with the atoms around it, and put it into the active table with no refinement when the same reference event meets the same atoms at another site. With `[frozen_atoms]`, a hit that would move a frozen atom is refused and the event is refined.
+  </details>
+- **`radius`** : `float`, default = `10.0`
+  <details><summary>Description</summary>
+  Direct strategy only. Leave this at its default with adaptive strategies. Angstroms. The atoms within this distance of the event's centre are stored and compared. An event's own radius is raised to [AtomicEnvironment] rcut plus the distance of its centre from the move atom when that is larger, so no rcut atom is outside its sphere.
+  </details>
+- **`position_tol`** : `float`, default = `0.02`
+  <details><summary>Description</summary>
+  Angstroms. A hit pairs every stored atom with a current atom of the same species within this distance, and leaves no current atom unpaired (with lookup_centre = stored; 'mapped' lets atoms near a sphere's surface go unpaired).
+  </details>
+- **`centre`** : `Literal['move_atom', 'midpoint']`, default = `'move_atom'`
+  <details><summary>Description</summary>
+  Centre of the compared sphere: 'move_atom' = the move atom at the initial minimum; 'midpoint' = the mean, weighted by displacement, of the initial and final positions of the atoms the reference event moves, as mapped onto the site.
+  </details>
+- **`lookup_centre`** : `Literal['stored', 'mapped']`, default = `'stored'`
+  <details><summary>Description</summary>
+  Where a lookup centres the site's sphere: 'stored' = on each stored event's own centre, and every atom must pair; 'mapped' = on the site's own centre, from the reference event mapped onto it. The two centres differ a little, so an atom within position_tol, plus the distance between the two centres, plus the difference of the two radii, of its own sphere's surface may go unpaired, if the event's final positions do not move it and its saddle does not move it by more than position_tol. Centres over 0.1 A apart do not pair.
+  </details>
+- **`orientation`** : `Literal['same', 'any']`, default = `'same'`
+  <details><summary>Description</summary>
+  Copies that match: 'same' = translation and periodic wrap only; 'any' = rotated and mirrored copies as well. 'any' needs centre = move_atom and lookup_centre = stored.
+  </details>
+- **`audit`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  With either adaptive strategy, always compare both starts and keep the ordinary result. With direct, attempt a fresh refinement on each hit. Successful audits record the absolute barrier error. Failed audits increment `audit_failed`. The run still uses the cached event.
+  </details>
+- **`max_entries`** : `int`, default = `10000`
+  <details><summary>Description</summary>
+  Stored events at most; later events are not stored.
+  </details>
+- **`search`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  Also store each event search of the step at its own move atom, under the reference row and copy it is, so the refinement of that row at that atom in the same step is a hit: the search's saddle and barrier are used as they are. Needs [EventSearch] style = py_artn and refine_style = py_artn with [pARTn] forc_thr <= r_forc_thr, so the search is converged as a refinement would be. With the active volume on, only a search centred on its move atom is stored: another search moved other atoms than the refinement of that atom would.
+  </details>
+- **`reverse`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  Also store the reverse of each executed event, at the state it leads to: the same saddle, and the forward barrier less the energy difference of the two minima. Only an event refined in the step it is executed in gives one, unless `reverse_from_hits` is set. The step's `reverse_not_stored_hit`, `reverse_not_stored_recycled` and `reverse_not_stored_unrefined` count refused cache hits (C), recycled refinements (RT) and unrefined rows (F), respectively. With the active volume on, the barrier is an active-volume one and the energy difference a full-system one, so the stored barrier is off by the difference of the active volume's error on the two barriers. No bound on it is known: on Fe with two vacancies and `py_artn_forces = av` it measured 2.84 to 2.87 meV, over the 2.5 meV audit tolerance of the examples ratchet (a test tolerance, not a pyKMC setting). `audit` reports the error of each successfully audited hit.
+  </details>
+- **`reverse_from_hits`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  With `reverse`: an executed event that was itself a cache hit gives a reverse too. Its barrier is the cached barrier less the energy difference of the two minima, so the error of the hit goes into it. No effect without `reverse`.
   </details>
 
 ---

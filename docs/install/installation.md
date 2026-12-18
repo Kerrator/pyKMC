@@ -21,6 +21,14 @@ at the end.
 
 ## Notes
 
+### Optional compiled backends
+
+`pip install -e .` installs pyKMC as pure Python. The optional Rust EAM force library for Python ARTn
+(`[EventSearch] py_artn_force_backend = rust`) is built only with
+`PYKMC_BUILD_RUST_EAM=1 pip install -e .` and Rust's `cargo` on PATH; see
+"Python ARTn forces from Rust" in the user guide. The optional ChemGP force predictor
+is built the same way with `PYKMC_BUILD_CHEMGP=1`; see "Predicted forces in Python ARTn".
+
 ### mpi4py
 
 `mpi4py` must be linked against the same MPI you will run with. If
@@ -41,7 +49,9 @@ You can use a LAMMPS you already have (a recent release, tested with
 
 - as a **shared library** (`BUILD_SHARED_LIBS=on`),
 - with **`PKG_PLUGIN`** (loads pARTn) and **`PKG_EXTRA-COMPUTE`** (CNA),
-- with the pair-style packages your potentials need (e.g. `MANYBODY` for EAM).
+- with the pair-style packages your potentials need (e.g. `MANYBODY` for EAM),
+- optionally **`PKG_PHONON`** — only needed for HTST rate prefactors
+  (`dynamical_matrix`); an HTST run stops at startup without it.
 
 If so, the only step needed is installing its Python bindings into the active
 venv:
