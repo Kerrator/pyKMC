@@ -133,11 +133,11 @@
 
 - **`style`** : `Literal['partn', 'dimer', 'py_artn']`, mandatory
   <details><summary>Description</summary>
-  Method used to find events: 'partn', 'dimer' (requires both a [Dimer] and a [pARTn] section), or 'py_artn' (Python ARTn, using the [pARTn] parameters and [Control] seed; neigen other than 1 and a set zseed are logged as ignored for searches). `refine_style` chooses the refiner for every search style.
+  Method used to find events: 'partn', 'dimer' (requires both a [Dimer] and a [pARTn] section), or 'py_artn' (Python ARTn, using the [pARTn] parameters and [Control] seed; neigen other than 1 is logged as ignored for searches). `refine_style` chooses the refiner for every search style.
   </details>
 - **`refine_style`** : `Literal['partn', 'py_artn']`, default = `'partn'`
   <details><summary>Description</summary>
-  Event refiner for any search style. Defaults to 'py_artn' when the active volume is enabled and the search instance requests a Kokkos GPU and can minimize under KOKKOS ([Lammps] min_style = cg with -sf kk), and to 'partn' otherwise. Both use the [pARTn] r_* parameters. Python ARTn stops at the saddle and seeds each attempt from a child of the [Control] seed stream. It ignores r_neigen values other than 1 and logs them.
+  Event refiner for any search style. Defaults to 'py_artn' when the active volume is enabled and the search instance requests a Kokkos GPU and can minimize under KOKKOS ([Lammps] min_style = cg with -sf kk), and to 'partn' otherwise. Both use the [pARTn] r_* parameters. Python ARTn stops at the saddle and seeds its first attempt with the refinement's seed drawn from the step's generator ([Control] seed), and each retry with the next integer. It ignores r_neigen values other than 1 and logs them.
   </details>
 - **`nsearch`** : `int`, mandatory
   <details><summary>Description</summary>
@@ -520,7 +520,7 @@
 
 <details><summary>Section Overview</summary>
   Dimer parameters, used when `[EventSearch] style = dimer`.
-  
+
   The dimer moves the atoms within `rmov` of the central atom when
   `[EventSearch] active_volume = True`, and every atom otherwise; atoms in
   `[frozen_atoms]` never move. The refiner chosen by `refine_style` reads
@@ -820,7 +820,7 @@
 
 <details><summary>Section Overview</summary>
   Selects atoms by type, index, or geometric region (union semantics).
-  
+
   Used for ``inactive_atoms`` and ``frozen_atoms`` config sections.
   The selection itself is done by :class:`pykmc.region.Region`.
 </details>
@@ -880,7 +880,7 @@
 
 <details><summary>Section Overview</summary>
   Selects atoms by type, index, or geometric region (union semantics).
-  
+
   Used for ``inactive_atoms`` and ``frozen_atoms`` config sections.
   The selection itself is done by :class:`pykmc.region.Region`.
 </details>

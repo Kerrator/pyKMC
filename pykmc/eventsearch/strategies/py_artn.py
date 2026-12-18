@@ -84,40 +84,14 @@ def ignored_partn_parameters(
 ) -> dict[str, str]:
     """Map ignored ``[pARTn]`` keys to their values and reasons.
 
-    Python ARTn uses one mode and the run seed. A nonzero ``zseed`` entry
-    names any pARTn operation that still reads it.
+    Python ARTn uses one mode. Its seeds, like pARTn's, are task seeds drawn
+    from the step generator of ``[Control] seed``.
     """
     ignored = {}
     if style == "py_artn" and partn.neigen != 1:
         ignored["neigen"] = f"{partn.neigen} (fixed at 1, as pARTn's setup does)"
     if refine_style == "py_artn" and partn.r_neigen != 1:
         ignored["r_neigen"] = f"{partn.r_neigen} (fixed at 1, as pARTn's setup does)"
-    seeded = [
-        name
-        for name, py_artn in (
-            ("searches", style == "py_artn"),
-            ("refinements", refine_style == "py_artn"),
-        )
-        if py_artn
-    ]
-    readers = [
-        name
-        for name, partn_style in (
-            ("pARTn's search", style == "partn"),
-            ("pARTn's refinement", refine_style == "partn"),
-        )
-        if partn_style
-    ]
-    if partn.zseed != 0 and seeded:
-        still = (
-            f"{' and '.join(readers)} still reads zseed"
-            if readers
-            else "nothing reads zseed"
-        )
-        ignored["zseed"] = (
-            f"{partn.zseed} (Python ARTn {' and '.join(seeded)} are seeded from [Control] seed; "
-            f"{still})"
-        )
     return ignored
 
 

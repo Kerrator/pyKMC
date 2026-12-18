@@ -118,7 +118,8 @@ def test_a_run_without_experimental_options_logs_the_base_parameters(
 ) -> None:
     """With every experimental option off, the parameter log is the one the base wrote.
 
-    The expected files are the 79f3c3f3 logs, padding included, of
+    The expected files are the logs of the landing on pyKMC 1.0 (one
+    [Control] seed, no [pARTn] zseed), padding included, of
     tests/data/input.in without a basin and with a plain [Control] basin,
     kept as JSON lists of lines so the padding survives git's whitespace
     check; joined with newlines they are the logs byte for byte.

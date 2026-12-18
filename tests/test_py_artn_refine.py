@@ -1233,43 +1233,20 @@ def test_seeds_do_not_depend_on_the_workers() -> None:
 # ---------------------------------------------------------------- logging
 
 
-def test_ignored_settings_name_what_still_reads_zseed() -> None:
-    """Report only unsupported settings and name any remaining zseed reader."""
+def test_ignored_settings_are_only_the_unsupported_modes() -> None:
+    """Report only the unsupported neigen settings, per Python ARTn stage."""
     for settings in (
         {},
-        dict(
-            push_dist_thr=4.0,
-            push_step_size=0.3,
-            eigval_thr=-0.5,
-            nnewchance=3,
-            zseed=0,
-        ),
+        dict(push_dist_thr=4.0, push_step_size=0.3, eigval_thr=-0.5, nnewchance=3),
         dict(nsmooth=0, nperp=None, nperp_limitation=None),
         dict(nsmooth=0, nperp=-1, nperp_limitation=[-1]),
     ):
         assert ignored_partn_parameters(PartnConfig(**settings)) == {}
-    ignored = ignored_partn_parameters(PartnConfig(nsmooth=0, zseed=12345, neigen=2))
-    assert "zseed" in ignored and "[Control] seed" in ignored["zseed"]
-    assert "neigen" in ignored
-
-    partn = PartnConfig(zseed=7, neigen=2, r_neigen=3)
-
-    search_only = ignored_partn_parameters(partn, "py_artn", "partn")
-    assert set(search_only) == {"neigen", "zseed"}
-    assert "pARTn's refinement still reads zseed" in search_only["zseed"]
-
+    partn = PartnConfig(neigen=2, r_neigen=3)
+    assert set(ignored_partn_parameters(partn, "py_artn", "partn")) == {"neigen"}
+    assert set(ignored_partn_parameters(partn, "partn", "py_artn")) == {"r_neigen"}
     both = ignored_partn_parameters(partn, "py_artn", "py_artn")
-    assert set(both) == {"neigen", "r_neigen", "zseed"}
-    assert "searches and refinements" in both["zseed"]
-    assert "nothing reads zseed" in both["zseed"]
-
-    refine_only = ignored_partn_parameters(partn, "partn", "py_artn")
-    assert set(refine_only) == {"r_neigen", "zseed"}
-    assert "pARTn's search still reads zseed" in refine_only["zseed"]
-    assert (
-        "nothing reads zseed"
-        in ignored_partn_parameters(partn, "dimer", "py_artn")["zseed"]
-    )
+    assert set(both) == {"neigen", "r_neigen"}
 
     assert ignored_partn_parameters(PartnConfig(), "partn", "py_artn") == {}
     assert ignored_partn_parameters(partn, "partn", "partn") == {}
@@ -1281,7 +1258,7 @@ def test_the_refiner_line_is_logged_once_at_start(caplog) -> None:  # noqa: ANN0
     for style in ("partn", "py_artn"):
         config = SimpleNamespace(
             eventsearch=SimpleNamespace(style=style, refine_style="py_artn"),
-            partn=PartnConfig(zseed=7, r_neigen=2),
+            partn=PartnConfig(r_neigen=2),
         )
         kmc = SimpleNamespace(
             config=config,
@@ -1290,14 +1267,11 @@ def test_the_refiner_line_is_logged_once_at_start(caplog) -> None:  # noqa: ANN0
         Initializer(kmc).log_ignored_refine_settings()
     assert len(warnings) == 1
     assert warnings[0].startswith("[EventSearch] refine_style = py_artn ignores")
-    assert (
-        "r_neigen = 2" in warnings[0]
-        and "pARTn's search still reads zseed" in warnings[0]
-    )
+    assert "r_neigen = 2" in warnings[0]
 
 
 def test_the_search_line_covers_the_refiner_with_both_py_artn() -> None:
-    """With style = py_artn, the search's line lists r_neigen and that nothing reads zseed."""
+    """With style = py_artn, the search's line also lists the refiner's r_neigen."""
     from pykmc.eventsearch import SearchRequest
     from tests.eventsearch.test_dimer_strategy import CELL as SEARCH_CELL
     from tests.eventsearch.test_dimer_strategy import PBC, OrderedManager, _av_config
@@ -1305,7 +1279,7 @@ def test_the_search_line_covers_the_refiner_with_both_py_artn() -> None:
 
     config = _av_config(rmov=None)
     config.eventsearch.refine_style = "py_artn"
-    config.partn = PartnConfig(zseed=7, r_neigen=2)
+    config.partn = PartnConfig(r_neigen=2)
     lines = []
 
     class Recorder(logging.Handler):
@@ -1323,7 +1297,7 @@ def test_the_search_line_covers_the_refiner_with_both_py_artn() -> None:
     finally:
         logger.removeHandler(recorder)
     assert len(lines) == 1
-    assert "r_neigen = 2" in lines[0] and "nothing reads zseed" in lines[0]
+    assert "r_neigen = 2" in lines[0]
 
 
 def test_each_attempt_is_logged_at_positive_verbosity(caplog) -> None:  # noqa: ANN001

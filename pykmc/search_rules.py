@@ -251,8 +251,8 @@ def partn_search_details(
     the mode pointing from the initial minimum to the saddle.
 
     Set the ``pypARTn.artn`` handle's retained ``nevalf`` to -1 before the search.
-    If it stays -1, the details omit the force-call count. Pass the input
-    ``[pARTn] zseed`` because pARTn resets it after the search. Input 0 is a
+    If it stays -1, the details omit the force-call count. Pass the search's
+    task seed (``zseed``) because pARTn resets it after the search. Input 0 is a
     clock seed and is reported as unset.
 
     Pass row cell vectors (3, 3) in pARTn's frame and ``pbc`` as a (3,) boolean

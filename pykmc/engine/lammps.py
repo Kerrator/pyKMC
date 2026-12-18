@@ -801,7 +801,7 @@ class LammpsEngine(Engine):
                 **partn_search_details(
                     artn,
                     accepted=isinstance(result, Ok),
-                    zseed=config.partn.zseed,
+                    zseed=zseed,
                     cell=lammps_box(boxlo, boxhi, xy, yz, xz),
                     pbc=np.array(periodicity, dtype=bool),
                     to_full_system=to_full_system,

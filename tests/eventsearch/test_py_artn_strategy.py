@@ -92,8 +92,8 @@ def test_options_are_the_core_keywords_from_the_partn_section(
     assert options == py_artn_options(config.partn)
     assert options["push_step_size"] == 0.3
     assert {name: given[name] for name in options} == options
-    # Every [pARTn] search field but these four, named here apart from the core.
-    unused = {"verbosity", "delr_thr", "zseed", "neigen"}
+    # Every [pARTn] search field but these three, named here apart from the core.
+    unused = {"verbosity", "delr_thr", "neigen"}
     fields = {f for f in PartnConfig.model_fields if not f.startswith("r_")}
     assert set(options) == fields - unused
     assert options["nsmooth"] == config.partn.nsmooth
@@ -445,7 +445,7 @@ def test_an_unset_nperp_with_a_list_still_ends_the_basin() -> None:
 def test_ignored_settings_are_logged_once() -> None:
     """Several submits through one strategy log the settings warning once."""
     config = _av_config(rmov=None)
-    config.partn = PartnConfig(neigen=2, zseed=7)
+    config.partn = PartnConfig(neigen=2)
     strategy = PyArtnStrategy(config)
     request = SearchRequest(
         1, POSITIONS, CELL, np.array(["Ni"] * 5), PBC, 9, np.arange(5)
@@ -469,7 +469,7 @@ def test_ignored_settings_are_logged_once() -> None:
         logger.removeHandler(recorder)
 
     assert len(recorder.lines) == 1
-    assert "neigen" in recorder.lines[0] and "zseed" in recorder.lines[0]
+    assert "neigen" in recorder.lines[0]
 
 
 def test_default_perp_limit_sentinel_reaches_lanczos() -> None:

@@ -70,9 +70,9 @@ Count the `EIGENVALUE LOST` messages of a short run before changing anything.
 A key placed in the wrong section is ignored without a warning.
 `nnewchance`, `r_nnewchance` and the other pARTn keys belong in `[pARTn]`, not in `[EventSearch]`.
 
-Leave `zseed` at its default of 0 for production runs.
-A fixed nonzero `zseed` reseeds pARTn before every search, so all the searches launched from one atom follow the same
-path and `nsearch` buys nothing.
+pARTn's `zseed` is no longer an input: every search and refinement gets its own seed from the step's generator
+(`[Control] seed`), so the searches launched from one atom follow different paths. A `zseed` key left in `[pARTn]`
+is ignored.
 
 ### pARTn settings for bcc Fe
 

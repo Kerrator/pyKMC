@@ -2,10 +2,11 @@
 
 ``partn_refine`` once kept one pARTn instance for every attempt and set its
 keys once. pARTn then carried the last eigenvector into the next attempt's
-first Lanczos run and kept ``nperp = -1``, so with a fixed ``zseed`` attempts
+first Lanczos run and kept ``nperp = -1``, so with a fixed task seed attempts
 3 to 5 repeated attempt 2. After a failed attempt, when another follows, the
 instance is now destroyed and a new one gets ``reset_input`` and the same keys
-as the first attempt, with a ``zseed`` of its own.
+as the first attempt, with a ``zseed`` of its own derived from the task seed
+the caller passes.
 
 The tests drive ``partn_refine`` with a recording ``lmp`` and a fake pARTn
 whose attempts end as each test scripts them.
@@ -140,8 +141,7 @@ class _Params:
     r_nperp_limitation = [100]
     r_delr_sad_thr = 0.1
 
-    def __init__(self, zseed: int, max_attempts: int) -> None:
-        self.zseed = zseed
+    def __init__(self, max_attempts: int) -> None:
         self.r_max_attempts = max_attempts
 
     def __getattr__(self, name: str) -> int:
@@ -164,9 +164,9 @@ def refine(monkeypatch: pytest.MonkeyPatch) -> Callable[..., tuple[Any, _Run]]:
         config = SimpleNamespace(
             frozen_atoms=None,
             control=SimpleNamespace(active_volume=False),
-            partn=_Params(zseed, max_attempts or len(outcomes)),
+            partn=_Params(max_attempts or len(outcomes)),
         )
-        result = eng.partn_refine(config, 0, saddle_idx=[0])
+        result = eng.partn_refine(config, 0, saddle_idx=[0], zseed=zseed)
         return result, run
 
     return _refine
@@ -220,7 +220,7 @@ def test_each_retry_gets_a_new_instance_with_the_first_attempts_keys(
 def test_fixed_zseed_gives_each_attempt_its_own_seed(
     refine: Callable[..., tuple[Any, _Run]],
 ) -> None:
-    """``zseed``, ``zseed + 1``, ... per attempt; the first keeps ``zseed``."""
+    """The task seed, then the task seed + 1, ... per attempt."""
     _, run = refine([(FAIL, 0.0)] * 5)
     assert _seeds(run) == [ZSEED + k for k in range(5)]
 

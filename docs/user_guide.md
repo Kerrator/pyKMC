@@ -267,7 +267,7 @@ final minimum (eV), the force calls up to the saddle (or the failure) and after 
 (eV/Å²), and the unstable mode at the saddle, a unit vector pointing from the initial minimum to the saddle,
 written as one row `[atom, x, y, z]` per atom with a non-zero component. A successful search has no failure
 reason. With `verbosity = 2` the log also has one line per search, with the mode's three largest atoms; with
-`verbosity = 0` no record is written. pARTn reports its seed only when `zseed` is not 0, and as curvature and mode
+`verbosity = 0` no record is written. pARTn reports the seed of the search (drawn from the step's generator), and as curvature and mode
 its last Lanczos eigenvalue and vector, not recomputed at the converged saddle. With every atom movable the mode
 has a row for every atom, so each successful search adds about 50 bytes per atom to the info file. These records
 are not read back by pyKMC: the reference table and restart files do not change.
@@ -419,9 +419,8 @@ volume on and all atoms otherwise, excluding `[frozen_atoms]` in both cases. For
 `mtp/small` and `sw`, every worker reuses neighbor lists between force calls, as the dimer does by default. The input file cannot
 change this.
 
-Each search is seeded from the run-wide stream that `seed` in `[Control]` starts, as for the dimer, so a run with
-the same seed finds the same events whatever the number of LAMMPS instances. `zseed` does not seed these searches;
-pARTn's refinement still reads it.
+Each search gets a task seed drawn from the step's generator, which `seed` in `[Control]` starts, as pARTn and dimer
+searches do, so a run with the same seed finds the same events whatever the number of LAMMPS instances.
 
 On leaving the basin, the first `nsmooth` pushes blend the last basin push into the first uphill eigenvector.
 With `nsmooth = 0` the pushes follow the eigenvector from the start. The core builds a sequence of perpendicular
@@ -486,9 +485,9 @@ The Python ARTn refiner sets
 the rcut atoms at the reference saddle, relaxes the other atoms but `[frozen_atoms]` with LAMMPS (`min_style`,
 `frz_min`; with the active volume on, only those within `rmov`), then runs Python ARTn from there, stopping at the saddle, up to
 `r_max_attempts` times. A saddle closer than `r_delr_sad_thr` to the start is accepted. Each attempt starts
-afresh with its own seed, drawn from a stream of its own that `seed` in `[Control]` starts, so adding refinement
-changes no search seed and the seeds do not depend on the number of LAMMPS instances. `zseed` is not read, and
-`r_neigen` other than 1 is logged as ignored. The barrier is the saddle's potential energy minus the minimum's,
+afresh with its own seed: the refinement's task seed, drawn from the step's generator that `seed` in `[Control]`
+starts, plus the attempt number, so the seeds do not depend on the number of LAMMPS instances. `r_neigen` other
+than 1 is logged as ignored. The barrier is the saddle's potential energy minus the minimum's,
 with or without the active volume. For refinement on the active volume, the first rank of each session builds
 the same active volume as pARTn. It relaxes the active volume at the minimum with the buffer and any
 `[frozen_atoms]` held (`min_style`, `minimize`) and takes the minimum energy there, sets the rcut atoms at the

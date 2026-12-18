@@ -68,7 +68,7 @@ future = self.manager.partn_search(
 
 Never send the `Generator` itself. Tasks are serialized to the MPI workers: each task would receive a copy of the generator in the same state, all tasks would draw the same numbers, and the generator on rank 0 would never advance.
 
-`draw_seed` never returns 0 and stays far below the int32 limit, so the engine can derive further seeds with a small offset. `partn_refine` uses `zseed + attempt` for its retries.
+`draw_seed` never returns 0 and stays far below the int32 limit, so the engine can derive further seeds with a small offset. `partn_refine` and the Python ARTn refiner use `zseed + attempt` for their retries (`partn_refine` wraps a fixed input seed back into pARTn's int32 range).
 
 ### 3. Keep the order deterministic
 

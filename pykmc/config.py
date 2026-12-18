@@ -211,8 +211,8 @@ class EventSearchConfig(BaseModel):
         ...,
         description="Method used to find events: 'partn', 'dimer' (requires both a "
         "[Dimer] and a [pARTn] section), or 'py_artn' (Python ARTn, using the "
-        "[pARTn] parameters and [Control] seed; neigen other than 1 and a set zseed "
-        "are logged as ignored for searches). `refine_style` chooses the refiner "
+        "[pARTn] parameters and [Control] seed; neigen other than 1 is logged as "
+        "ignored for searches). `refine_style` chooses the refiner "
         "for every search style.",
     )
     refine_style: Literal["partn", "py_artn"] = Field(
