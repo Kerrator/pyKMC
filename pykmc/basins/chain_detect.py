@@ -13,8 +13,8 @@ to the "log" logger:
   reference rows), ``footprint`` (full only when the entry records full
   coverage; partial; or unknown when it records none), ``eligibility`` (``geometric_candidate``
   until the step's cluster assessment says a single cluster is active), the
-  grade, a digest of the refinement seed stream's state (nothing is drawn
-  from it), and the exit and exit time the chain's sampler would return,
+  grade, a digest of the state of the step generator that the step's
+  refinements draw their seeds from (nothing is drawn from it), and the exit and exit time the chain's sampler would return,
   with the mean time tau and the sampler route used (``spectral``,
   ``qsd``, ``walk`` or ``fallback``). The draw uses a generator of its own seeded from (entry id,
   step), so no run stream moves. Only a verified match with a full footprint
