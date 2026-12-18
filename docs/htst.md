@@ -37,8 +37,12 @@ would make every such event dominate the simulation.
 
 **Requirements.** To compute a new prefactor, HTST uses pyKMC's
 [Manager](dev_parallelization_manager.md) to send Hessian jobs to workers running the
-LAMMPS [Engine](dev_engine.md). LAMMPS must include the PHONON package. The simulation
-cell must be orthogonal and periodic in every direction.
+LAMMPS [Engine](dev_engine.md). LAMMPS must include the PHONON package: the install
+scripts in `scripts/installation/` and the manual install of the README build LAMMPS
+without it, so add `-DPKG_PHONON=on` to their LAMMPS `cmake` command before an HTST run.
+A run with `style = htst` on a LAMMPS without PHONON stops at startup, before the first
+Hessian; `style = constant` does not need it. The simulation cell must be orthogonal and
+periodic in every direction.
 
 With `style = htst`, pyKMC registers the HTST [engine extension](dev_engine.md#engineextension)
 automatically. If you launch your own workers, include `HTSTLammpsExtension` in the
