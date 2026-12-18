@@ -6,6 +6,9 @@ baseline names are in `scripts/ratchet_variants.json`. Run `python
 scripts/examples_ratchet.py --help` for the options; the script's docstring lists the
 usual commands and the exit statuses.
 
+An entry's base is an example folder: the script looks it up in `examples/`, then in
+`tests/regression/`, where pyKMC 1.0 moved five older systems.
+
 ## What a check judges
 
 Each selected example is copied to a scratch folder and its shipped input is run for a
@@ -80,6 +83,17 @@ independent runs and a review are then needed. No other extra run is made.
 when a non-core counter is (it is left out), refuses an entry that keeps fewer runs than
 `--runs`, and prints a notice when the new entry keeps fewer runs than the one it
 replaces. `--update` runs one at a time and never pins.
+
+### Records made before pyKMC 1.0
+
+pyKMC 1.0 draws every random number of a step from `step_rng([Control] seed, step)`,
+and each search and refinement gets its seed from that generator. A stored record made
+before that change ran other draws for the same seed, so a check of it can fail without a
+regression. Re-record the default set once on the integrated tree: run `--smoke` first
+(it judges only the run's own problems and the first barrier), then `--update` on the
+default entries, then check them once without `--update`. `tests/test_examples_ratchet.py`
+also writes every entry's input as a run does and loads it, with no MPI: run it before
+the MPI runs.
 
 ## Variants
 

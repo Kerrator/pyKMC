@@ -1584,3 +1584,42 @@ def test_only_the_ni_sia_cache_variants_loosen_the_minimiser() -> None:
         ratchet.set_keys(parser, variants[name]["set"])
         assert parser.sections().count("Lammps") == 1
         assert parser["Lammps"]["minimize"] == "0.0 1e-4 10000 100000"
+
+
+_ENTRIES = sorted(
+    set(json.loads(ratchet.BASELINE.read_text())["examples"])
+    | set(ratchet.load_variants())
+)
+
+
+@pytest.mark.parametrize("name", _ENTRIES)
+def test_every_entry_input_loads_and_reads_each_key_its_variant_sets(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each entry's input, written as a run writes it, loads; every key its variant sets is read.
+
+    Gap: the ratchet writes these inputs only inside an 8-rank run. pyKMC 1.0
+    moved five bases to tests/regression/ and dropped [pARTn] zseed, which two
+    variants still set: a missing base or an ignored key showed only there.
+    """
+    from pykmc.config import Config
+
+    assert ratchet.is_known(name), f"{name}: no example folder for its base"
+    folder = tmp_path / "run"
+    parser = ratchet.write_input(name, 3, folder, seed=1)
+    monkeypatch.chdir(folder)
+    reference = Config.from_ini_file("input.in")
+    for section, keys in ratchet.load_variants().get(name, {}).get("set", {}).items():
+        target = next(s for s in parser.sections() if s.lower() == section.lower())
+        for key in keys:
+            poked = configparser.ConfigParser()
+            poked.optionxform = str
+            poked.read_dict(parser)
+            poked[target][key] = "__not_a_value__"
+            with open("poked.in", "w") as handle:
+                poked.write(handle)
+            try:
+                read = Config.from_ini_file("poked.in") != reference
+            except ValueError:
+                read = True
+            assert read, f"{name}: [{section}] {key} is set but no parameter reads it"

@@ -270,6 +270,33 @@ def set_keys(parser: configparser.ConfigParser, keys: dict[str, dict]) -> None:
             parser[target][key] = str(value)
 
 
+def write_input(
+    name: str, steps: int, folder: Path, seed: int | None = None
+) -> configparser.ConfigParser:
+    """Fill a new ``folder`` with the files of ``name``'s example and its input.
+
+    The input is the example's, with the variant's keys, ``n_steps = steps``
+    and, if given, ``[Control] seed`` set. Returns the input as written.
+    """
+    variant = load_variants().get(name, {})
+    example = example_dir(variant.get("base", name))
+    folder.mkdir(parents=True)
+    for path in example.iterdir():
+        if path.is_file() and not path.name.startswith("input.in"):
+            shutil.copy(path, folder)
+
+    parser = configparser.ConfigParser()
+    parser.optionxform = str
+    parser.read(input_file(example))
+    set_keys(parser, variant.get("set", {}))
+    set_keys(parser, {"Control": {"n_steps": steps}})
+    if seed is not None:
+        set_keys(parser, {"Control": {"seed": seed}})
+    with (folder / "input.in").open("w") as handle:
+        parser.write(handle)
+    return parser
+
+
 def run_example(
     name: str,
     steps: int,
@@ -283,22 +310,7 @@ def run_example(
     ``--update`` run, to those CPUs with ``taskset`` and ``--bind-to none``.
     """
     variant = load_variants().get(name, {})
-    example = example_dir(variant.get("base", name))
-    source = input_file(example)
-    folder.mkdir(parents=True)
-    for path in example.iterdir():
-        if path.is_file() and not path.name.startswith("input.in"):
-            shutil.copy(path, folder)
-
-    parser = configparser.ConfigParser()
-    parser.optionxform = str
-    parser.read(source)
-    set_keys(parser, variant.get("set", {}))
-    set_keys(parser, {"Control": {"n_steps": steps}})
-    if seed is not None:
-        set_keys(parser, {"Control": {"seed": seed}})
-    with (folder / "input.in").open("w") as handle:
-        parser.write(handle)
+    parser = write_input(name, steps, folder, seed)
     ranks = int(parser["Control"].get("n_sessions", "1")) + 1
 
     mpirun, timeout = args.mpirun, args.timeout
