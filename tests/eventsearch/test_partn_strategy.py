@@ -83,8 +83,9 @@ def _requests(central_atoms: list[int]) -> list[SearchRequest]:
             cell=np.diag([10.0, 10.0, 10.0]),
             types=np.array(["Ni"] * 5),
             pbc=np.array([True, True, True]),
+            seed=101 + i,
         )
-        for atom in central_atoms
+        for i, atom in enumerate(central_atoms)
     ]
 
 
@@ -99,8 +100,15 @@ def test_without_active_volume_one_partn_search_per_central_atom() -> None:
     assert len(manager.calls) == 3
     for (op_name, kwargs), request in zip(manager.calls, requests, strict=True):
         assert op_name == "partn_search"
-        assert set(kwargs) == {"config", "central_atom_idx", "positions", "types"}
+        assert set(kwargs) == {
+            "config",
+            "central_atom_idx",
+            "positions",
+            "types",
+            "zseed",
+        }
         assert kwargs["config"] is config
+        assert kwargs["zseed"] == request.seed  # the task seed becomes pARTn's zseed
         assert kwargs["central_atom_idx"] == request.central_atom
         assert kwargs["positions"] is request.positions
         assert kwargs["types"] is request.types
@@ -124,8 +132,10 @@ def test_with_active_volume_the_op_also_gets_the_cell() -> None:
             "types",
             "rmov",
             "rbuff",
+            "zseed",
         }
         assert kwargs["config"] is config
+        assert kwargs["zseed"] == request.seed
         assert kwargs["central_atom_idx"] == request.central_atom
         assert kwargs["positions"] is request.positions
         assert kwargs["cell"] is request.cell
@@ -144,7 +154,9 @@ def test_results_come_back_in_request_order_when_searches_finish_out_of_order() 
         pbc=np.array([True, True, True]),
     )
 
-    event_search.execute(central_atoms, system, manager, StubLoggers())
+    event_search.execute(
+        central_atoms, system, manager, StubLoggers(), rng=np.random.default_rng(0)
+    )
 
     assert manager.completion_order == [3, 2, 1, 0]
     assert event_search.results == [

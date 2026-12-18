@@ -1,4 +1,4 @@
-"""Submit Python ARTn searches with run-wide seeds and ``[pARTn]`` settings."""
+"""Submit Python ARTn searches with their task seeds and ``[pARTn]`` settings."""
 
 from __future__ import annotations
 
@@ -105,7 +105,6 @@ class PyArtnStrategy(EventSearchStrategy):
     """
 
     name = "py_artn"
-    uses_seed = True
 
     def __init__(self, config: PyArtnSearchConfig) -> None:
         self.config = config

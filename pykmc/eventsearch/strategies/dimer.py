@@ -47,7 +47,6 @@ class DimerStrategy(EventSearchStrategy):
     """
 
     name = "dimer"
-    uses_seed = True
 
     def __init__(self, config: DimerSearchConfig) -> None:
         self.config = config

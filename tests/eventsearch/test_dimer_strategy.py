@@ -25,6 +25,7 @@ from pykmc.eventsearch.strategies.partn import PartnStrategy
 from pykmc.initializer import Initializer
 from pykmc.kmc import KMC
 from pykmc.result import SEARCH_DETAIL_FIELDS, ErrorType
+from pykmc.rng import draw_seed, step_rng
 from pykmc.search_rules import move_atom
 from ..conftest import make_rate_constant
 
@@ -198,7 +199,9 @@ def test_every_request_carries_cell_and_periodicity(tmp_path: Path) -> None:
             out.extend(requests) or []
         )
 
-        event_search.execute([0, 2], system, object(), StubLoggers())
+        event_search.execute(
+            [0, 2], system, object(), StubLoggers(), rng=np.random.default_rng(0)
+        )
 
         assert len(recorded) == 2
         for request in recorded:
@@ -211,7 +214,7 @@ def test_dimer_request_carries_seed_and_movable_partn_neither(tmp_path: Path) ->
     system = _grid_system()
     manager = OrderedManager(2, [0, 1])
     dimer = EventSearch.create("dimer", config=Config.from_ini_file(_input(tmp_path)))
-    dimer.execute([4, 9], system, manager, StubLoggers())
+    dimer.execute([4, 9], system, manager, StubLoggers(), rng=np.random.default_rng(0))
 
     for op_name, kwargs in manager.calls:
         assert op_name == "dimer_search"
@@ -225,14 +228,15 @@ def test_dimer_request_carries_seed_and_movable_partn_neither(tmp_path: Path) ->
             "seed",
             "options",
         }
-        assert isinstance(kwargs["seed"], int) and 0 <= kwargs["seed"] < 2**32
+        assert isinstance(kwargs["seed"], int) and 1 <= kwargs["seed"] < 2**30
         assert np.array_equal(kwargs["movable"], np.arange(len(system.positions)))
 
     partn = EventSearch(PartnStrategy(Config.from_ini_file(str(INPUT))))
     recorded = []
     partn._strategy.submit = lambda requests, manager: recorded.extend(requests) or []
-    partn.execute([4, 9], system, object(), StubLoggers())
-    assert [(r.seed, r.movable) for r in recorded] == [(None, None), (None, None)]
+    partn.execute([4, 9], system, object(), StubLoggers(), rng=np.random.default_rng(0))
+    assert [r.movable for r in recorded] == [None, None]
+    assert all(1 <= r.seed < 2**30 for r in recorded)  # forwarded as pARTn's zseed
 
 
 def _av_config(rmov: float, frozen: list[int] | None = None) -> SimpleNamespace:
@@ -325,11 +329,12 @@ def test_frozen_atoms_from_the_input_file(tmp_path: Path) -> None:
 
 def _seeds_through_kmc(input_path: str, manager, central_atoms: list[int]) -> list:
     config = Config.from_ini_file(input_path)
-    kmc = KMC(config)  # seeds the run-wide stream from [Control] seed
+    kmc = KMC(config)
     Initializer(kmc).initialize_event_search()
     kmc.system = _grid_system()
     kmc.manager = manager
     kmc.loggers = StubLoggers()
+    kmc.rng = step_rng(config.control.seed, 1)  # as KMC.run() sets it for step 1
     kmc.execute_event_searches(central_atoms)
     return kmc.event_search.results
 
@@ -351,9 +356,9 @@ def test_one_control_seed_gives_the_same_seeds_for_any_completion_order(
         runs.append([kw["seed"] for _, kw in manager.calls])
 
     assert runs[0] == runs[1] == runs[2]
-    # The i-th request gets the i-th draw of the stream [Control] seed starts.
-    stream = random.Random(20261116)
-    assert runs[0] == [stream.getrandbits(32) for _ in range(n)]
+    # The i-th request gets the i-th task seed of the step's generator.
+    rng = step_rng(20261116, 1)
+    assert runs[0] == [draw_seed(rng) for _ in range(n)]
     assert len(set(runs[0])) == n  # a seed per search, repeats of an atom included
 
 
@@ -370,8 +375,8 @@ def test_one_control_seed_gives_the_same_seeds_for_any_worker_count(
         per_count[n_workers] = [manager.seen[i] for i in range(len(CENTRAL))]
 
     assert per_count[1] == per_count[2] == per_count[4] == per_count[8]
-    stream = random.Random(20261116)
-    assert per_count[1] == [stream.getrandbits(32) for _ in CENTRAL]
+    rng = step_rng(20261116, 1)
+    assert per_count[1] == [draw_seed(rng) for _ in CENTRAL]
 
 
 def test_another_control_seed_gives_other_seeds(tmp_path: Path) -> None:
@@ -383,16 +388,24 @@ def test_another_control_seed_gives_other_seeds(tmp_path: Path) -> None:
     assert [k["seed"] for _, k in first.calls] != [k["seed"] for _, k in second.calls]
 
 
-def test_partn_requests_draw_nothing_from_the_run_stream() -> None:
-    config = Config.from_ini_file(str(INPUT))
-    event_search = EventSearch(PartnStrategy(config))
-    event_search._strategy.submit = lambda requests, manager: []
-    random.seed(5)
-    before = random.getstate()
+def test_every_strategy_draws_one_task_seed_per_search(tmp_path: Path) -> None:
+    """pARTn and the dimer leave the step's generator in the same state.
 
-    event_search.execute(CENTRAL, _grid_system(), object(), StubLoggers())
-
-    assert random.getstate() == before
+    The draws after the searches (refinement seeds, event selection) then do
+    not depend on the search method, as with pyKMC 1.0's pARTn search.
+    """
+    expected = step_rng(5, 1)
+    for _ in CENTRAL:
+        draw_seed(expected)
+    for config in (
+        Config.from_ini_file(str(INPUT)),
+        Config.from_ini_file(_input(tmp_path)),
+    ):
+        event_search = EventSearch.create(config.eventsearch.style, config=config)
+        event_search._strategy.submit = lambda requests, manager: []
+        rng = step_rng(5, 1)
+        event_search.execute(CENTRAL, _grid_system(), object(), StubLoggers(), rng=rng)
+        assert rng.bit_generator.state == expected.bit_generator.state
 
 
 # ---------------------------------------------------------------- move atom

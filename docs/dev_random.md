@@ -10,8 +10,10 @@ Several parts of a KMC step are random:
 
 - the choice of the atoms on which event searches are centered (`KMC.central_atoms_research`);
 - the initial push and the Lanczos vectors of every pARTn search and refinement (`zseed`);
-- the selected event and the time step (`rejection_free`);
-- the exit time and the exit state of a basin (`FPTASelector`).
+- the start of every dimer and Python ARTn search and every Python ARTn refinement (the task's `seed`);
+- the selected event and the time step (`rejection_free`), including the races of live basins;
+- the exit time and the exit state of a basin (`FPTASelector`) and the one-event basin draw;
+- the adaptive event cache's comparison sampling, from its own stream spawned from the step generator, so it shifts no other draw of the step.
 
 If any of these draws is not controlled by the seed, the run cannot be reproduced, and a bug seen once cannot be replayed.
 
@@ -55,16 +57,17 @@ The `None` default (a fresh unseeded generator) keeps the class usable on its ow
 
 ### 2. Send a seed to the engine, not the generator
 
-A task executed by the engine (search, refinement) receives an integer seed drawn on the submitting side:
+A task executed by the engine (search, refinement) receives an integer seed drawn on the submitting side. `EventSearch.execute` draws one per search, in request order, whatever the strategy, and the strategy forwards it (pARTn as `zseed`, the dimer and Python ARTn as `seed`):
 
 ```python
-future = self.manager.partn_search(
-    config=self.config,
-    central_atom_idx=atom,
-    ...,
-    zseed=draw_seed(self.rng),
-)
+requests = [
+    SearchRequest(central_atom=atom, ..., seed=draw_seed(rng))
+    for atom in central_atom_research_list
+]
+futures = self._strategy.submit(requests, manager)
 ```
+
+Refinements draw theirs in `Refinement` and `BasinsGenericEvents` (`zseed=draw_seed(self.rng)`); a cache hit that skips a refinement still draws its seed, so the draws that follow do not depend on the cache.
 
 Never send the `Generator` itself. Tasks are serialized to the MPI workers: each task would receive a copy of the generator in the same state, all tasks would draw the same numbers, and the generator on rank 0 would never advance.
 

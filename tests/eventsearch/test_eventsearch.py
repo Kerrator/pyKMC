@@ -17,6 +17,7 @@ from pykmc.eventsearch import EventSearch, EventSearchStrategy, SearchRequest
 from pykmc.eventsearch.strategies.partn import PartnStrategy
 from pykmc.initializer import Initializer
 from pykmc.kmc import KMC
+from pykmc.rng import draw_seed
 from pykmc.result import Err, ErrorInfo, ErrorType, EventSearchOutput, Ok
 
 INPUT = Path(__file__).parents[1] / "data" / "input.in"
@@ -101,6 +102,7 @@ def test_kmc_reuses_strategy_and_preserves_each_search_batch() -> None:
     kmc.system = _system()
     kmc.manager = Manager()
     kmc.loggers = StubLoggers()
+    kmc.rng = np.random.default_rng(0)
 
     first = kmc.execute_event_searches([1, 0])
     kmc.system.cell *= 2
@@ -157,7 +159,8 @@ def test_execute_sends_one_request_per_central_atom_with_own_copies() -> None:
     system = _system()
     manager = object()
 
-    event_search.execute([3, 0, 3], system, manager, StubLoggers())
+    rng = np.random.default_rng(4)
+    event_search.execute([3, 0, 3], system, manager, StubLoggers(), rng=rng)
 
     assert len(strategy.calls) == 1
     requests, got_manager = strategy.calls[0]
@@ -165,8 +168,11 @@ def test_execute_sends_one_request_per_central_atom_with_own_copies() -> None:
     assert [r.central_atom for r in requests] == [3, 0, 3]
     for request in requests:
         assert isinstance(request, SearchRequest)
-        # The stub draws no seed and moves every atom: none is set.
-        assert request.seed is None and request.movable is None
+        # Every request gets a task seed; the stub moves every atom.
+        assert request.movable is None
+    expected = np.random.default_rng(4)
+    assert [r.seed for r in requests] == [draw_seed(expected) for _ in range(3)]
+    for request in requests:
         for field in ("positions", "cell", "types", "pbc"):
             array = getattr(request, field)
             assert np.array_equal(array, getattr(system, field))
@@ -199,7 +205,9 @@ def test_successes_are_centred_on_the_move_atom() -> None:
     strategy.results = [failed, ok]
     event_search = EventSearch(strategy)
 
-    event_search.execute([0, 1], system, object(), StubLoggers())
+    event_search.execute(
+        [0, 1], system, object(), StubLoggers(), rng=np.random.default_rng(0)
+    )
     successes = event_search.get_successes_results()
 
     assert len(successes) == 1

@@ -27,6 +27,7 @@ from pykmc.eventsearch.strategies.py_artn import (
     py_artn_options,
 )
 from pykmc.result import ErrorType, Ok
+from pykmc.rng import draw_seed, step_rng
 
 from ..test_dimer import GRID, SHIFT, periodic_wells, public_options
 from ..test_run_event_search_wiring import (  # noqa: F401 (fixture)
@@ -164,7 +165,7 @@ def test_request_carries_seed_and_movable_and_the_op_its_options(
     manager = OrderedManager(2, [0, 1])
     config = Config.from_ini_file(_input(tmp_path))
     EventSearch.create("py_artn", config=config).execute(
-        [4, 9], system, manager, StubLoggers()
+        [4, 9], system, manager, StubLoggers(), rng=np.random.default_rng(0)
     )
 
     for op_name, kwargs in manager.calls:
@@ -179,7 +180,7 @@ def test_request_carries_seed_and_movable_and_the_op_its_options(
             "seed",
             "options",
         }
-        assert isinstance(kwargs["seed"], int) and 0 <= kwargs["seed"] < 2**32
+        assert isinstance(kwargs["seed"], int) and 1 <= kwargs["seed"] < 2**30
         assert np.array_equal(kwargs["movable"], np.arange(len(system.positions)))
         assert kwargs["options"] == py_artn_options(config.partn)
     assert [kw["central_atom"] for _, kw in manager.calls] == [4, 9]
@@ -217,7 +218,7 @@ CENTRAL = [3, 0, 7, 3, 11, 5, 0, 9]
 def test_one_control_seed_gives_the_same_seeds_for_any_worker_count(
     tmp_path: Path,
 ) -> None:
-    """The run-wide seed sequence holds for any worker count and completion order."""
+    """The step's task seeds hold for any worker count and completion order."""
     path = _input(tmp_path, extra_control="seed = 20261116\n")
 
     per_count = {}
@@ -228,8 +229,8 @@ def test_one_control_seed_gives_the_same_seeds_for_any_worker_count(
         per_count[n_workers] = [manager.seen[i] for i in range(len(CENTRAL))]
 
     assert per_count[1] == per_count[2] == per_count[4] == per_count[8]
-    stream = random.Random(20261116)
-    assert per_count[1] == [stream.getrandbits(32) for _ in CENTRAL]
+    rng = step_rng(20261116, 1)
+    assert per_count[1] == [draw_seed(rng) for _ in CENTRAL]
 
 
 # Atoms on the periodic wells' minima, 2.5 Å or more apart in a 10 Å cell.
@@ -276,8 +277,9 @@ def test_same_control_seed_and_other_worker_counts_give_the_same_events(
     central = [3, 0, 5, 3, 1, 4, 3, 2]
     batches = []
     for n_workers, delay_seed in ((1, 0), (3, 1), (8, 2)):
-        kmc = KMC(Config.from_ini_file(path))  # seeds the run-wide stream
+        kmc = KMC(Config.from_ini_file(path))
         Initializer(kmc).initialize_event_search()
+        kmc.rng = step_rng(20261116, 1)  # as KMC.run() sets it for step 1
         kmc.system = _system(WELLS)
         kmc.manager = CoreManager(n_workers, delay_seed)
         kmc.loggers = StubLoggers()

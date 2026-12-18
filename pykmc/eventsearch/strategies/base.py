@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import abstractmethod
 from concurrent.futures import Future
-from typing import TYPE_CHECKING, ClassVar, Optional
+from typing import TYPE_CHECKING, Optional
 
 import numpy as np
 
@@ -21,11 +21,9 @@ class EventSearchStrategy(Registrable, root=True):
     """Base class for event search methods.
 
     A strategy is built from its config alone and turns search requests into
-    engine jobs. With `uses_seed` set, the facade draws one seed per request on
-    rank 0, in request order, from the run-wide stream `[Control] seed` seeds.
+    engine jobs. The facade gives every request a task seed, drawn on rank 0 in
+    request order from the step generator of `[Control] seed`.
     """
-
-    uses_seed: ClassVar[bool] = False
 
     @property
     def engine_extensions(self) -> list[type[EngineExtension]]:

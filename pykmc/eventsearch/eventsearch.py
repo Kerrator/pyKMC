@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import random
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
 
 import numpy as np
 
 from ..result import ErrorInfo, EventSearchOutput, Result
+from ..rng import draw_seed
 from ..utils.geometry import translate
 from .strategies import EventSearchStrategy
 
@@ -24,7 +24,8 @@ class SearchRequest:
     """Copies of the system's arrays for one search around `central_atom`.
 
     Positions are (N, 3), the cell (3, 3), types (N,) and pbc (3,). The facade
-    sets `seed`, and `movable` (atom indices), when the strategy uses them.
+    sets `seed`, the search's task seed, for every request, and `movable` (atom
+    indices) when the strategy uses them.
     """
 
     central_atom: int
@@ -55,6 +56,8 @@ class EventSearch:
         system: System,
         manager: Manager,
         loggers: LogKMC,
+        *,
+        rng: np.random.Generator,
     ) -> None:
         """Execute an event search for each central atom in the central_atom_research_list list.
 
@@ -70,6 +73,9 @@ class EventSearch:
             The manager that runs the searches on the engines.
         loggers : LogKMC
             The KMC simulation loggers.
+        rng : np.random.Generator
+            The step's generator: each search gets one task seed drawn from
+            it (:func:`pykmc.rng.draw_seed`), whatever the strategy.
 
         """
         cell = system.cell.copy()
@@ -81,7 +87,8 @@ class EventSearch:
             ),
         )
         # Seeds are drawn here, on rank 0 and in request order, so they do not
-        # depend on how many workers run the searches or in which order they end.
+        # depend on how many workers run the searches or in which order they end,
+        # and every strategy draws as many as pyKMC 1.0's pARTn search does.
         requests = [
             SearchRequest(
                 central_atom=atom,
@@ -89,7 +96,7 @@ class EventSearch:
                 cell=cell.copy(),
                 types=system.types.copy(),
                 pbc=np.array(system.pbc, dtype=bool),
-                seed=random.getrandbits(32) if self._strategy.uses_seed else None,
+                seed=draw_seed(rng),
                 movable=self._strategy.movable_atoms(atom, system),
             )
             for atom in central_atom_research_list

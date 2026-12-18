@@ -583,7 +583,7 @@ def test_assembled_periodic_endpoints_reach_the_catalogue(
     manager = Mock()
     manager.submit.return_value = future
     search = EventSearch.create("py_artn", config=config)
-    search.execute([mover], system, manager, Mock())
+    search.execute([mover], system, manager, Mock(), rng=np.random.default_rng(0))
     table = ReferenceEventTable(config, make_rate_constant(config))
     (added,) = table.add_events(search.get_successes_results())
     assert added.is_ok()

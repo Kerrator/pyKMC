@@ -32,7 +32,8 @@ class PartnStrategy(EventSearchStrategy):
     def submit(self, requests: list[SearchRequest], manager: Manager) -> list[Future]:
         """Submit one `partn_search` op per request and return the futures in order.
 
-        With the active volume on, the op also receives the cell.
+        Each op gets the request's task seed as pARTn's ``zseed``. With the
+        active volume on, it also receives the cell.
         """
         if self.config.eventsearch.active_volume:
             return [
@@ -45,6 +46,7 @@ class PartnStrategy(EventSearchStrategy):
                     types=request.types,
                     rmov=self.config.eventsearch.rmov,
                     rbuff=self.config.eventsearch.rbuff,
+                    zseed=request.seed,
                 )
                 for request in requests
             ]
@@ -55,6 +57,7 @@ class PartnStrategy(EventSearchStrategy):
                 central_atom_idx=request.central_atom,
                 positions=request.positions,
                 types=request.types,
+                zseed=request.seed,
             )
             for request in requests
         ]

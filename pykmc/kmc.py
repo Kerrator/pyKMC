@@ -838,7 +838,11 @@ class KMC:
 
         """
         self.event_search.execute(
-            central_atom_research_list, self.system, self.manager, self.loggers
+            central_atom_research_list,
+            self.system,
+            self.manager,
+            self.loggers,
+            rng=self.rng,
         )
         # execute replaces the result list and cell on each call. Keep this
         # batch's references while sharing the configured strategy.
