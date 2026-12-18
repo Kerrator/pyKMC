@@ -276,7 +276,9 @@ def write_input(
     """Fill a new ``folder`` with the files of ``name``'s example and its input.
 
     The input is the example's, with the variant's keys, ``n_steps = steps``
-    and, if given, ``[Control] seed`` set. Returns the input as written.
+    and ``[Control] seed`` set: to ``seed`` if given, else to 0, which draws a
+    new seed for each run, whatever seed the example's template ships.
+    Returns the input as written.
     """
     variant = load_variants().get(name, {})
     example = example_dir(variant.get("base", name))
@@ -290,8 +292,8 @@ def write_input(
     parser.read(input_file(example))
     set_keys(parser, variant.get("set", {}))
     set_keys(parser, {"Control": {"n_steps": steps}})
-    if seed is not None:
-        set_keys(parser, {"Control": {"seed": seed}})
+    # An unseeded entry pools and retries independent runs: never the template's seed.
+    set_keys(parser, {"Control": {"seed": 0 if seed is None else seed}})
     with (folder / "input.in").open("w") as handle:
         parser.write(handle)
     return parser

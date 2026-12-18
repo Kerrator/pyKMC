@@ -1623,3 +1623,27 @@ def test_every_entry_input_loads_and_reads_each_key_its_variant_sets(
             except ValueError:
                 read = True
             assert read, f"{name}: [{section}] {key} is set but no parameter reads it"
+
+
+def test_an_unseeded_entry_runs_with_seed_zero_over_a_seeded_template(
+    tmp_path: Path,
+) -> None:
+    """An entry run without a seed writes [Control] seed = 0, a new seed per run.
+
+    Gap: pyKMC 1.0 templates ship seed = 12345, so every pooled run and retry
+    of an unseeded entry repeated one trajectory while the record said
+    unseeded; only an 8-rank --update showed it.
+    """
+    name = "Cu_fcc_2047at_monovacancy"
+    template = configparser.ConfigParser()
+    template.read(ratchet.input_file(ratchet.example_dir(name)))
+    assert template["Control"]["seed"] == "12345"
+    parser = ratchet.write_input(name, 3, tmp_path / "run")
+    assert parser["Control"]["seed"] == "0"
+    written = configparser.ConfigParser()
+    written.read(tmp_path / "run" / "input.in")
+    assert written["Control"]["seed"] == "0"
+    assert (
+        ratchet.write_input(name, 3, tmp_path / "seeded", seed=7)["Control"]["seed"]
+        == "7"
+    )
