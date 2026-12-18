@@ -51,6 +51,9 @@ from scipy.optimize import linear_sum_assignment
 
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = ROOT / "examples"
+# pyKMC 1.0 moved five older systems to tests/regression/; an entry's base is
+# looked up in both, examples/ first.
+EXAMPLE_ROOTS = (EXAMPLES, ROOT / "tests" / "regression")
 BASELINE = Path(__file__).resolve().with_name("examples_baseline.json")
 VARIANTS = Path(__file__).resolve().with_name("ratchet_variants.json")
 SELF = "python scripts/examples_ratchet.py"
@@ -200,6 +203,14 @@ def input_file(example: Path) -> Path:
     return template if template.is_file() else example / "input.in"
 
 
+def example_dir(name: str) -> Path:
+    """Return the folder of example ``name`` under ``examples/`` or ``tests/regression/``."""
+    for root in EXAMPLE_ROOTS:
+        if (root / name).is_dir():
+            return root / name
+    return EXAMPLES / name
+
+
 def load_variants() -> dict[str, dict]:
     """Return the variants of ``scripts/ratchet_variants.json`` by name."""
     return json.loads(VARIANTS.read_text())["variants"] if VARIANTS.is_file() else {}
@@ -208,7 +219,7 @@ def load_variants() -> dict[str, dict]:
 def is_known(name: str) -> bool:
     """Whether ``name`` is an example folder or a variant of one."""
     variant = load_variants().get(name)
-    return (EXAMPLES / (variant["base"] if variant else name)).is_dir()
+    return example_dir(variant["base"] if variant else name).is_dir()
 
 
 def missing_need(name: str) -> tuple[str, str] | None:
@@ -272,7 +283,7 @@ def run_example(
     ``--update`` run, to those CPUs with ``taskset`` and ``--bind-to none``.
     """
     variant = load_variants().get(name, {})
-    example = EXAMPLES / variant.get("base", name)
+    example = example_dir(variant.get("base", name))
     source = input_file(example)
     folder.mkdir(parents=True)
     for path in example.iterdir():
@@ -1608,7 +1619,7 @@ def input_ranks(name: str) -> int:
     variant = load_variants().get(name, {})
     parser = configparser.ConfigParser()
     parser.optionxform = str
-    parser.read(input_file(EXAMPLES / variant.get("base", name)))
+    parser.read(input_file(example_dir(variant.get("base", name))))
     set_keys(parser, variant.get("set", {}))
     return int(parser["Control"].get("n_sessions", "1")) + 1
 

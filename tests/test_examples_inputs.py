@@ -1,4 +1,4 @@
-"""Static checks on the inputs shipped in ``examples/``.
+"""Static checks on the inputs shipped in ``examples/`` and ``tests/regression/``.
 
 No simulation is run. For every example the tests check that
 
@@ -19,10 +19,20 @@ import pytest
 from pykmc import Config
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
-EXAMPLE_DIRS = sorted(p for p in EXAMPLES.glob("*") if p.is_dir())
+# pyKMC 1.0 moved five older systems here; examples/README.md still lists them.
+REGRESSION = Path(__file__).resolve().parent / "regression"
+EXAMPLE_DIRS = sorted(
+    (p for root in (EXAMPLES, REGRESSION) for p in root.glob("*") if p.is_dir()),
+    key=lambda p: p.name,
+)
 REFERENCE_DIRS = [
     p for p in EXAMPLE_DIRS if (p / "expected_outputs" / "pykmc.log").is_file()
 ]
+# The landing's tuned [pARTn] search block in these templates postdates the
+# v1.0.0 reference runs, which used the pARTn defaults. The reference outputs
+# need one 8-rank re-record of the shipped template (examples/README.md); the
+# strict mark then fails, and this set is emptied in the same commit.
+PENDING_RERECORD = {"Cu_fcc_2047at_monovacancy", "Fe_bcc_1999at_monovacancy"}
 
 # A value no parameter accepts unchanged: a key that the parser reads either
 # fails validation with it or ends up with a different value.
@@ -161,7 +171,21 @@ def test_example_is_in_readme(example: Path) -> None:
     assert example.name in (EXAMPLES / "README.md").read_text()
 
 
-@pytest.mark.parametrize("example", REFERENCE_DIRS, ids=lambda p: p.name)
+@pytest.mark.parametrize(
+    "example",
+    [
+        pytest.param(
+            p,
+            marks=pytest.mark.xfail(
+                p.name in PENDING_RERECORD,
+                reason="reference outputs await a re-record with the tuned template",
+                strict=True,
+            ),
+        )
+        for p in REFERENCE_DIRS
+    ],
+    ids=lambda p: p.name,
+)
 def test_reference_run_matches_input(
     example: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

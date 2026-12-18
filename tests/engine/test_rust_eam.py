@@ -26,17 +26,13 @@ from pykmc.py_artn import py_artn_search
 DATA = Path(__file__).resolve().parents[1] / "data"
 POTENTIAL = DATA / "Ni_v6_2.0_LKBeland2016.eam"  # cutoff 6.5 A
 # Setfl of Fe, Ni and Cr (in that order), cutoff 5.18 A: masses Ni 58.71, Cr 51.996.
-NICR = (
-    Path(__file__).resolve().parents[2]
-    / "examples"
-    / "NiCr_fcc_447at_slab_monovacancy"
-    / "Bonny_2013_NiFeCr.eam"
-)
+REGRESSION = Path(__file__).resolve().parents[1] / "regression"
+NICR = REGRESSION / "NiCr_fcc_447at_slab_monovacancy" / "Bonny_2013_NiFeCr.eam"
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
 # eam/fs of Fe and P, cutoff 5.3 A, Fe mass 55.85: the 54k Fe benchmark's potential.
 FEP = EXAMPLES / "Fe_bcc_1998at_divacancy" / "FeP_mm.eam.fs"
 # Setfl of Fe and C, cutoff 5.3 A, Fe mass 55.845.
-FEC = EXAMPLES / "Fe_bcc_6746at_bivacancies" / "FeC-Becquart2013.eam"
+FEC = REGRESSION / "Fe_bcc_6746at_bivacancies" / "FeC-Becquart2013.eam"
 INPUT = DATA / "input.in"
 
 

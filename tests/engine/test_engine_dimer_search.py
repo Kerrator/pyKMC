@@ -435,8 +435,8 @@ class TestDimerSearchSerial:
         types = atoms.get_chemical_symbols()
         types[far] = "Fe"
         potential = (
-            Path(__file__).resolve().parents[2]
-            / "examples/NiCr_fcc_447at_slab_monovacancy/Bonny_2013_NiFeCr.eam"
+            Path(__file__).resolve().parents[1]
+            / "regression/NiCr_fcc_447at_slab_monovacancy/Bonny_2013_NiFeCr.eam"
         )
         config = _LammpsConfig(pair_coeff=[f"* * {potential} Fe Ni"])
         system = _Cell(positions, types, atoms.cell, atoms.pbc, central)

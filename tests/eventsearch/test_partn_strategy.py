@@ -20,7 +20,9 @@ from pykmc.eventsearch.strategies.partn import PartnStrategy
 
 ROOT = Path(__file__).parents[2]
 INPUT = ROOT / "tests" / "data" / "input.in"
-INPUT_ACTIVE_VOLUME = ROOT / "examples" / "Ni_fcc_4000at_monovacancy+sia" / "input.in"
+INPUT_ACTIVE_VOLUME = (
+    ROOT / "tests" / "regression" / "Ni_fcc_4000at_monovacancy+sia" / "input.in"
+)
 
 
 class StubManager:
