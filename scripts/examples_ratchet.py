@@ -353,10 +353,13 @@ def run_example(
         problems.append("no barrier read from pykmc.out")
     frozen = frozen_indices(parser)
     if frozen:
-        moved = frozen_displacement(folder, frozen)
+        moved = frozen_displacement(folder, frozen, result["steps_done"])
         result["frozen_displacement"] = moved
         if moved is None:
-            problems.append("frozen atoms: no orthogonal trajectory to check")
+            problems.append(
+                "frozen atoms: no trajectory to check (a skew cell, or not the "
+                "initial frame plus one per completed step)"
+            )
         elif moved > FROZEN_TOLERANCE:
             problems.append(f"frozen atoms moved by up to {moved:.3g} A")
     result["seed"] = seed
@@ -451,11 +454,18 @@ def read_frames(path: Path) -> list[tuple[list[float], list[list[float]]]]:
     return frames
 
 
-def frozen_displacement(folder: Path, frozen: list[int]) -> float | None:
-    """Return the frozen atoms' largest move (A); None if a cell is skew or none read."""
+def frozen_displacement(
+    folder: Path, frozen: list[int], steps_done: int
+) -> float | None:
+    """Return the frozen atoms' largest move (A) over the run's trajectory.
+
+    pyKMC writes ``trajkmc.xyz`` once before the first step and once after each
+    completed step, so a fresh run folder holds ``steps_done + 1`` frames.
+    None if it holds another number, or if a cell is skew.
+    """
     initial = read_frames(folder / "initial_config.xyz")
     frames = read_frames(folder / "trajkmc.xyz")
-    if not initial or not frames:
+    if not initial or len(frames) != steps_done + 1:
         return None
     largest = 0.0
     for cell, positions in frames:
@@ -966,20 +976,32 @@ def invariants_only(name: str) -> bool:
     return load_variants().get(name, {}).get("gate") == "invariants"
 
 
-def invariant_problems(result: dict, baseline: dict) -> list[str]:
+def ran_problems(result: dict) -> list[str]:
+    """List the searches or refinements an invariant-gated run did not run.
+
+    Required of every run, whatever its baseline holds, so that no recording
+    can waive them.
+    """
+    return [
+        f"no {kind} ran"
+        for kind, key in (
+            ("event searches", "searches"),
+            ("refinements", "refinements"),
+        )
+        if not result[key]
+    ]
+
+
+def invariant_problems(result: dict) -> list[str]:
     """List what an invariant-gated run breaks besides ``run_example``'s problems.
 
     The frozen atoms must have been measured (``run_example`` fails a move over
-    ``FROZEN_TOLERANCE``), and searches and refinements must have run if the
-    baseline ran any.
+    ``FROZEN_TOLERANCE``), and searches and refinements must have run.
     """
     problems = []
     if result.get("frozen_displacement") is None:
         problems.append("frozen atoms: not measured, the invariant gate needs them")
-    for kind, key in (("event searches", "searches"), ("refinements", "refinements")):
-        if baseline[key] and not result[key]:
-            problems.append(f"no {kind} ran")
-    return problems
+    return problems + ran_problems(result)
 
 
 def compare(result: dict, baseline: dict, invariants: bool = False) -> list[str]:
@@ -988,7 +1010,7 @@ def compare(result: dict, baseline: dict, invariants: bool = False) -> list[str]
     With ``invariants``, only :func:`invariant_problems`: no barrier or counter.
     """
     if invariants:
-        return invariant_problems(result, baseline)
+        return invariant_problems(result)
     return barrier_problems(result, baseline) + counter_problems(result, baseline)
 
 
@@ -1427,6 +1449,8 @@ def baseline_entry(
         print(f"{name}, run {number}: {summary(result)}")
         if result["problems"]:
             return {"problems": result["problems"]}
+        if invariants_only(name) and invariant_problems(result):
+            return {"problems": invariant_problems(result)}
         results.append(result)
     extra = not invariants_only(name) and needs_third_run(results, args.runs)
     if extra:
@@ -1455,6 +1479,8 @@ def seeded_entry(
         print(f"{name}: {summary(result)}")
         if result["problems"]:
             return {"problems": result["problems"]}
+        if invariants and invariant_problems(result):
+            return {"problems": invariant_problems(result)}
         seeded[str(seed)] = {
             "first_barrier": result["first_barrier"],
             "record": record(result),
@@ -1858,6 +1884,7 @@ def dry_check(names: list[str], entries: dict[str, dict]) -> int:
             if not invariants_only(name):
                 gaps += [f"{n}: not in the stored record" for n in unrecorded]
             else:
+                problems += ran_problems(result)
                 moved = item["record"].get("frozen_displacement")
                 if moved is None:
                     gaps.append("frozen atoms: not in the stored record")

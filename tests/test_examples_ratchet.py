@@ -1821,3 +1821,65 @@ def test_invariant_gate_dry_check_reads_the_stored_frozen_move(
     entry["seeds"]["1"]["record"] = record
 
     assert ratchet.dry_check([FROZEN], {FROZEN: entry}) == status
+
+
+@pytest.mark.parametrize("empty", ["searches", "refinements"])
+def test_invariant_gate_needs_searches_and_refinements(
+    monkeypatch: pytest.MonkeyPatch, empty: str
+) -> None:
+    """A gated run without searches or refinements fails --update, the check and --dry-check.
+
+    The baseline the check runs against has none either, so the count cannot
+    come from it.
+
+    Gap: the gate required them only when the baseline had some, so a
+    recording without refinements would have let every later run skip them.
+    """
+    run = _frozen_run(1)
+    run[empty] = 0
+    monkeypatch.setattr(ratchet, "run_example", lambda *a, **k: run)
+    kind = "event searches" if empty == "searches" else "refinements"
+
+    entry = ratchet.seeded_entry(FROZEN, [1, 2, 3], 3, Path("/none"), _args())
+    assert entry["problems"] == [f"no {kind} ran"]
+
+    stored = _seeded_entry()
+    stored[empty] = 0
+    bad, _ = ratchet.check_seeded(FROZEN, stored, Path("/none"), _args())
+    assert bad is True
+
+    stored["seeds"]["1"]["record"] = {
+        "rows": [ROW],
+        **{key: stored[key] for key in ratchet.COUNT_KEYS},
+        "force_calls": 100,
+        "frozen_displacement": 0.0,
+    }
+    assert ratchet.dry_check([FROZEN], {FROZEN: stored}) == 1
+
+
+def _xyz(frames: int, shift: float = 0.0) -> str:
+    """An extended XYZ file of ``frames`` frames of two atoms in a 10 A cube."""
+    frame = (
+        '2\nLattice="10 0 0 0 10 0 0 0 10" Properties=species:S:1:pos:R:3\n'
+        f"Ni 1.0 1.0 1.0\nNi {2.0 + shift} 2.0 2.0\n"
+    )
+    return frame * frames
+
+
+@pytest.mark.parametrize(
+    ("frames", "steps", "moved"),
+    [(4, 3, 0.0), (1, 3, None), (3, 3, None), (5, 3, None)],
+    ids=["initial_and_3_steps", "initial_only", "one_short", "one_extra"],
+)
+def test_frozen_move_needs_the_initial_frame_and_one_per_step(
+    tmp_path: Path, frames: int, steps: int, moved: float | None
+) -> None:
+    """The frozen move is measured only on the initial frame plus one per completed step.
+
+    Gap: a trajectory holding only KMC.run's initial snapshot measured 0 A,
+    so a run that never wrote a step passed the frozen-atom check.
+    """
+    (tmp_path / "initial_config.xyz").write_text(_xyz(1))
+    (tmp_path / "trajkmc.xyz").write_text(_xyz(frames))
+
+    assert ratchet.frozen_displacement(tmp_path, [1], steps) == moved

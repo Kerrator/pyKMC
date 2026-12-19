@@ -170,13 +170,16 @@ load, or lacks a function pyKMC calls, fails the variant instead. A predicted fo
 
 A variant with `[Frozen_Atoms] indices` must leave those atoms where they are in
 `initial_config.xyz`, in every frame of `trajkmc.xyz`, within `FROZEN_TOLERANCE`
-(1e-6 Å, minimum image in an orthogonal cell); this is a hard check, like a crash.
+(1e-6 Å, minimum image in an orthogonal cell); this is a hard check, like a crash. The
+trajectory must hold the initial frame plus one per completed step, as pyKMC writes it;
+any other count, like a skew cell, leaves the move unmeasured and fails the run.
 
 ### `gate`
 
 `"gate": "invariants"` judges a variant on its invariants alone: a clean run (no
-error, every step done, searches and refinements run) whose frozen atoms, measured
-from the run's trajectory, stay within `FROZEN_TOLERANCE`. `--update` keeps every
+error, every step done, at least one search and one refinement, whatever the baseline
+holds) whose frozen atoms, measured from the run's trajectory, stay within
+`FROZEN_TOLERANCE`. `--update` keeps every
 scheduled seed without the first-barrier majority and stores each seed's frozen move;
 a check and `--dry-check` judge that invariant, never the first barrier or a counter,
 which are stored for reference only. Only
