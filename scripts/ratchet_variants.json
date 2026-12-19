@@ -4,6 +4,7 @@
     "A baseline entry in scripts/examples_baseline.json can name a variant in place of an example.",
     "'seeds' makes a seeded variant: each seed sets [Control] seed and is recorded and checked on its own (see the ratchet's docstring). A seeded check is compared with the entry's tolerances on every platform; the recording platform and exact repeats are reported, never a verdict. --update records at least --runs distinct seeds, adding seeds after the declared ones if there are fewer.",
     "'require' holds hard checks, independent of the tolerance floors: 'min'/'max' bound a count, 'below' names an entry whose median the count must stay under, and 'same_events' names another seeded variant ('entry') whose run with the same seed on the checking host must select the same events ('contract' says which). A comparison that cannot be made is reported as missing coverage, not passed.",
+    "'gate': 'invariants' records and checks a variant on a clean run (no error, every step done, searches and refinements run) and its frozen atoms (none moved over FROZEN_TOLERANCE, measured from the run's trajectory) only: its seeds need no majority on the first barrier, and its first barrier and counters are stored but never compared.",
     "--update never rewrites this file."
   ],
   "variants": {
@@ -259,8 +260,9 @@
       ]
     },
     "Ni_fcc_2047at_monovacancy+dimer+partn+frozen": {
-      "about": "The seeded Ni monovacancy dimer variant with pARTn refinement and two second-shell atoms frozen (910 and 1197, inside rcut and the active volume's core). It guards the bug that KMC steps moved frozen atoms (issue 192). Each search and refinement gets its pARTn seed from the step's generator of [Control] seed (pyKMC 1.0), so each seed repeats exactly; the [pARTn] zseed = 1 override this entry used to need is gone with the key.",
+      "about": "The seeded Ni monovacancy dimer variant with pARTn refinement and two second-shell atoms frozen (910 and 1197, inside rcut and the active volume's core). It guards the bug that KMC steps moved frozen atoms (issue 192). Each search and refinement gets its pARTn seed from the step's generator of [Control] seed (pyKMC 1.0), so each seed repeats exactly. Gated on its invariants (gate = invariants, Stephen's ruling of 2026-12-18): a clean run whose frozen atoms stay put. Under pyKMC 1.0 seeds 1, 2 and 3 select different first events (1.2417, 1.2036 and 1.2125 eV), so the first barrier and the step-1 counters are recorded but neither pooled by majority nor compared.",
       "base": "Ni_fcc_2047at_monovacancy",
+      "gate": "invariants",
       "set": {
         "EventSearch": {
           "style": "dimer",

@@ -1647,3 +1647,148 @@ def test_an_unseeded_entry_runs_with_seed_zero_over_a_seeded_template(
         ratchet.write_input(name, 3, tmp_path / "seeded", seed=7)["Control"]["seed"]
         == "7"
     )
+
+
+FROZEN = "Ni_fcc_2047at_monovacancy+dimer+partn+frozen"
+# Seeds 1, 2 and 3 of FROZEN under pyKMC 1.0: three first events, no majority.
+FROZEN_BARRIERS = {1: 1.2417, 2: 1.2036, 3: 1.2125}
+
+
+def _frozen_run(seed: int, moved: float = 0.0) -> dict:
+    """A clean FROZEN run of ``seed``: its own barrier, energy and k ratio."""
+    result = _run(
+        seed=seed,
+        barrier=FROZEN_BARRIERS[seed],
+        energy_1=-8019.2 - seed,
+        k_ratio_1=1.0 + seed,
+        **{k: v for k, v in CORE.items() if k not in ("energy_1", "k_ratio_1")},
+    )
+    result["frozen_displacement"] = moved
+    if moved > ratchet.FROZEN_TOLERANCE:  # as run_example reports it
+        result["problems"] = [f"frozen atoms moved by up to {moved:.3g} A"]
+    return result
+
+
+def test_frozen_dimer_entry_is_gated_on_its_invariants_only() -> None:
+    """Only the frozen dimer entry takes the invariant gate, and it freezes atoms.
+
+    Gap: a gate typo or a gate on an entry without frozen atoms would check
+    nothing; lint reads no JSON.
+    """
+    variants = ratchet.load_variants()
+    gated = {name for name, v in variants.items() if "gate" in v}
+    assert gated == {FROZEN}
+    assert variants[FROZEN]["gate"] == "invariants"
+    assert "Frozen_Atoms" in variants[FROZEN]["set"]
+
+
+@pytest.mark.parametrize("name", [FROZEN, "v"])
+def test_invariant_gate_records_seeds_without_a_barrier_majority(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """--update writes the gated entry from all its seeds, without a barrier majority.
+
+    An ungated entry with the same three barriers is refused, as before.
+
+    Gap: under pyKMC 1.0 the frozen dimer's seeds select three first events,
+    so its --update failed on the majority rule that the gate drops.
+    """
+    monkeypatch.setattr(
+        ratchet, "run_example", lambda n, s, f, a, seed=None: _frozen_run(seed)
+    )
+
+    entry = ratchet.seeded_entry(name, [1, 2, 3], 3, Path("/none"), _args())
+
+    if name == "v":
+        assert "no unique majority" in entry["problems"][0]
+        return
+    assert "problems" not in entry
+    assert entry["runs"] == 3
+    assert [item["kept"] for item in entry["seeds"].values()] == [True] * 3
+    records = [item["record"] for item in entry["seeds"].values()]
+    assert [r["frozen_displacement"] for r in records] == [0.0] * 3
+    assert entry["first_barrier"] == FROZEN_BARRIERS[1]
+
+
+def test_invariant_gate_update_refuses_a_moved_frozen_atom(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """--update of the gated entry still fails when a frozen atom moves.
+
+    Gap: the gate drops the barrier majority, so the frozen-atom check is the
+    entry's only physics guard.
+    """
+    monkeypatch.setattr(
+        ratchet,
+        "run_example",
+        lambda n, s, f, a, seed=None: _frozen_run(seed, 0.02 if seed == 2 else 0.0),
+    )
+
+    entry = ratchet.seeded_entry(FROZEN, [1, 2, 3], 3, Path("/none"), _args())
+
+    assert entry["problems"] == ["frozen atoms moved by up to 0.02 A"]
+
+
+@pytest.mark.parametrize(
+    ("name", "moved", "failed"),
+    [(FROZEN, 0.0, False), (FROZEN, 0.02, True), ("v", 0.0, True)],
+    ids=["gated_still", "gated_moved", "ungated_other_barrier"],
+)
+def test_invariant_gate_checks_frozen_atoms_not_barriers(
+    monkeypatch: pytest.MonkeyPatch, name: str, moved: float, failed: bool
+) -> None:
+    """A check of the gated entry passes on another barrier and fails on a moved atom.
+
+    The stored entry holds seed 1 (1.2417 eV, its energy and k ratio); the run
+    takes seed 2's barrier, energy and k ratio. An ungated entry fails on them.
+
+    Gap: the check failed the frozen dimer on first-event splits that its gate
+    no longer judges; lint runs no code.
+    """
+    stored = _frozen_run(1)
+    entry = _seeded_entry(
+        energy_1=(stored["counters"]["energy_1"], 1e-5),
+        k_ratio_1=(stored["counters"]["k_ratio_1"], 1e-3),
+    )
+    entry["first_barrier"] = FROZEN_BARRIERS[1]
+    run = _frozen_run(2, moved)
+    monkeypatch.setattr(ratchet, "run_example", lambda *a, **k: run)
+    args = _args()
+
+    bad, _ = ratchet.check_seeded(name, entry, Path("/none"), args)
+
+    assert bad is failed
+    if name == FROZEN:
+        assert args.missing == []
+        unmeasured = {**run, "problems": []}
+        del unmeasured["frozen_displacement"]
+        assert ratchet.compare(unmeasured, entry, invariants=True) == [
+            "frozen atoms: not measured, the invariant gate needs them"
+        ]
+
+
+@pytest.mark.parametrize(
+    ("moved", "status"),
+    [(0.0, 0), (0.02, 1), (None, 3)],
+    ids=["still", "moved", "none"],
+)
+def test_invariant_gate_dry_check_reads_the_stored_frozen_move(
+    moved: float | None, status: int
+) -> None:
+    """--dry-check of the gated entry judges the stored frozen move, not the barrier.
+
+    Gap: a stored record of the gated entry has no counter worth judging; only
+    its frozen move tells whether it was a good run.
+    """
+    entry = _seeded_entry(energy_1=(-1.0, 1e-5))
+    entry["first_barrier"] = 9.0  # far from the stored row's barrier: not judged
+    record = {
+        "rows": [ROW],
+        **{key: entry[key] for key in ratchet.COUNT_KEYS},
+        "force_calls": 100,
+    }
+    if moved is not None:
+        record["frozen_displacement"] = moved
+    entry["seeds"]["1"]["record"] = record
+
+    assert ratchet.dry_check([FROZEN], {FROZEN: entry}) == status

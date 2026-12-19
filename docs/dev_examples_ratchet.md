@@ -171,6 +171,18 @@ A variant with `[Frozen_Atoms] indices` must leave those atoms where they are in
 `initial_config.xyz`, in every frame of `trajkmc.xyz`, within `FROZEN_TOLERANCE`
 (1e-6 Å, minimum image in an orthogonal cell); this is a hard check, like a crash.
 
+### `gate`
+
+`"gate": "invariants"` judges a variant on its invariants alone: a clean run (no
+error, every step done, searches and refinements run) whose frozen atoms, measured
+from the run's trajectory, stay within `FROZEN_TOLERANCE`. `--update` keeps every
+scheduled seed without the first-barrier majority and stores each seed's frozen move;
+a check and `--dry-check` judge that invariant, never the first barrier or a counter,
+which are stored for reference only. Only
+`Ni_fcc_2047at_monovacancy+dimer+partn+frozen` uses it (Stephen, 2026-12-18): under
+pyKMC 1.0 its seeds select different first events. Every other entry keeps the full
+verdict.
+
 ## Same events
 
 `require.same_events` runs the named variant, or reuses its run from the same

@@ -956,8 +956,39 @@ def unbaselined(counters: dict, expected: dict) -> list[str]:
     return [f"{', '.join(absent)}: measured, no baseline value (not gated)"]
 
 
-def compare(result: dict, baseline: dict) -> list[str]:
-    """List what a run did worse than its baseline entry."""
+def invariants_only(name: str) -> bool:
+    """Whether variant ``name`` is gated on its invariants (``"gate": "invariants"``).
+
+    Such an entry is recorded and checked on a clean run and its frozen atoms
+    alone: its first barrier and counters are stored, never compared, and its
+    seeds need no majority on the first barrier.
+    """
+    return load_variants().get(name, {}).get("gate") == "invariants"
+
+
+def invariant_problems(result: dict, baseline: dict) -> list[str]:
+    """List what an invariant-gated run breaks besides ``run_example``'s problems.
+
+    The frozen atoms must have been measured (``run_example`` fails a move over
+    ``FROZEN_TOLERANCE``), and searches and refinements must have run if the
+    baseline ran any.
+    """
+    problems = []
+    if result.get("frozen_displacement") is None:
+        problems.append("frozen atoms: not measured, the invariant gate needs them")
+    for kind, key in (("event searches", "searches"), ("refinements", "refinements")):
+        if baseline[key] and not result[key]:
+            problems.append(f"no {kind} ran")
+    return problems
+
+
+def compare(result: dict, baseline: dict, invariants: bool = False) -> list[str]:
+    """List what a run did worse than its baseline entry.
+
+    With ``invariants``, only :func:`invariant_problems`: no barrier or counter.
+    """
+    if invariants:
+        return invariant_problems(result, baseline)
     return barrier_problems(result, baseline) + counter_problems(result, baseline)
 
 
@@ -1245,12 +1276,13 @@ def cache_summary(result: dict) -> str:
     return text
 
 
-def pool(steps: int, results: list[dict]) -> dict:
+def pool(steps: int, results: list[dict], every_run: bool = False) -> dict:
     """Pool runs of one example into a baseline entry, or ``{"problems": [...]}``.
 
-    The entry keeps ``pairwise_majority``'s runs and the first kept run's barrier.
+    The entry keeps ``pairwise_majority``'s runs, or with ``every_run`` (an
+    invariant-gated entry) all of them, and the first kept run's barrier.
     """
-    kept = pairwise_majority(results)
+    kept = list(results) if every_run else pairwise_majority(results)
     barriers = [r["first_barrier"] for r in results]
     if kept is None:
         return {
@@ -1396,7 +1428,7 @@ def baseline_entry(
         if result["problems"]:
             return {"problems": result["problems"]}
         results.append(result)
-    extra = needs_third_run(results, args.runs)
+    extra = not invariants_only(name) and needs_third_run(results, args.runs)
     if extra:
         barriers = [r["first_barrier"] for r in results]
         print(f"    the two runs disagree on the first barrier {barriers}: run 3 added")
@@ -1405,7 +1437,8 @@ def baseline_entry(
         if result["problems"]:
             return {"problems": result["problems"]}
         results.append(result)
-    return without_majority(pool(steps, results), results, extra)
+    entry = pool(steps, results, every_run=invariants_only(name))
+    return without_majority(entry, results, extra)
 
 
 def seeded_entry(
@@ -1413,6 +1446,7 @@ def seeded_entry(
 ) -> dict:
     """Run each scheduled seed once and pool the results."""
     results, seeded, extra = [], {}, False
+    invariants = invariants_only(name)
     schedule = seed_schedule(seeds, args.runs)
     while len(results) < len(schedule):
         seed = schedule[len(results)]
@@ -1425,8 +1459,17 @@ def seeded_entry(
             "first_barrier": result["first_barrier"],
             "record": record(result),
         }
+        if invariants:
+            # The invariant the entry is gated on, as measured for --dry-check
+            seeded[str(seed)]["record"]["frozen_displacement"] = result[
+                "frozen_displacement"
+            ]
         results.append(result)
-        if len(results) == len(schedule) and needs_third_run(results, args.runs):
+        if (
+            not invariants
+            and len(results) == len(schedule)
+            and needs_third_run(results, args.runs)
+        ):
             extra = True
             schedule = seed_schedule(schedule, 3)
             barriers = [r["first_barrier"] for r in results]
@@ -1434,7 +1477,7 @@ def seeded_entry(
                 f"    seeds {schedule[:2]} disagree on the first barrier {barriers}: "
                 f"seed {schedule[2]} added"
             )
-    entry = without_majority(pool(steps, results), results, extra)
+    entry = without_majority(pool(steps, results, invariants), results, extra)
     if "problems" in entry:
         return entry
     # One source for both: a seed is kept iff its run is in the pooled set.
@@ -1460,9 +1503,11 @@ def check_seeded(
     folder = scratch / f"{name}_seed{seed}"
     result = run_example(name, steps, folder, args, int(seed))
     args.seeded_runs[(name, int(seed), steps)] = result
-    problems = result["problems"] or compare(result, baseline)
+    invariants = invariants_only(name)
+    problems = result["problems"] or compare(result, baseline, invariants)
     expected = baseline.get("counters", {})
-    gaps = [] if result["problems"] else coverage_gaps(expected)
+    # An invariant-gated entry judges no counter, so none is missing coverage.
+    gaps = [] if result["problems"] or invariants else coverage_gaps(expected)
     notes = unbaselined(result["counters"], expected)
     same = load_variants().get(name, {}).get("require", {}).get("same_events")
     if same and not result["problems"]:
@@ -1550,9 +1595,10 @@ def check(
         folder = scratch / (name + again)
         result = run_example(name, baseline["steps"], folder, args)
         crashed = bool(result["problems"]) and not result.get("no_events")
-        problems = result["problems"] or compare(result, baseline)
+        invariants = invariants_only(name)
+        problems = result["problems"] or compare(result, baseline, invariants)
         expected = baseline.get("counters", {})
-        gaps = [] if result["problems"] else coverage_gaps(expected)
+        gaps = [] if result["problems"] or invariants else coverage_gaps(expected)
         notes = unbaselined(result["counters"], expected)
         report(name, problems, gaps, notes, summary(result))
         if not problems or crashed or again:
@@ -1579,7 +1625,11 @@ def smoke_check(
     for again, seed in enumerate(tries):
         label = name + ("" if seed is None else f"_seed{seed}") + ("_again" * again)
         result = run_example(name, baseline["steps"], scratch / label, args, seed)
-        barrier = [] if result["problems"] else barrier_problems(result, baseline)
+        barrier = (
+            []
+            if result["problems"] or invariants_only(name)
+            else barrier_problems(result, baseline)
+        )
         problems = result["problems"] or barrier
         counters = [] if result["problems"] else counter_problems(result, baseline)
         notes = [f"not judged: {c}" for c in counters]
@@ -1798,10 +1848,21 @@ def dry_check(names: list[str], entries: dict[str, dict]) -> int:
             # A record holds no refinements_run without the cache: not a failure.
             unrecorded = [n for n in expected if n not in result["counters"]]
             recorded = {n: e for n, e in expected.items() if n not in unrecorded}
-            problems = compare(result, {**baseline, "counters": recorded})
+            problems = (
+                []
+                if invariants_only(name)
+                else compare(result, {**baseline, "counters": recorded})
+            )
             problems += requirement_problems(require, result)
-            gaps = coverage_gaps(expected)
-            gaps += [f"{n}: not in the stored record" for n in unrecorded]
+            gaps = [] if invariants_only(name) else coverage_gaps(expected)
+            if not invariants_only(name):
+                gaps += [f"{n}: not in the stored record" for n in unrecorded]
+            else:
+                moved = item["record"].get("frozen_displacement")
+                if moved is None:
+                    gaps.append("frozen atoms: not in the stored record")
+                elif moved > FROZEN_TOLERANCE:
+                    problems.append(f"frozen atoms moved by up to {moved:.3g} A")
             notes = unbaselined(result["counters"], expected)
             if same:
                 other = entries.get(same["entry"], {}).get("seeds", {}).get(seed)
