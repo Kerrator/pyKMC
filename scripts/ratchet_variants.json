@@ -449,7 +449,7 @@
       }
     },
     "Ni_fcc_4001at_sia+py_artn+event_cache+audit": {
-      "about": "The Ni self-interstitial example with the event cache on with audit, Python ARTn search and refinement, a run seed, 5 workers. Hits over 2.5 meV are reported, not failed: passing that line on this cell is the radius and tolerance scan's job.",
+      "about": "The Ni self-interstitial example with the event cache on with audit, Python ARTn search and refinement, a run seed, 5 workers. Hits over 2.5 meV are reported, not failed: passing that line on this cell is the radius and tolerance scan's job. Seed 2, recorded as the entries below with --runs 1: under pyKMC 1.0's step generator seed 1 takes a three-step path that revisits no stored site (0 hits after step 1), while seed 2 has 8 hits after step 1, all audited within 0.25 meV (2026-12-18).",
       "base": "Ni_fcc_4001at_sia",
       "set": {
         "Control": {
@@ -468,7 +468,7 @@
         }
       },
       "seeds": [
-        1
+        2
       ]
     },
     "Ni_fcc_4001at_sia+py_artn+event_cache+midpoint+audit": {
@@ -492,7 +492,7 @@
         }
       },
       "seeds": [
-        1
+        2
       ],
       "require": {
         "min": {
@@ -523,7 +523,7 @@
         }
       },
       "seeds": [
-        1
+        2
       ],
       "require": {
         "min": {
