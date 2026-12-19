@@ -977,19 +977,20 @@ def invariants_only(name: str) -> bool:
 
 
 def ran_problems(result: dict) -> list[str]:
-    """List the searches or refinements an invariant-gated run did not run.
+    """List the searches or engine refinements an invariant-gated run did not run.
 
     Required of every run, whatever its baseline holds, so that no recording
-    can waive them.
+    can waive them. A refinement counts when the engine ran it
+    (``refinements_run``, pykmc.info ``n_run``), not when it was attempted:
+    a reference event above the cut is attempted with its reference values.
     """
-    return [
-        f"no {kind} ran"
-        for kind, key in (
-            ("event searches", "searches"),
-            ("refinements", "refinements"),
-        )
-        if not result[key]
-    ]
+    problems = [] if result["searches"] else ["no event searches ran"]
+    run = result["counters"].get("refinements_run")
+    if run is None:
+        problems.append("refinements run: not read from the run (pykmc.info n_run)")
+    elif not run:
+        problems.append("no refinement reached the engine")
+    return problems
 
 
 def invariant_problems(result: dict) -> list[str]:
@@ -1486,10 +1487,11 @@ def seeded_entry(
             "record": record(result),
         }
         if invariants:
-            # The invariant the entry is gated on, as measured for --dry-check
-            seeded[str(seed)]["record"]["frozen_displacement"] = result[
-                "frozen_displacement"
-            ]
+            # The invariants the entry is gated on, as measured, for --dry-check
+            seeded[str(seed)]["record"].update(
+                frozen_displacement=result["frozen_displacement"],
+                refinements_run=result["counters"]["refinements_run"],
+            )
         results.append(result)
         if (
             not invariants
@@ -1884,8 +1886,20 @@ def dry_check(names: list[str], entries: dict[str, dict]) -> int:
             if not invariants_only(name):
                 gaps += [f"{n}: not in the stored record" for n in unrecorded]
             else:
-                problems += ran_problems(result)
-                moved = item["record"].get("frozen_displacement")
+                stored = item["record"]
+                if not stored["searches"]:
+                    problems.append("no event searches ran")
+                ran = stored.get("refinements_run")
+                if ran is None:
+                    gaps.append("refinements run: not in the stored record")
+                elif not ran:
+                    problems.append("no refinement reached the engine")
+                if len(stored["rows"]) != baseline["steps"]:
+                    problems.append(
+                        f"the stored record holds {len(stored['rows'])} of "
+                        f"{baseline['steps']} steps"
+                    )
+                moved = stored.get("frozen_displacement")
                 if moved is None:
                     gaps.append("frozen atoms: not in the stored record")
                 elif moved > FROZEN_TOLERANCE:

@@ -842,10 +842,11 @@ def test_every_stored_record_passes_its_own_entry(
 
     Reads the committed baseline, whose default set was re-recorded with
     pyKMC 1.0 on 2026-12-18. The smoke and default sets exit 3, missing
-    coverage and no failure, and each gap is one of two kinds: the entries
+    coverage and no failure, and each gap is one of three kinds: the entries
     hold a refinements_run counter that the recorder stores in a seed record
-    only for an event cache run, and stored records hold no pykmc.events for
-    an audit comparison. Under --all the only failure is the large set's Rust
+    only for an event cache run, stored records hold no pykmc.events for an
+    audit comparison, and the frozen dimer's records, written before its gate
+    asked for them, hold no engine refinement count. Under --all the only failure is the large set's Rust
     entry: its pre-1.0 records are held to the re-recorded LAMMPS entry.
     EXPECTED TO CHANGE when the recorder stores refinements_run for every run
     and the large set is re-recorded.
@@ -870,6 +871,7 @@ def test_every_stored_record_passes_its_own_entry(
     assert all(
         "refinements_run: not in the stored record" in gap
         or "not read from both runs (pykmc.events)" in gap
+        or "refinements run: not in the stored record" in gap
         for gap in gaps
     )
     assert ratchet.dry_check(every, data["examples"]) == 1, "changes on re-record"
@@ -1692,6 +1694,7 @@ def _frozen_run(seed: int, moved: float = 0.0) -> dict:
         k_ratio_1=1.0 + seed,
         **{k: v for k, v in CORE.items() if k not in ("energy_1", "k_ratio_1")},
     )
+    result["counters"]["refinements_run"] = 12  # pykmc.info n_run, summed
     result["frozen_displacement"] = moved
     if moved > ratchet.FROZEN_TOLERANCE:  # as run_example reports it
         result["problems"] = [f"frozen atoms moved by up to {moved:.3g} A"]
@@ -1735,8 +1738,8 @@ def test_invariant_gate_records_seeds_without_a_barrier_majority(
     assert entry["runs"] == 3
     assert [item["kept"] for item in entry["seeds"].values()] == [True] * 3
     records = [item["record"] for item in entry["seeds"].values()]
-    assert [r["frozen_displacement"] for r in records] == [0.0] * 3
-    assert entry["first_barrier"] == FROZEN_BARRIERS[1]
+    assert [r["frozen_displacement"] for r in records] == pytest.approx([0.0] * 3)
+    assert entry["first_barrier"] == pytest.approx(FROZEN_BARRIERS[1])
 
 
 def test_invariant_gate_update_refuses_a_moved_frozen_atom(
@@ -1811,50 +1814,108 @@ def test_invariant_gate_dry_check_reads_the_stored_frozen_move(
     """
     entry = _seeded_entry(energy_1=(-1.0, 1e-5))
     entry["first_barrier"] = 9.0  # far from the stored row's barrier: not judged
-    record = {
-        "rows": [ROW],
-        **{key: entry[key] for key in ratchet.COUNT_KEYS},
-        "force_calls": 100,
-    }
-    if moved is not None:
-        record["frozen_displacement"] = moved
-    entry["seeds"]["1"]["record"] = record
+    entry["seeds"]["1"]["record"] = _frozen_record(frozen_displacement=moved)
 
     assert ratchet.dry_check([FROZEN], {FROZEN: entry}) == status
 
 
-@pytest.mark.parametrize("empty", ["searches", "refinements"])
-def test_invariant_gate_needs_searches_and_refinements(
-    monkeypatch: pytest.MonkeyPatch, empty: str
+@pytest.mark.parametrize(
+    ("case", "problem"),
+    [
+        ("no_search", "no event searches ran"),
+        ("attempts_only", "no refinement reached the engine"),
+        ("unreported", "refinements run: not read from the run (pykmc.info n_run)"),
+    ],
+)
+def test_invariant_gate_needs_searches_and_engine_refinements(
+    monkeypatch: pytest.MonkeyPatch, case: str, problem: str
 ) -> None:
-    """A gated run without searches or refinements fails --update, the check and --dry-check.
+    """A gated run needs a search and a refinement the engine ran, at --update and check.
 
-    The baseline the check runs against has none either, so the count cannot
-    come from it.
+    Refinement attempts do not count: a reference event above the cut is
+    attempted without the engine (refinements_run, pykmc.info n_run). The
+    baseline the check runs against has none either, so nothing comes from it.
 
-    Gap: the gate required them only when the baseline had some, so a
-    recording without refinements would have let every later run skip them.
+    Gap: the gate counted attempts, so a run whose every refinement fell back
+    to the reference values passed --update, the check and --dry-check.
     """
     run = _frozen_run(1)
-    run[empty] = 0
+    if case == "no_search":
+        run["searches"] = 0
+    elif case == "attempts_only":
+        run["counters"]["refinements_run"] = 0
+    else:
+        del run["counters"]["refinements_run"]
+    assert run["refinements"] > 0  # attempts stay positive in every case
     monkeypatch.setattr(ratchet, "run_example", lambda *a, **k: run)
-    kind = "event searches" if empty == "searches" else "refinements"
 
     entry = ratchet.seeded_entry(FROZEN, [1, 2, 3], 3, Path("/none"), _args())
-    assert entry["problems"] == [f"no {kind} ran"]
+    assert entry["problems"] == [problem]
 
     stored = _seeded_entry()
-    stored[empty] = 0
+    stored["searches"] = stored["refinements_run"] = 0
     bad, _ = ratchet.check_seeded(FROZEN, stored, Path("/none"), _args())
     assert bad is True
 
-    stored["seeds"]["1"]["record"] = {
-        "rows": [ROW],
-        **{key: stored[key] for key in ratchet.COUNT_KEYS},
+
+def _frozen_record(**fields: object) -> dict:
+    """A stored seed record of a clean three-step FROZEN run, with ``fields`` set."""
+    record = {
+        "rows": [ROW] * 3,
+        "searches": 10,
+        "search_successes": 10,
+        "refinements": 5,
+        "refinement_successes": 5,
         "force_calls": 100,
         "frozen_displacement": 0.0,
+        "refinements_run": 12,
     }
-    assert ratchet.dry_check([FROZEN], {FROZEN: stored}) == 1
+    record.update(fields)
+    return {k: v for k, v in record.items() if v is not None}
+
+
+@pytest.mark.parametrize(
+    ("fields", "status"),
+    [
+        ({}, 0),
+        ({"refinements_run": 0}, 1),
+        ({"refinements_run": None}, 3),
+        ({"searches": 0}, 1),
+        ({"rows": [ROW]}, 1),
+    ],
+    ids=["clean", "no_engine_refinement", "unrecorded", "no_search", "one_step"],
+)
+def test_invariant_gate_dry_check_needs_the_stored_evidence(
+    fields: dict, status: int
+) -> None:
+    """--dry-check of a gated record needs every step, a search and an engine refinement.
+
+    A record without the engine's refinement count is missing coverage, not a pass.
+
+    Gap: the dry check passed a stored record of one step, or of refinements
+    attempted without the engine, if its frozen move and attempts looked right.
+    """
+    entry = _seeded_entry(energy_1=(-1.0, 1e-5))
+    entry["seeds"]["1"]["record"] = _frozen_record(**fields)
+
+    assert ratchet.dry_check([FROZEN], {FROZEN: entry}) == status
+
+
+def test_invariant_gate_update_stores_the_engine_refinements_per_seed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """--update stores each gated seed's engine refinement count, for --dry-check.
+
+    Gap: a seed record kept refinements_run for event cache runs only, so the
+    dry check of the gated entry could not see it.
+    """
+    monkeypatch.setattr(
+        ratchet, "run_example", lambda n, s, f, a, seed=None: _frozen_run(seed)
+    )
+
+    entry = ratchet.seeded_entry(FROZEN, [1, 2, 3], 3, Path("/none"), _args())
+
+    assert [i["record"]["refinements_run"] for i in entry["seeds"].values()] == [12] * 3
 
 
 def _xyz(frames: int, shift: float = 0.0) -> str:
@@ -1882,4 +1943,8 @@ def test_frozen_move_needs_the_initial_frame_and_one_per_step(
     (tmp_path / "initial_config.xyz").write_text(_xyz(1))
     (tmp_path / "trajkmc.xyz").write_text(_xyz(frames))
 
-    assert ratchet.frozen_displacement(tmp_path, [1], steps) == moved
+    got = ratchet.frozen_displacement(tmp_path, [1], steps)
+    if moved is None:
+        assert got is None
+    else:
+        assert got == pytest.approx(moved, abs=1e-12)

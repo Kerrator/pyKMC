@@ -3,9 +3,9 @@
   "sizes": {
     "pykmc_code_lines": 24435,
     "pykmc_docstring_lines": 8113,
-    "tests_lines": 33277,
-    "scripts_lines": 3258,
-    "test_functions": 829,
+    "tests_lines": 33342,
+    "scripts_lines": 3272,
+    "test_functions": 831,
     "config_keys": 218
   },
   "counts": {}
