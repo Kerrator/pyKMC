@@ -6,8 +6,8 @@
 
 
 pyKMC version : 1.0.0
-Git branch    : release/1.0.0
-Git commit    : v1.0.0-rc1
+Git branch    : SK/post10-develop-landing
+Git commit    : v1.0.0-14-g3bec53ae
 MPI ranks     : 8
 
 ============================================================
@@ -44,6 +44,7 @@ atomicenvironment
     atom_coloring_mode          : full
 eventsearch
     style                       : partn
+    refine_style                : partn
     nsearch                     : 10
     emax_event                  : 5.0
     emin_event                  : 0.0
@@ -56,6 +57,8 @@ eventsearch
     active_volume               : False
     rmov                        : None
     rbuff                       : None
+    py_artn_forces              : None
+    py_artn_hold_buffer         : False
 psr
     style                       : ira
     matching_score_thr          : 0.3
@@ -63,6 +66,10 @@ rateconstant
     style                       : constant
     k0                          : 10.0
     T                           : 300.0
+    rmov                        : 8.0
+    rbuff                       : None
+    hessian_dir                 : None
+    fd_step                     : 0.01
 lammps
     pair_style                  : eam/alloy
     pair_coeff                  : ['* * FeC-Becquart2013.eam Fe']
@@ -70,23 +77,29 @@ lammps
     minimize                    : 1e-10 1e-12 1000 1000
     frz_min                     : 1.0e-6 1.0e-8 10 10
     verbosity                   : 1
+    library                     : None
+    cmdargs                     : None
+    search_cmdargs              : None
+    search_pair_style           : None
+    group_cmdargs               : None
+    group_pair_style            : None
 partn
     verbosity                   : 2
     delr_thr                    : 0.1
     push_mode                   : rad
-    push_dist_thr               : 1.0
-    push_step_size              : 0.4
+    push_dist_thr               : 4.0
+    push_step_size              : 0.3
     ninit                       : 2
     lanczos_min_size            : 10
     lanczos_max_size            : 20
     lanczos_disp                : 0.0005
     lanczos_eval_conv_thr       : 0.001
-    eigval_thr                  : -0.01
+    eigval_thr                  : -0.5
     eigen_step_size             : 0.2
     nsmooth                     : 3
     neigen                      : 1
     alpha_mix_cr                : 0.2
-    nnewchance                  : 0
+    nnewchance                  : 3
     nperp                       : 3
     nperp_limitation            : [4, 8, 12, 16, -1]
     forc_thr                    : 0.001
@@ -94,6 +107,7 @@ partn
     nevalf_max                  : 9999
     push_over                   : 1.0
     dmax                        : 6.0
+    fire_step_scale             : 1.0
     r_nevalf_max                : 300
     r_max_attempts              : 5
     r_delr_sad_thr              : 0.4
@@ -115,13 +129,28 @@ partn
     r_nperp_limitation          : [100]
     r_forc_thr                  : 0.001
     r_dmax                      : 1.0
+dimer
 ira
     kmax_factor                 : 2.0
     sym_thr                     : 0.01
 basin
 reconstruction
     push_fraction               : 0.15
+    saddle_disp_thr             : 0.001
 eventrecycling
+eventcache
+    strategy                    : direct
+    enabled                     : False
+    radius                      : 10.0
+    position_tol                : 0.02
+    centre                      : move_atom
+    lookup_centre               : stored
+    orientation                 : same
+    audit                       : False
+    max_entries                 : 10000
+    search                      : False
+    reverse                     : False
+    reverse_from_hits           : False
 inactive_atoms
 frozen_atoms
 bias
@@ -146,64 +175,64 @@ Step : 1
 Step : 2
 	 :=> 5 new atomic environments found
 	 :=> Searching 50 reference events
-	 :=> Adding 0 events to the reference table
-	 :=> Refining 2 events
-	 :=> 2 active events after removing duplicates.
+	 :=> Adding 3 events to the reference table
+	 :=> Refining 16 events
+	 :=> 16 active events after removing duplicates.
 	 :=> Event Reconstruction
 Step : 3
 	 :=> 0 new atomic environments found
 	 :=> Searching 0 reference events
 	 :=> Adding 0 events to the reference table
-	 :=> Refining 14 events
-	 :=> 14 active events after removing duplicates.
+	 :=> Refining 38 events
+	 :=> 38 active events after removing duplicates.
 	 :=> Event Reconstruction
 Step : 4
 	 :=> 0 new atomic environments found
 	 :=> Searching 0 reference events
 	 :=> Adding 0 events to the reference table
-	 :=> Refining 2 events
-	 :=> 2 active events after removing duplicates.
+	 :=> Refining 16 events
+	 :=> 16 active events after removing duplicates.
 	 :=> Event Reconstruction
 Step : 5
 	 :=> 0 new atomic environments found
 	 :=> Searching 0 reference events
 	 :=> Adding 0 events to the reference table
-	 :=> Refining 14 events
-	 :=> 14 active events after removing duplicates.
+	 :=> Refining 38 events
+	 :=> 38 active events after removing duplicates.
 	 :=> Event Reconstruction
 Step : 6
 	 :=> 0 new atomic environments found
 	 :=> Searching 0 reference events
 	 :=> Adding 0 events to the reference table
-	 :=> Refining 2 events
-	 :=> 2 active events after removing duplicates.
+	 :=> Refining 16 events
+	 :=> 16 active events after removing duplicates.
 	 :=> Event Reconstruction
 Step : 7
 	 :=> 0 new atomic environments found
 	 :=> Searching 0 reference events
 	 :=> Adding 0 events to the reference table
-	 :=> Refining 14 events
-	 :=> 14 active events after removing duplicates.
+	 :=> Refining 38 events
+	 :=> 38 active events after removing duplicates.
 	 :=> Event Reconstruction
 Step : 8
 	 :=> 0 new atomic environments found
 	 :=> Searching 0 reference events
 	 :=> Adding 0 events to the reference table
-	 :=> Refining 2 events
-	 :=> 2 active events after removing duplicates.
+	 :=> Refining 16 events
+	 :=> 16 active events after removing duplicates.
 	 :=> Event Reconstruction
 Step : 9
 	 :=> 0 new atomic environments found
 	 :=> Searching 0 reference events
 	 :=> Adding 0 events to the reference table
-	 :=> Refining 14 events
-	 :=> 14 active events after removing duplicates.
+	 :=> Refining 38 events
+	 :=> 38 active events after removing duplicates.
 	 :=> Event Reconstruction
 Step : 10
 	 :=> 0 new atomic environments found
 	 :=> Searching 0 reference events
 	 :=> Adding 0 events to the reference table
-	 :=> Refining 2 events
-	 :=> 2 active events after removing duplicates.
+	 :=> Refining 16 events
+	 :=> 16 active events after removing duplicates.
 	 :=> Event Reconstruction
 :=> End of simulation

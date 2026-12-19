@@ -1,6 +1,6 @@
 # Examples
 
-Each subdirectory is a ready-to-run system with its input template. The examples shipped with `v1.0.0` also hold the outputs of a reference run in `expected_outputs/` (`pykmc.out`, `pykmc.events`, `pykmc.info`, `pykmc.log`), generated with `v1.0.0-rc1`, whose code is identical to `v1.0.0`. To compare a run with them, see `compare_outputs.py`. Event searches are random, so a run with other settings or another seed will not match them step for step: compare the energy barriers and the events found, not the trajectory.
+Each subdirectory is a ready-to-run system with its input template. The examples shipped with `v1.0.0` also hold the outputs of a reference run in `expected_outputs/` (`pykmc.out`, `pykmc.events`, `pykmc.info`, `pykmc.log`), generated with `v1.0.0-rc1`, whose code is identical to `v1.0.0`, except `Cu_fcc_2047at_monovacancy` and `Fe_bcc_1999at_monovacancy`, whose reference runs were re-recorded on this branch with the tuned `[pARTn]` search block of their templates. To compare a run with them, see `compare_outputs.py`. Event searches are random, so a run with other settings or another seed will not match them step for step: compare the energy barriers and the events found, not the trajectory.
 
 The five older regression systems (`Ni_fcc_4000at_monovacancy+sia`, `Cu_fcc_sia`, `Fe_bcc_6746at_bivacancies`, `NiCr_fcc_447at_slab_monovacancy`, `NiSi_Surface`) live in `tests/regression/`.
 
