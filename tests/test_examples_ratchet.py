@@ -2006,3 +2006,110 @@ def test_smoke_check_of_the_gated_entry_needs_its_engine_refinements(
     monkeypatch.setattr(ratchet, "run_example", lambda *a, **k: run)
 
     assert ratchet.smoke_check(FROZEN, _seeded_entry(), Path("/none"), _args())[0]
+
+
+def _frame(count: int, rows: list[str]) -> str:
+    """One extended XYZ frame declaring ``count`` atoms, with ``rows``."""
+    return (
+        f'{count}\nLattice="10 0 0 0 10 0 0 0 10" Properties=species:S:1:pos:R:3\n'
+        + "".join(f"{row}\n" for row in rows)
+    )
+
+
+ATOMS = ["Ni 1.0 1.0 1.0", "Ni 2.0 2.0 2.0", "Ni 3.0 3.0 3.0"]
+
+
+@pytest.mark.parametrize(
+    ("last", "moved"),
+    [
+        (_frame(3, ATOMS), 0.0),
+        (_frame(3, ATOMS[:2]), None),
+        (_frame(2, ATOMS[:2]), None),
+        (_frame(3, [*ATOMS[:2], "Ni nan 3.0 3.0"]), None),
+        (_frame(3, [ATOMS[0], "Ni nan 2.0 2.0", ATOMS[2]]), None),
+    ],
+    ids=["complete", "truncated", "declares_fewer", "nan_other_atom", "nan_frozen"],
+)
+def test_gated_trajectory_needs_every_atom_of_every_frame(
+    tmp_path: Path, last: str, moved: float | None
+) -> None:
+    """With ``complete``, every frame holds the initial atoms, declared and read, all finite.
+
+    Gap: a final frame cut short, or one declaring another atom count, passed
+    while the frozen atoms' rows were readable, and a NaN coordinate gave a
+    zero move, so the gated entry accepted a broken trajectory.
+    """
+    (tmp_path / "initial_config.xyz").write_text(_frame(3, ATOMS))
+    (tmp_path / "trajkmc.xyz").write_text(_frame(3, ATOMS) * 3 + last)
+
+    got = ratchet.frozen_displacement(tmp_path, [1], 3, complete=True)
+
+    if moved is None:
+        assert got is None
+    else:
+        assert got == pytest.approx(moved, abs=1e-12)
+
+
+def _nan_row(step: int, field: int) -> str:
+    """A step row like ROW with one field not finite."""
+    fields = _rows(step)[0].split()
+    fields[field] = "nan"
+    return " ".join(fields)
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["barrier", "energy_row", "frozen", "short_rows"],
+)
+def test_gated_entry_refuses_non_finite_or_short_physics(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """--update, the check and smoke refuse a gated run with a non-finite value or short row.
+
+    Gap: a NaN first barrier or step energy, a NaN frozen move, or rows
+    holding only their step numbers passed the gate, and --update would have
+    stored NaN.
+    """
+    run = _frozen_run(1)
+    if case == "barrier":
+        run["first_barrier"] = math.nan
+    elif case == "energy_row":
+        run["rows"] = [_nan_row(1, 3), *_rows(2, 3)]
+        run["counters"]["energy_1"] = math.nan
+    elif case == "frozen":
+        run["frozen_displacement"] = math.nan
+    else:
+        run["rows"] = [_rows(1)[0], "2", "3"]
+    monkeypatch.setattr(ratchet, "run_example", lambda *a, **k: run)
+
+    entry = ratchet.seeded_entry(FROZEN, [1, 2, 3], 3, Path("/none"), _args())
+    assert entry.get("problems")
+
+    stored = _seeded_entry()
+    assert ratchet.check_seeded(FROZEN, stored, Path("/none"), _args())[0] is True
+    assert ratchet.smoke_check(FROZEN, stored, Path("/none"), _args())[0] is True
+
+
+@pytest.mark.parametrize(
+    ("fields", "barrier"),
+    [
+        ({"frozen_displacement": math.nan}, 0.5703),
+        ({"rows": [_nan_row(1, 4), *_rows(2, 3)]}, 0.5703),
+        ({"rows": [_rows(1)[0], "2", "3"]}, 0.5703),
+        ({}, math.nan),
+    ],
+    ids=["nan_frozen", "nan_row", "short_rows", "nan_barrier"],
+)
+def test_gated_dry_check_refuses_non_finite_or_short_records(
+    fields: dict, barrier: float
+) -> None:
+    """--dry-check fails a gated record with a non-finite value or rows short of fields.
+
+    Gap: NaN compares false with every bound, so a stored NaN frozen move or
+    barrier passed, as did rows holding only step numbers.
+    """
+    entry = _seeded_entry(energy_1=(-1.0, 1e-5))
+    entry["seeds"]["1"]["record"] = _frozen_record(**fields)
+    entry["seeds"]["1"]["first_barrier"] = barrier
+
+    assert ratchet.dry_check([FROZEN], {FROZEN: entry}) == 1

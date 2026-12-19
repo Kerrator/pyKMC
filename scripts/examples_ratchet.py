@@ -353,12 +353,14 @@ def run_example(
         problems.append("no barrier read from pykmc.out")
     frozen = frozen_indices(parser)
     if frozen:
-        moved = frozen_displacement(folder, frozen, result["steps_done"])
+        complete = invariants_only(name)
+        moved = frozen_displacement(folder, frozen, result["steps_done"], complete)
         result["frozen_displacement"] = moved
         if moved is None:
             problems.append(
                 "frozen atoms: no trajectory to check (a skew cell, or not the "
-                "initial frame plus one per completed step)"
+                "initial frame plus one per completed step"
+                + (", each with every atom finite)" if complete else ")")
             )
         elif moved > FROZEN_TOLERANCE:
             problems.append(f"frozen atoms moved by up to {moved:.3g} A")
@@ -436,8 +438,8 @@ def frozen_indices(parser: configparser.ConfigParser) -> list[int]:
     return []
 
 
-def read_frames(path: Path) -> list[tuple[list[float], list[list[float]]]]:
-    """Read the cell and the positions of each frame of an extended XYZ file."""
+def read_frames(path: Path) -> list[tuple[list[float], list[list[float]], int]]:
+    """Read the cell, the positions and the declared atom count of each frame."""
     frames = []
     lines = path.read_text().splitlines() if path.is_file() else []
     start = 0
@@ -449,26 +451,41 @@ def read_frames(path: Path) -> list[tuple[list[float], list[list[float]]]]:
         cell = lines[start + 1].split('Lattice="')[1].split('"')[0]
         rows = lines[start + 2 : start + 2 + count]
         positions = [[float(v) for v in row.split()[1:4]] for row in rows]
-        frames.append(([float(v) for v in cell.split()], positions))
+        frames.append(([float(v) for v in cell.split()], positions, count))
         start += 2 + count
     return frames
 
 
 def frozen_displacement(
-    folder: Path, frozen: list[int], steps_done: int
+    folder: Path, frozen: list[int], steps_done: int, complete: bool = False
 ) -> float | None:
     """Return the frozen atoms' largest move (A) over the run's trajectory.
 
     pyKMC writes ``trajkmc.xyz`` once before the first step and once after each
     completed step, so a fresh run folder holds ``steps_done + 1`` frames.
-    None if it holds another number, or if a cell is skew.
+    None if it holds another number, or if a cell is skew. With ``complete``
+    (an invariant-gated entry), also None unless every frame declares and holds
+    the initial configuration's atoms, each with three finite coordinates.
     """
-    initial = read_frames(folder / "initial_config.xyz")
-    frames = read_frames(folder / "trajkmc.xyz")
+    try:
+        initial = read_frames(folder / "initial_config.xyz")
+        frames = read_frames(folder / "trajkmc.xyz")
+    except (ValueError, IndexError):
+        if complete:
+            return None
+        raise
     if not initial or len(frames) != steps_done + 1:
         return None
+    if complete:
+        atoms = len(initial[0][1])
+        for cell, positions, count in [*initial, *frames]:
+            if count != atoms or len(positions) != atoms:
+                return None
+            values = [*cell, *(v for p in positions for v in p)]
+            if any(len(p) != 3 for p in positions) or not finite(*values):
+                return None
     largest = 0.0
-    for cell, positions in frames:
+    for cell, positions, _ in frames:
         if any(cell[i] for i in (1, 2, 3, 5, 6, 7)):
             return None
         lengths = (cell[0], cell[4], cell[8])
@@ -999,11 +1016,26 @@ def step_problems(rows: list[str], steps: int) -> list[str]:
     ``run_example`` reads the last step number only; an invariant-gated run,
     and its stored record, must hold every step it ran.
     """
-    numbers = [int(row.split()[0]) for row in rows]
-    if numbers == list(range(1, steps + 1)):
-        return []
-    found = ", ".join(map(str, numbers)) or "none"
-    return [f"steps {found} in pykmc.out, 1 to {steps} expected"]
+    numbers, broken = [], []
+    for row in rows:
+        fields = row.split()
+        numbers.append(int(fields[0]) if fields and fields[0].isdigit() else -1)
+        try:
+            values = [float(v) for v in fields[1:]]
+        except ValueError:
+            values = []
+        # Step, dT, T, E, Ea, Ref, k_evt, k_tot, drmax, drtot, Nmoved
+        if len(fields) != 11 or len(values) != 10 or not finite(*values):
+            broken.append(fields[0] if fields else "?")
+    problems = []
+    if numbers != list(range(1, steps + 1)):
+        found = ", ".join(map(str, numbers)) or "none"
+        problems.append(f"steps {found} in pykmc.out, 1 to {steps} expected")
+    if broken:
+        problems.append(
+            f"step row(s) {', '.join(broken)}: not 11 fields of finite values"
+        )
+    return problems
 
 
 def invariant_problems(result: dict) -> list[str]:
@@ -1014,8 +1046,16 @@ def invariant_problems(result: dict) -> list[str]:
     searches and engine refinements must have run.
     """
     problems = step_problems(result["rows"], result["steps"])
-    if result.get("frozen_displacement") is None:
+    if not finite(result["first_barrier"]):
+        problems.append(f"first barrier {result['first_barrier']}: not finite")
+    step_one = [result["counters"].get(n) for n in ("energy_1", "k_ratio_1")]
+    if not finite(*(v for v in step_one if v is not None)):
+        problems.append(f"step-1 energy or k ratio {step_one}: not finite")
+    moved = result.get("frozen_displacement")
+    if moved is None:
         problems.append("frozen atoms: not measured, the invariant gate needs them")
+    elif not finite(moved):
+        problems.append(f"frozen atoms: move {moved} not finite")
     return problems + ran_problems(result)
 
 
@@ -1912,9 +1952,15 @@ def dry_check(names: list[str], entries: dict[str, dict]) -> int:
                 elif not ran:
                     problems.append("no refinement reached the engine")
                 problems += step_problems(stored["rows"], baseline["steps"])
+                if not finite(item["first_barrier"]):
+                    problems.append(
+                        f"first barrier {item['first_barrier']}: not finite"
+                    )
                 moved = stored.get("frozen_displacement")
                 if moved is None:
                     gaps.append("frozen atoms: not in the stored record")
+                elif not finite(moved):
+                    problems.append(f"frozen atoms: move {moved} not finite")
                 elif moved > FROZEN_TOLERANCE:
                     problems.append(f"frozen atoms moved by up to {moved:.3g} A")
             notes = unbaselined(result["counters"], expected)
