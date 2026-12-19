@@ -835,24 +835,53 @@ def test_audit_on_and_off_must_select_the_same_events(
         assert (got == want) if isinstance(want, list) else (len(got) == want)
 
 
-def test_every_stored_record_passes_its_own_entry() -> None:
-    """The dry check finds no stored seed record outside its own entry.
+def test_every_stored_record_passes_its_own_entry(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The dry check finds no default or smoke record outside its own entry.
 
-    Reads the committed baseline. The smoke set exits 0. --all exits 3,
-    missing coverage and no failure: the Fe 6746 cache-off record holds no
-    refinements_run, and stored records hold no pykmc.events for the audit
-    comparison. EXPECTED TO CHANGE on re-record: --all becomes 0 once those
-    entries are re-recorded.
+    Reads the committed baseline, whose default set was re-recorded with
+    pyKMC 1.0 on 2026-12-18. The smoke and default sets exit 3, missing
+    coverage and no failure, and each gap is one of two kinds: the entries
+    hold a refinements_run counter that the recorder stores in a seed record
+    only for an event cache run, and stored records hold no pykmc.events for
+    an audit comparison. Under --all the only failure is the large set's Rust
+    entry: its pre-1.0 records are held to the re-recorded LAMMPS entry.
+    EXPECTED TO CHANGE when the recorder stores refinements_run for every run
+    and the large set is re-recorded.
 
     Gap: --update never checked its records against the entry, and the floors
     changed after they were recorded.
     """
     data = json.loads(ratchet.BASELINE.read_text())
     smoke = ratchet.skip_listed(data["smoke"])
+    default = ratchet.skip_listed(ratchet.default_names(data))
     every = ratchet.skip_listed(sorted(data["examples"]))
 
-    assert ratchet.dry_check(smoke, data["examples"]) == 0
-    assert ratchet.dry_check(every, data["examples"]) == 3, "changes on re-record"
+    capsys.readouterr()
+    assert ratchet.dry_check(smoke, data["examples"]) == 3, "changes on re-record"
+    assert ratchet.dry_check(default, data["examples"]) == 3, "changes on re-record"
+    gaps = [
+        line.strip()
+        for line in capsys.readouterr().out.splitlines()
+        if line.strip().startswith("missing coverage:")
+    ]
+    assert gaps
+    assert all(
+        "refinements_run: not in the stored record" in gap
+        or "not read from both runs (pykmc.events)" in gap
+        for gap in gaps
+    )
+    assert ratchet.dry_check(every, data["examples"]) == 1, "changes on re-record"
+    failed = {
+        line.split(", seed")[0]
+        for line in capsys.readouterr().out.splitlines()
+        if line.endswith("FAILED (stored record)")
+    }
+    assert failed == {
+        "Fe_bcc_1998at_divacancy+py_artn+event_cache+search+recycle+audit+rust"
+    }
+    assert failed <= set(data["large"])
 
 
 def test_the_dry_check_fails_a_record_outside_and_flags_an_empty_entry() -> None:

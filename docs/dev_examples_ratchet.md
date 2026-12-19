@@ -89,13 +89,14 @@ replaces. `--update` runs one at a time and never pins.
 pyKMC 1.0 draws every random number of a step from `step_rng([Control] seed, step)`,
 and each search and refinement gets its seed from that generator. A stored record made
 before that change ran other draws for the same seed, so a check of it can fail without a
-regression. Re-record the default set once on the integrated tree: run `--smoke` first
-(it judges only the run's own problems and the first barrier), then `--update` on the
-default entries, then check them once without `--update`. The 1.0 templates ship
-`[Control] seed = 12345`; the script writes `seed = 0` for an unseeded entry, so its
-pooled runs and retries each draw a new seed. `tests/test_examples_ratchet.py`
-also writes every entry's input as a run does and loads it, with no MPI: run it before
-the MPI runs.
+regression. The default set was re-recorded with 1.0 on 2026-12-18 (`--smoke`, then
+`--update`, then one check of all 21 entries); the large set's five entries still
+predate it and are re-recorded only on Stephen's word. Until then `--dry-check --all`
+fails the large set's Rust entry, whose old records are held to the re-recorded LAMMPS
+entry. The 1.0 templates ship `[Control] seed = 12345`; the script writes `seed = 0`
+for an unseeded entry, so its pooled runs and retries each draw a new seed.
+`tests/test_examples_ratchet.py` also writes every entry's input as a run does and
+loads it, with no MPI: run it before the MPI runs.
 
 ## Variants
 
