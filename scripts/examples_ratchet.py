@@ -993,13 +993,27 @@ def ran_problems(result: dict) -> list[str]:
     return problems
 
 
+def step_problems(rows: list[str], steps: int) -> list[str]:
+    """List the problem if ``rows`` are not the step rows 1 to ``steps``, once each, in order.
+
+    ``run_example`` reads the last step number only; an invariant-gated run,
+    and its stored record, must hold every step it ran.
+    """
+    numbers = [int(row.split()[0]) for row in rows]
+    if numbers == list(range(1, steps + 1)):
+        return []
+    found = ", ".join(map(str, numbers)) or "none"
+    return [f"steps {found} in pykmc.out, 1 to {steps} expected"]
+
+
 def invariant_problems(result: dict) -> list[str]:
     """List what an invariant-gated run breaks besides ``run_example``'s problems.
 
-    The frozen atoms must have been measured (``run_example`` fails a move over
-    ``FROZEN_TOLERANCE``), and searches and refinements must have run.
+    Every step must have its row, once and in order; the frozen atoms must have
+    been measured (``run_example`` fails a move over ``FROZEN_TOLERANCE``); and
+    searches and engine refinements must have run.
     """
-    problems = []
+    problems = step_problems(result["rows"], result["steps"])
     if result.get("frozen_displacement") is None:
         problems.append("frozen atoms: not measured, the invariant gate needs them")
     return problems + ran_problems(result)
@@ -1659,6 +1673,9 @@ def smoke_check(
             else barrier_problems(result, baseline)
         )
         problems = result["problems"] or barrier
+        if invariants_only(name) and not problems:
+            # The smoke verdict keeps the gated entry's invariants.
+            problems = invariant_problems(result)
         counters = [] if result["problems"] else counter_problems(result, baseline)
         notes = [f"not judged: {c}" for c in counters]
         report(name, problems, [], notes, summary(result))
@@ -1894,11 +1911,7 @@ def dry_check(names: list[str], entries: dict[str, dict]) -> int:
                     gaps.append("refinements run: not in the stored record")
                 elif not ran:
                     problems.append("no refinement reached the engine")
-                if len(stored["rows"]) != baseline["steps"]:
-                    problems.append(
-                        f"the stored record holds {len(stored['rows'])} of "
-                        f"{baseline['steps']} steps"
-                    )
+                problems += step_problems(stored["rows"], baseline["steps"])
                 moved = stored.get("frozen_displacement")
                 if moved is None:
                     gaps.append("frozen atoms: not in the stored record")

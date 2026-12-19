@@ -177,14 +177,14 @@ any other count, like a skew cell, leaves the move unmeasured and fails the run.
 ### `gate`
 
 `"gate": "invariants"` judges a variant on its invariants alone: a clean run (no
-error, every step done, at least one search and at least one refinement the engine
+error, the `pykmc.out` rows of steps 1 to N once each and in order, at least one search and at least one refinement the engine
 ran, read from pykmc.info `n_run` and not from the attempts, whatever the baseline
 holds) whose frozen atoms, measured from the run's trajectory, stay within
 `FROZEN_TOLERANCE`. `--update` keeps every scheduled seed without the first-barrier
 majority and stores each seed's frozen move and engine refinement count. A check and
 `--dry-check` judge those invariants, never the first barrier or a counter, which are
-stored for reference only; `--dry-check` also wants every step in the stored record,
-and a record without the engine refinement count is missing coverage. Only
+stored for reference only, and `--smoke` keeps them too; `--dry-check` wants the same
+step rows in the stored record, and a record without the engine refinement count is missing coverage. Only
 `Ni_fcc_2047at_monovacancy+dimer+partn+frozen` uses it (Stephen, 2026-12-18): under
 pyKMC 1.0 its seeds select different first events. Every other entry keeps the full
 verdict.

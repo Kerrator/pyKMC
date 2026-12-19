@@ -1685,10 +1685,16 @@ FROZEN = "Ni_fcc_2047at_monovacancy+dimer+partn+frozen"
 FROZEN_BARRIERS = {1: 1.2417, 2: 1.2036, 3: 1.2125}
 
 
+def _rows(*steps: int) -> list[str]:
+    """``pykmc.out`` step rows like ROW, numbered ``steps`` in order."""
+    return [" ".join([str(step), *ROW.split()[1:]]) for step in steps]
+
+
 def _frozen_run(seed: int, moved: float = 0.0) -> dict:
-    """A clean FROZEN run of ``seed``: its own barrier, energy and k ratio."""
+    """A clean three-step FROZEN run of ``seed``: its own barrier, energy and k ratio."""
     result = _run(
         seed=seed,
+        rows=_rows(1, 2, 3),
         barrier=FROZEN_BARRIERS[seed],
         energy_1=-8019.2 - seed,
         k_ratio_1=1.0 + seed,
@@ -1861,7 +1867,7 @@ def test_invariant_gate_needs_searches_and_engine_refinements(
 def _frozen_record(**fields: object) -> dict:
     """A stored seed record of a clean three-step FROZEN run, with ``fields`` set."""
     record = {
-        "rows": [ROW] * 3,
+        "rows": _rows(1, 2, 3),
         "searches": 10,
         "search_successes": 10,
         "refinements": 5,
@@ -1948,3 +1954,55 @@ def test_frozen_move_needs_the_initial_frame_and_one_per_step(
         assert got is None
     else:
         assert got == pytest.approx(moved, abs=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("steps", "problem"),
+    [
+        ((1, 2, 3), None),
+        ((1, 3), "steps 1, 3 in pykmc.out, 1 to 3 expected"),
+        ((1, 1, 3), "steps 1, 1, 3 in pykmc.out, 1 to 3 expected"),
+        ((2, 1, 3), "steps 2, 1, 3 in pykmc.out, 1 to 3 expected"),
+    ],
+    ids=["complete", "missing_middle", "repeated", "out_of_order"],
+)
+def test_invariant_gate_needs_every_step_once_in_order(
+    monkeypatch: pytest.MonkeyPatch, steps: tuple[int, ...], problem: str | None
+) -> None:
+    """A gated run or record holds the step rows 1 to N once each, in order.
+
+    --update, the check, the smoke check and --dry-check agree.
+
+    Gap: run_example read only the last step number, so a run of steps 1 and
+    3, or 1, 1 and 3, passed --update and the check, and the dry check
+    counted rows without reading their numbers.
+    """
+    run = _frozen_run(1)
+    run["rows"] = _rows(*steps)
+    monkeypatch.setattr(ratchet, "run_example", lambda *a, **k: run)
+    failed = problem is not None
+
+    entry = ratchet.seeded_entry(FROZEN, [1, 2, 3], 3, Path("/none"), _args())
+    assert entry.get("problems") == ([problem] if failed else None)
+
+    stored = _seeded_entry()
+    assert ratchet.check_seeded(FROZEN, stored, Path("/none"), _args())[0] is failed
+    assert ratchet.smoke_check(FROZEN, stored, Path("/none"), _args())[0] is failed
+
+    stored["seeds"]["1"]["record"] = _frozen_record(rows=_rows(*steps))
+    assert ratchet.dry_check([FROZEN], {FROZEN: stored}) == (1 if failed else 0)
+
+
+def test_smoke_check_of_the_gated_entry_needs_its_engine_refinements(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The smoke check of the gated entry applies its invariants, as the full check does.
+
+    Gap: the smoke verdict judged only run_example's problems and the first
+    barrier, which the gate skips, so a run without engine refinements passed.
+    """
+    run = _frozen_run(1)
+    run["counters"]["refinements_run"] = 0
+    monkeypatch.setattr(ratchet, "run_example", lambda *a, **k: run)
+
+    assert ratchet.smoke_check(FROZEN, _seeded_entry(), Path("/none"), _args())[0]
