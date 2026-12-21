@@ -6,8 +6,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 from ase.cell import Cell
-from ase.geometry import find_mic
 from ..region import CoreShellParams, Region
+from ..utils.geometry import minimum_image
 
 if TYPE_CHECKING:
     from ..config import Config
@@ -193,9 +193,9 @@ def position_results_AV(
     # find the atom that moves the most from each minimum; minimum image, as
     # pARTn returns wrapped coordinates and the atom that hops may cross the
     # cell boundary
-    _, dist = find_mic(min1positions - saddlepositions, cell, pbc=True)
+    _, dist = minimum_image(min1positions - saddlepositions, cell, pbc=True)
     index1_move_mapped = atom_map[np.argmax(dist)]
-    _, dist = find_mic(min2positions - saddlepositions, cell, pbc=True)
+    _, dist = minimum_image(min2positions - saddlepositions, cell, pbc=True)
     index2_move_mapped = atom_map[np.argmax(dist)]
 
     min1positions_mapped = positions.copy()
