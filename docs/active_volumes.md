@@ -1,5 +1,134 @@
 # Active Volumes
 
+## Whole-defect volumes with Python ARTn or Dimer
+
+Use `[EventSearch] defect_volume_mode` to share a movable set across
+searches and refinements on a defect in one relaxed KMC state. For example,
+
+```INI
+[EventSearch]
+style = py_artn
+nsearch = 10
+defect_volume_mode = shaped
+defect_volume_radius = 10
+defect_volume_margin = 4
+```
+
+For a Dimer search, enable the local system. Here the centred sphere
+extends 10 Å beyond the farthest defect site. Each search starts with
+a random direction on movable atoms within 3 Å of its site.
+
+```INI
+[EventSearch]
+style = dimer
+nsearch = 10
+defect_volume_mode = centred
+defect_volume_radius = 10
+
+[Dimer]
+local_system = True
+start = local
+start_radius = 3
+```
+
+Both methods use Python ARTn refinement and need a `[pARTn]`
+section, exact CPU LAMMPS forces with `eam/alloy` or `eam/fs`, and event
+caching and recycling off. `[Experimental] local_basins` is refused with a
+whole-defect mode. Whole-defect modes override `active_volume`,
+`rbuff` and `[Dimer] local_system_margin`. The default `defect_volume_mode = off`
+keeps the per-atom and full-system choices below.
+
+Whole-defect volumes are experimental. They need no `[Experimental]` key,
+and the run log lists them among the experimental features in use.
+
+### Choosing the movable set
+
+The centres are the atoms labelled noncrystalline before `neighbors_add`.
+Centres linked within `[AtomicEnvironment] rnei` form a physical defect.
+For each defect the mode defines a core. Any atom within
+`defect_volume_radius` Å of that core can move unless explicitly frozen.
+
+- `union` uses the sites themselves. Each site contributes a ball.
+- `centred` unwraps the sites along neighbour bonds and takes the smallest
+  ball about their mean that contains all the sites. The movable radius
+  is the farthest site distance from the mean plus `defect_volume_radius`.
+- `shaped` uses the largest gap between consecutive PCA eigenvalues to
+  choose a plane or line. It limits the centred ball to the slab about
+  that plane or the tube about that line just thick enough to contain
+  the sites. Expanding this core gives a rounded disc or capsule. The
+  resulting volume includes the union and stays inside the centred sphere.
+
+A degenerate PCA fit, an ambiguous periodic bond or a chain winding around
+the cell causes a fallback to `union` for that component. The selection
+and the run log record the reason. Physical defects share an execution
+group when their movable or excursion regions touch or overlap. The
+group uses the union of the fitted volumes. Overlapping fixed shells
+alone keep the groups separate.
+
+The radius defaults to `rmov`. Launch settings such as `push_dist_thr` and
+`[Dimer] start_radius` are independent. To compare radii, hold the seed,
+site and launch support fixed. Use a radial Python ARTn push or Dimer
+`start = local` with the support inside every movable set. Dimer
+`start = region` draws over the entire movable set.
+
+A site outside all components uses a sphere of radius `rmov` around
+that site or `defect_volume_radius` if `rmov` is absent. Python ARTn
+evaluates that sphere with full-cell forces. Dimer uses its local system.
+This applies to every site when the classifier reports no centres.
+
+### Search count
+
+The default `search_budget = legacy` draws `nsearch` sites for each new
+environment. With a whole-defect mode enabled, set `search_budget = scaled`
+and specify both `C_ref` and `B_max` as positive integer counts in
+`[EventSearch]`. These names are case sensitive.
+
+For a physical component with `C` centres and at least one eligible site
+with a new environment, the total request count is
+
+```text
+max(legacy_count, min(B_max, ceil(nsearch * sqrt(max(1, C / C_ref)))))
+```
+
+All legacy requests retain their order and seeds, even if they exceed
+`B_max`. Child stream 1 of the step generator selects additional
+sites with replacement among eligible centres with new environments and
+supplies their search seeds. It draws nothing from the step generator
+itself. Later draws match those of a legacy run as long as the step makes
+the same later requests, which extra events can change (see
+[random numbers](dev_random.md)). The count applies to each physical component
+even when multiple components share a worker volume.
+
+### Excursion and force evaluation
+
+The centres and membership remain fixed during the step. A mapped
+generic event uses the group at the destination site. At every force
+evaluation, a movable atom may travel up to `defect_volume_margin` Å
+(default 4 Å) beyond the selected surface. Leaving that region ends the
+attempt with `left_active_volume`. The fixed shell extends two additional
+force cutoffs beyond the margin, using the bound from the LAMMPS search
+potential.
+
+Dimer keeps the atoms inside this shell for the search. With
+`angle_check = True`, starts in the same execution group share a local
+system and saddle history. The shared margin also applies to per-site
+fallbacks. With `defect_volume_mode = off`, Dimer uses its usual
+`local_system_margin` (default 0.5 Å).
+
+`py_artn_forces` controls Python ARTn searches and refinements. With
+`py_artn_forces = av` or the setting omitted, the worker
+crops to this shell when it saves at least 10% of the atoms. Otherwise
+it evaluates the full cell. Set `py_artn_forces = full` to use the full
+cell explicitly. Both paths keep the same movable atoms and guard.
+
+Whole-defect refinement starts with a short pre-relaxation using the dimer's
+FIRE routine so the worker can check the surface before each force call.
+It uses the force tolerance and both work limits from `[Lammps] frz_min`,
+ignoring its energy tolerance and `min_style` for this stage. Reaching a
+work limit ends pre-relaxation. ARTn must still converge to the saddle.
+
+## Per-atom active volumes
+
 Active Volumes (AV) are used by the event searches and refinements when `active_volume = True` is set in the
 `[EventSearch]` section of the input file. Two parameters are then required:
 

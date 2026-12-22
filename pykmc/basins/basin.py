@@ -21,9 +21,11 @@ from ..log import LogKMC
 from ..manager import Manager
 from ..rate_constant import RateConstant, RateRequest
 from ..rng import draw_seed
+from ..eventsearch import state_defect_volumes
 from ..refinement import (
     displaced_outer_atoms,
     py_artn_refine_result,
+    refinement_atoms,
     submit_py_artn_refine,
 )
 from ..atomic_environment import frozen_atom_indices
@@ -155,6 +157,7 @@ class BasinsGenericEvents:
         # central atoms of rows collapse_duplicate_rows dropped: the held basin
         # still owns the channels those atoms describe
         self.collapsed_central_atoms: set[int] = set()
+        self._union = getattr(config.eventsearch, "defect_volume_mode", "off") != "off"
         # With [frozen_atoms]: the frozen atoms of the system the basin starts from
         self._frozen: Optional[np.ndarray] = None
         # Whole-defect volume held from basin entry. None when the placeholder is off.
@@ -1491,6 +1494,18 @@ class BasinsGenericEvents:
             unique_states.difference(set(self.explored_states))
         )
 
+    def _copy_state_system(self, state_idx: int) -> System:
+        """Copy a relaxed minimum, preserving its boundary flags for union geometry."""
+        source = self.states[state_idx].system
+        assert source is not None
+        return System(
+            positions=source.positions.copy(),
+            types=source.types,
+            cell=source.cell,
+            pbc=source.pbc if self._union else True,
+            index=np.arange(len(source.types)),
+        )
+
     def system_from_state(
         self, from_state: int, event_idx: int, central_atom: int, sym_idx: int
     ) -> Result[System, ErrorInfo]:
@@ -1516,15 +1531,7 @@ class BasinsGenericEvents:
         # ENSURE FULL STATE FOR FROM STATE
         self._ensure_full(from_state)
 
-        # We start from the from_state
-        new_system = System(
-            positions=self.states[from_state].system.positions.copy(),
-            types=self.states[from_state].system.types,
-            cell=self.states[from_state].system.cell,
-            pbc=True,
-            index=np.arange(len(self.states[from_state].system.types)),
-        )
-        # new_system = copy.deepcopy(self.states[from_state].system)
+        new_system = self._copy_state_system(from_state)
 
         # Apply PSR between event initial position and environment positions of the central_atoms
 
@@ -1807,16 +1814,12 @@ class BasinsGenericEvents:
                 ["state", "state_connexion"], keep=False
             )
         futures_context = {}  # idx → { "min": f_min, "saddle": f_sad }
+        # Reuse a selection only for exits from the same relaxed source state.
+        volumes_by_state = {}
         for idx, row in self.connectivity_table.df.iterrows():
             if not row["transient"]:  # need to refine
-                # tmp_system = copy.deepcopy(self.states[row["state"]].system)
-                tmp_system = System(
-                    positions=self.states[row["state"]].system.positions.copy(),
-                    types=self.states[row["state"]].system.types,
-                    cell=self.states[row["state"]].system.cell,
-                    pbc=True,
-                    index=np.arange(len(self.states[row["state"]].system.types)),
-                )
+                state_idx = row["state"]
+                tmp_system = self._copy_state_system(state_idx)
                 # A local active-volume worker may not hold the complete cell.
                 # These live refiners already report the barrier.
                 future1 = None
@@ -1838,7 +1841,7 @@ class BasinsGenericEvents:
                 # Apply PSR between event initial position and environment positions of the central_atoms
 
                 # ENSURE "STATE" FULL
-                self._ensure_full(row["state"])
+                state = self._ensure_full(state_idx)
 
                 # TODO: duplicated in system_from_state() above and in
                 # Refinement.refine_single(). Extract into a shared method once
@@ -1847,14 +1850,14 @@ class BasinsGenericEvents:
                 # Build the point clouds PointSetRegistration needs: local neighborhood
                 # of central_atom in tmp_system (coords1/typ1) against the reference
                 # event's initial positions (coords2/typ2)
-                neighbor_list = self.states[row["state"]].neighbors_list.get_neighbors(
+                neighbors = state.neighbors_list.get_neighbors(
                     "rcut", row["central_atom"]
                 )
-                coords1 = tmp_system.positions[neighbor_list]
+                coords1 = tmp_system.positions[neighbors]
                 coords2 = ref_event.at["initial_positions"]
 
                 if self.config.atomicenvironment.atom_coloring_mode == "full":
-                    typ1 = list(np.array(tmp_system.types)[neighbor_list])
+                    typ1 = list(np.array(tmp_system.types)[neighbors])
                     typ2 = list(ref_event.at["types"])
                 else:
                     # Grey alloy: all atoms treated identically -> species-blind IRA
@@ -1879,7 +1882,7 @@ class BasinsGenericEvents:
                     coords2,
                     self.config.psr.matching_score_thr,
                     candidate1=int(
-                        np.where(np.asarray(neighbor_list) == row["central_atom"])[0][0]
+                        np.where(np.asarray(neighbors) == row["central_atom"])[0][0]
                     ),
                     candidate2=int(ref_event.at["move_atom_idx"]),
                 )
@@ -1908,14 +1911,30 @@ class BasinsGenericEvents:
                     psr_output.translation_matrix,
                     psr_output.permutation_matrix,
                 )
-                neighbors = self.states[row["state"]].neighbors_list.get_neighbors(
-                    "rcut", row["central_atom"]
-                )
-                # The frozen rcut atoms stay where they are in the state, in the
-                # saddle the refiner starts from.
-                saddle_positions = self._hold_frozen(
-                    saddle_positions, neighbors, tmp_system.positions
-                )
+                # Keep held rcut atoms at the source minimum in the mapped saddle.
+                if self._union:
+                    if state_idx not in volumes_by_state:
+                        volumes_by_state[state_idx] = state_defect_volumes(
+                            self.config,
+                            tmp_system,
+                            state.environment,
+                            self.manager,
+                            frozen=self._frozen,
+                        )
+                    movable, _ = refinement_atoms(
+                        self.config,
+                        tmp_system,
+                        row["central_atom"],
+                        volumes_by_state[state_idx],
+                    )
+                    held = ~np.isin(neighbors, movable)
+                    saddle_positions[held] = np.asarray(tmp_system.positions)[
+                        np.asarray(neighbors)[held]
+                    ]
+                else:
+                    saddle_positions = self._hold_frozen(
+                        saddle_positions, neighbors, tmp_system.positions
+                    )
 
                 trial = None
                 if self.config.eventsearch.refine_style == "py_artn":
@@ -1940,6 +1959,7 @@ class BasinsGenericEvents:
                         neighbors.copy(),
                         saddle_positions.copy(),
                         adaptive=trial,
+                        defect_volumes=volumes_by_state.get(state_idx),
                     )
                 elif self.config.eventsearch.active_volume:
                     # add a job to manager queue

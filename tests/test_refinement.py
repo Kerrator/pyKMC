@@ -3,7 +3,9 @@
 import concurrent.futures
 import math
 import warnings
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import ase.geometry
 import numpy as np
@@ -11,8 +13,9 @@ import pandas as pd
 import pytest
 
 from pykmc import System, constants
-from pykmc.config import EventCacheConfig, IraConfig, ReconstructionConfig
+from pykmc.config import Config, EventCacheConfig, IraConfig, ReconstructionConfig
 from pykmc.event_cache import REVERSE_KEYS, EventCache
+from pykmc.initializer import Initializer
 from pykmc.kmc import KMC
 from pykmc.refinement import Refinement, map_reference_event
 from pykmc.result import Err, ErrorInfo, ErrorType, EventRefinementOutput, Ok
@@ -209,6 +212,125 @@ def _reference_row(
         "energy_barrier": barrier,
         "k": 1.0,
     }
+
+
+@pytest.mark.parametrize(
+    ("options", "fallback", "full"),
+    [
+        ("defect_volume_radius = 1", [0], False),
+        ("rmov = 1\npy_artn_forces = av", [0], False),
+        (
+            "active_volume = True\nrmov = 2.1\ndefect_volume_radius = 1\npy_artn_forces = full",
+            [0, 1, 2, 3],
+            True,
+        ),
+    ],
+)
+def test_union_refines_on_the_destination_defect(
+    tmp_path: Path, options: str, fallback: list[int], full: bool
+) -> None:
+    """A mapped event shares the destination's search domain and holds its exterior fixed.
+
+    Gap: the examples never map a hop between distinct union groups, or
+    distinguish a defect centre from a site included only by neighbors_add.
+    """
+    from tests.eventsearch.test_dimer_strategy import StubLoggers, _raw
+    from tests.test_py_artn_refine import RecordingManager
+
+    class Manager(RecordingManager):
+        def submit(self, op: str, **kwargs: Any) -> concurrent.futures.Future:
+            future = concurrent.futures.Future()
+            if op == "py_artn_cutoff":
+                future.set_result(1.5)
+            else:
+                self.calls.append((op, kwargs))
+                future.set_result(_raw(kwargs["positions"], seed=kwargs["seed"]))
+            return future
+
+    input_file = tmp_path / "input.in"
+    original = (Path(__file__).parent / "data" / "input.in").read_text()
+    input_file.write_text(
+        original.replace(
+            "style = partn", f"style = py_artn\ndefect_volume_mode = union\n{options}"
+        )
+        .replace(
+            "style = cna/graph",
+            "style = coordination/graph\ncoordination_threshold = 2\nneighbors_add = 1",
+        )
+        .replace("rnei = 2.8", "rnei = 2.1")
+        + "\n[frozen_atoms]\nindices = 7\n"
+    )
+    # Two translated stars. Only their singly coordinated tips are centres.
+    star = np.vstack((np.zeros(3), np.diag([1.9, 2.0, 2.05])))
+    positions = np.vstack((star + 10, star + 40))
+    kmc = KMC(Config.from_ini_file(str(input_file)))
+    kmc.system = System(
+        positions=positions.copy(),
+        types=np.array(["Fe"] * 8),
+        cell=80 * np.eye(3),
+        pbc=np.ones(3, dtype=bool),
+        index=np.arange(8),
+    )
+    manager = Manager()
+    kmc.manager = manager
+    kmc.loggers = StubLoggers()
+    kmc.total_energy = -100.0
+    kmc.rng = np.random.default_rng(1)
+    init = Initializer(kmc)
+    init.initialize_neighbors_list()
+    init.initialize_atomic_environments()
+    init.initialize_event_search()
+    kmc.execute_event_searches([1])
+    kmc.execute_event_searches([2, 0, 5])
+    searches = {job["central_atom"]: job for _, job in manager.calls}
+    source = searches[1]["options"]["defect_selection"]
+    destination = searches[5]["options"]["defect_selection"]
+    assert searches[2]["options"]["defect_selection"] is source
+    np.testing.assert_array_equal(source.movable, [1, 2, 3])
+    np.testing.assert_array_equal(destination.movable, [5, 6])
+    np.testing.assert_array_equal(searches[0]["movable"], fallback)
+    assert "defect_selection" not in searches[0]["options"]
+    assert searches[5]["options"].get("defect_full", False) is full
+    assert all("av_radii" not in job["options"] for job in searches.values())
+
+    row = _reference_row(
+        3,
+        positions[:4],
+        positions[:4] + [0.1, 0, 0],
+        1,
+        [(np.eye(3), np.arange(4))],
+        0.6,
+        4,
+    )
+    env = kmc.atomic_environment
+    assert env is not None and env.atomic_environment_list is not None
+    row["event_id"] = env.atomic_environment_list[5]
+    refinement = kmc.execute_refinements(
+        pd.DataFrame([row]), existing_pairs={(i, 3) for i in range(8) if i != 5}
+    )
+    (result,) = refinement.get_successes_results()
+    assert result.neighbors is not None and result.min2_positions is not None
+    refined = manager.calls[-1][1]
+    assert refined["options"]["defect_selection"] is destination
+    assert refined["options"].get("defect_full", False) is full
+    np.testing.assert_array_equal(refined["movable"], [5, 6])
+    held = np.isin(result.neighbors, [4, 7])
+    expected = positions[result.neighbors[held]]
+    np.testing.assert_allclose(refined["saddle_positions"][held], expected)
+    np.testing.assert_allclose(result.min2_positions[held], expected)
+    displacement = result.min2_positions - positions[result.neighbors]
+    np.testing.assert_allclose(np.linalg.norm(displacement[~held], axis=1), 0.1)
+    assert result.dE_forward == pytest.approx(0.6)
+
+    # A new relaxed state still needs fresh selections with no new searches.
+    kmc.system.update_positions(positions + 0.2)
+    init.initialize_neighbors_list()
+    init.initialize_atomic_environments()
+    kmc.execute_event_searches([])
+    assert kmc.defect_volumes is not None
+    next_group = kmc.defect_volumes.for_site(5)
+    assert next_group is not None
+    np.testing.assert_allclose(next_group.centres, destination.centres + 0.2)
 
 
 def _mapping_config() -> SimpleNamespace:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from concurrent.futures import Future
 from typing import TYPE_CHECKING, Any, Callable, Protocol
 
@@ -43,7 +44,8 @@ class DimerSearchConfig(Protocol):
 class DimerStrategy(EventSearchStrategy):
     """Dispatch seeded dimer requests in input order.
 
-    Angle checks group starts with the same movable atoms on one worker.
+    In whole-defect modes, angle checks share a worker per group or fallback
+    site. Otherwise they group starts with the same movable atoms.
     """
 
     name = "dimer"
@@ -51,6 +53,10 @@ class DimerStrategy(EventSearchStrategy):
     def __init__(self, config: DimerSearchConfig) -> None:
         self.config = config
         self.options = config.dimer.model_dump()
+        es = config.eventsearch
+        self.requires_defect_volumes = getattr(es, "defect_volume_mode", "off") != "off"
+        if self.requires_defect_volumes:
+            self.options["defect_volume_margin"] = es.defect_volume_margin
 
     @property
     def engine_extensions(self) -> list[type[EngineExtension]]:
@@ -61,74 +67,59 @@ class DimerStrategy(EventSearchStrategy):
         """Return sorted indices of atoms allowed to move around the central atom."""
         return movable_atom_indices(self.config, central_atom, system)
 
-    def submit(self, requests: list[SearchRequest], manager: Manager) -> list[Future]:
-        """Return one future per request in input order.
-
-        Each future yields the event result or raises the operation's error.
-        """
-        delr_threshold = self.config.eventsearch.delr_thr
-        if self.options.get("angle_check"):
-            return self._submit_volumes(requests, manager, delr_threshold)
-        futures = []
-        for request in requests:
-            future = manager.submit(
-                "dimer_search",
-                positions=request.positions,
-                types=request.types,
-                cell=request.cell,
-                pbc=request.pbc,
-                movable=request.movable,
-                central_atom=request.central_atom,
-                seed=request.seed,
-                options=self.options,
-            )
-            futures.append(
-                _then(
-                    future,
-                    lambda raw, request=request: dimer_search_result(
-                        raw, request, delr_threshold
-                    ),
-                )
-            )
-        return futures
-
-    def _submit_volumes(
-        self, requests: list[SearchRequest], manager: Manager, delr_threshold: float
-    ) -> list[Future]:
-        """Submit independent volumes concurrently and preserve the caller's request order."""
-        # The facade takes all requests in a batch from the same system snapshot.
-        # A local push centre can change without changing the movable atom set.
-        volumes: dict[bytes, list[int]] = {}
+    def _volumes(self, requests: list[SearchRequest]) -> Iterable[list[int]]:
+        """Group angle histories by domain within this relaxed state."""
+        volumes: dict[bytes | tuple, list[int]] = {}
         by_centre: dict[int, bytes] = {}
         for i, request in enumerate(requests):
-            key = b""
-            if self.config.eventsearch.active_volume:
-                centre = request.central_atom
+            centre = request.central_atom
+            key: bytes | tuple = b""
+            if self.requires_defect_volumes:
+                # Two fallback spheres can have identical atoms and different surfaces.
+                selection = request.defect_selection
+                key = selection.key if selection is not None else ("site", centre)
+            elif self.config.eventsearch.active_volume:
                 if centre not in by_centre:
                     by_centre[centre] = np.asarray(
                         request.movable, dtype=np.intp
                     ).tobytes()
                 key = by_centre[centre]
             volumes.setdefault(key, []).append(i)
+        return volumes.values()
+
+    def submit(self, requests: list[SearchRequest], manager: Manager) -> list[Future]:
+        """Submit singles or angle-check groups, returning futures in request order."""
+        delr_threshold = self.config.eventsearch.delr_thr
+        grouped = self.options.get("angle_check")
+        groups = (
+            self._volumes(requests) if grouped else ([i] for i in range(len(requests)))
+        )
         futures: dict[int, Future] = {}
-        for indices in volumes.values():
+        for indices in groups:
             first = requests[indices[0]]
-            starts = [(requests[i].central_atom, requests[i].seed) for i in indices]
+            options = self.options
+            if self.requires_defect_volumes and first.defect_selection is not None:
+                options = {**options, "defect_selection": first.defect_selection}
+            if grouped:
+                starts = [(requests[i].central_atom, requests[i].seed) for i in indices]
+                launch = {"starts": starts}
+            else:
+                launch = {"central_atom": first.central_atom, "seed": first.seed}
             batch = manager.submit(
-                "dimer_search_volume",
+                "dimer_search_volume" if grouped else "dimer_search",
                 positions=first.positions,
                 types=first.types,
                 cell=first.cell,
                 pbc=first.pbc,
                 movable=first.movable,
-                starts=starts,
-                options=self.options,
+                options=options,
+                **launch,
             )
             for j, i in enumerate(indices):
                 futures[i] = _then(
                     batch,
-                    lambda rows, j=j, req=requests[i]: dimer_search_result(
-                        rows[j], req, delr_threshold
+                    lambda raw, j=j, req=requests[i]: dimer_search_result(
+                        raw[j] if grouped else raw, req, delr_threshold
                     ),
                 )
         return [futures[i] for i in range(len(requests))]
@@ -137,16 +128,21 @@ class DimerStrategy(EventSearchStrategy):
 def movable_atom_indices(config: Any, central_atom: int, system: Any) -> np.ndarray:
     """Return sorted movable indices for dimer or Python ARTn.
 
-    Include atoms within ``rmov`` Å of the central atom by minimum image,
-    or all atoms when the active volume is off. Always exclude frozen atoms.
+    The per-site sphere uses ``rmov`` Å by minimum image. Outside a defect,
+    it falls back to ``defect_volume_radius`` when ``rmov`` is absent.
+    Both modes off allow the whole cell. Always exclude frozen atoms.
     """
     positions = np.asarray(system.positions)
     pbc = np.broadcast_to(np.asarray(system.pbc, dtype=bool), (3,))
-    if config.eventsearch.active_volume:
+    es = config.eventsearch
+    if es.active_volume or getattr(es, "defect_volume_mode", "off") != "off":
+        # A site outside the defect groups uses the usual per-atom sphere,
+        # even when only the defect volume radius was specified.
+        radius = es.rmov or es.defect_volume_radius
         offsets = _minimum_image(
             positions - positions[central_atom], system.cell, pbc=pbc
         )
-        movable = np.linalg.norm(offsets, axis=1) <= config.eventsearch.rmov
+        movable = np.linalg.norm(offsets, axis=1) <= radius
     else:
         movable = np.ones(len(positions), dtype=bool)
     movable[frozen_atom_indices(config.frozen_atoms, positions, system.types)] = False

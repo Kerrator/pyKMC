@@ -7,16 +7,68 @@ from typing import TYPE_CHECKING, Any, Optional
 
 import numpy as np
 
+from ..atomic_environment import frozen_atom_indices
 from ..result import ErrorInfo, EventSearchOutput, Result
 from ..rng import draw_seed
 from ..utils.geometry import translate
 from .strategies import EventSearchStrategy
 
 if TYPE_CHECKING:
+    from ..atomic_environment import AtomicEnvironment
+    from ..config import Config
     from ..engine import EngineExtension
     from ..log import LogKMC
     from ..manager import Manager
+    from ..region.defect_volume import DefectSelection, DefectVolumes
     from ..system import System
+
+
+def state_defect_volumes(
+    config: Config,
+    system: System | None,
+    environment: AtomicEnvironment | None,
+    manager: Manager | None,
+    *,
+    frozen: np.ndarray | None = None,
+) -> DefectVolumes | None:
+    """Build the search and refinement volumes once at the relaxed positions.
+
+    The classifier stores the noncrystal centres before expanding graph labels.
+    The fixed shell depends on the potential's actual cutoff, independent of
+    the environment radius used for catalogue matching.
+    """
+    es = config.eventsearch
+    if getattr(es, "defect_volume_mode", "off") == "off":
+        return None
+    from ..region.defect_volume import build_defect_volumes
+
+    if system is None or environment is None or manager is None:
+        raise ValueError(
+            "A defect volume needs the relaxed system, environment and manager"
+        )
+    radius = es.defect_volume_radius or es.rmov
+    assert radius is not None  # validated by EventSearchConfig
+    assert (
+        system.cell is not None and system.types is not None and system.pbc is not None
+    )
+    positions = np.asarray(system.positions)
+    if frozen is None:
+        frozen = frozen_atom_indices(config.frozen_atoms, positions, system.types)
+    cutoff = manager.submit(
+        "py_artn_cutoff", species=sorted(set(system.types))
+    ).result()
+    return build_defect_volumes(
+        positions,
+        system.cell,
+        system.pbc,
+        np.asarray(environment.noncrystal_ids, dtype=int),
+        mode=es.defect_volume_mode,
+        radius=radius,
+        margin=es.defect_volume_margin,
+        cutoff=cutoff,
+        component_radius=config.atomicenvironment.rnei,
+        frozen=frozen,
+    )
 
 
 @dataclass(frozen=True, eq=False)
@@ -25,7 +77,8 @@ class SearchRequest:
 
     Positions are (N, 3), the cell (3, 3), types (N,) and pbc (3,). The facade
     sets `seed`, the search's task seed, for every request, and `movable` (atom
-    indices) when the strategy uses them.
+    indices) when the strategy uses them. Sites in the same group share their
+    read-only `defect_selection`.
     """
 
     central_atom: int
@@ -35,6 +88,7 @@ class SearchRequest:
     pbc: np.ndarray
     seed: Optional[int] = None
     movable: Optional[np.ndarray] = None
+    defect_selection: DefectSelection | None = None
 
 
 class EventSearch:
@@ -50,7 +104,7 @@ class EventSearch:
         self.system: Optional[System] = None
         self.results: Optional[list[Result[EventSearchOutput, ErrorInfo]]] = None
 
-    def execute(
+    def execute(  # noqa: PLR0913
         self,
         central_atom_research_list: list[int],
         system: System,
@@ -58,6 +112,8 @@ class EventSearch:
         loggers: LogKMC,
         *,
         rng: np.random.Generator,
+        defect_volumes: DefectVolumes | None = None,
+        supplemental_seeds: tuple[int, ...] = (),
     ) -> None:
         """Execute an event search for each central atom in the central_atom_research_list list.
 
@@ -75,9 +131,21 @@ class EventSearch:
             The KMC simulation loggers.
         rng : np.random.Generator
             The step's generator: each search gets one task seed drawn from
-            it (:func:`pykmc.rng.draw_seed`), whatever the strategy.
+            it (:func:`pykmc.rng.draw_seed`), whatever the strategy, except
+            the requests that carry `supplemental_seeds`.
+        defect_volumes : DefectVolumes, optional
+            Shared selections for this relaxed state. A site outside every
+            component uses its own movable sphere.
+        supplemental_seeds : tuple[int, ...]
+            Seeds for the final requests added by the scaled budget. Only
+            the preceding requests draw from `rng`, so its state afterwards
+            does not depend on the budget.
 
         """
+        if self._strategy.requires_defect_volumes and defect_volumes is None:
+            raise ValueError(
+                "A whole-defect search needs the relaxed state's defect volumes"
+            )
         cell = system.cell.copy()
         results = []
         loggers.info(
@@ -89,18 +157,32 @@ class EventSearch:
         # Seeds are drawn here, on rank 0 and in request order, so they do not
         # depend on how many workers run the searches or in which order they end,
         # and every strategy draws as many as pyKMC 1.0's pARTn search does.
-        requests = [
-            SearchRequest(
-                central_atom=atom,
-                positions=system.positions.copy(),
-                cell=cell.copy(),
-                types=system.types.copy(),
-                pbc=np.array(system.pbc, dtype=bool),
-                seed=draw_seed(rng),
-                movable=self._strategy.movable_atoms(atom, system),
+        requests = []
+        legacy_count = len(central_atom_research_list) - len(supplemental_seeds)
+        if legacy_count < 0:
+            raise ValueError("More supplemental seeds than search requests")
+        for i, atom in enumerate(central_atom_research_list):
+            selection = (
+                defect_volumes.for_site(atom) if defect_volumes is not None else None
             )
-            for atom in central_atom_research_list
-        ]
+            if i < legacy_count:
+                seed = draw_seed(rng)
+            else:
+                seed = supplemental_seeds[i - legacy_count]
+            requests.append(
+                SearchRequest(
+                    central_atom=atom,
+                    positions=system.positions.copy(),
+                    cell=cell.copy(),
+                    types=system.types.copy(),
+                    pbc=np.array(system.pbc, dtype=bool),
+                    seed=seed,
+                    movable=selection.movable
+                    if selection is not None
+                    else self._strategy.movable_atoms(atom, system),
+                    defect_selection=selection,
+                )
+            )
         futures = self._strategy.submit(requests, manager)
         for f in futures:
             results.append(f.result())

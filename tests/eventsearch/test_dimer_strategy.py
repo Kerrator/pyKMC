@@ -12,6 +12,7 @@ import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -24,6 +25,7 @@ from pykmc.eventsearch.strategies.dimer import DimerStrategy, dimer_search_resul
 from pykmc.eventsearch.strategies.partn import PartnStrategy
 from pykmc.initializer import Initializer
 from pykmc.kmc import KMC
+from pykmc.region.defect_volume import build_defect_volumes
 from pykmc.result import SEARCH_DETAIL_FIELDS, ErrorType
 from pykmc.rng import draw_seed, step_rng
 from pykmc.search_rules import move_atom
@@ -68,44 +70,25 @@ def _raw(
     saddle: np.ndarray | None = None,
     min2: np.ndarray | None = None,
 ) -> DimerResult:
-    if not success:
-        return DimerResult(
-            success=False,
-            reason=reason,
-            saddle_positions=None,
-            min1_positions=None,
-            min2_positions=None,
-            e_start=-10.0,
-            e_saddle=None,
-            e_min1=None,
-            e_min2=None,
-            delr1=None,
-            delr2=None,
-            curvature=None,
-            mode=None,
-            force_calls_saddle=40,
-            force_calls_total=40,
-            seed=seed,
-        )
     min1 = positions.copy() if min1 is None else min1
     saddle = positions + 0.1 if saddle is None else saddle
     min2 = positions + 0.2 if min2 is None else min2
     return DimerResult(
-        success=True,
-        reason=None,
-        saddle_positions=saddle,
-        min1_positions=min1,
-        min2_positions=min2,
+        success=success,
+        reason=reason,
+        saddle_positions=saddle if success else None,
+        min1_positions=min1 if success else None,
+        min2_positions=min2 if success else None,
         e_start=-10.0,
-        e_saddle=-9.4,
-        e_min1=-10.0,
-        e_min2=-9.8,
-        delr1=delr1,
-        delr2=delr2,
-        curvature=-2.0,
-        mode=np.zeros_like(positions),
-        force_calls_saddle=100,
-        force_calls_total=150,
+        e_saddle=-9.4 if success else None,
+        e_min1=-10.0 if success else None,
+        e_min2=-9.8 if success else None,
+        delr1=delr1 if success else None,
+        delr2=delr2 if success else None,
+        curvature=-2.0 if success else None,
+        mode=np.zeros_like(positions) if success else None,
+        force_calls_saddle=100 if success else 40,
+        force_calls_total=150 if success else 40,
         seed=seed,
     )
 
@@ -169,19 +152,16 @@ class PoolManager:
 
 
 def test_dimer_supplies_its_engine_extension_and_partn_none(tmp_path: Path) -> None:
-    dimer = EventSearch.create("dimer", config=Config.from_ini_file(_input(tmp_path)))
+    config = Config.from_ini_file(_input(tmp_path))
+    dimer = EventSearch.create("dimer", config=config)
     partn = EventSearch.create("partn", config=Config.from_ini_file(str(INPUT)))
 
     assert isinstance(dimer._strategy, DimerStrategy)
+    assert config.dimer is not None
+    assert dimer._strategy.options == config.dimer.model_dump()
     assert dimer.engine_extensions == [DimerSearchExtension]
     assert isinstance(partn._strategy, PartnStrategy)
     assert partn.engine_extensions == []
-
-
-def test_dimer_options_are_the_dimer_section(tmp_path: Path) -> None:
-    config = Config.from_ini_file(_input(tmp_path))
-
-    assert DimerStrategy(config).options == config.dimer.model_dump()
 
 
 # ---------------------------------------------------------------- requests
@@ -324,6 +304,67 @@ def test_frozen_atoms_from_the_input_file(tmp_path: Path) -> None:
     assert movable.tolist() == [0, 2, 4]
 
 
+@pytest.mark.parametrize("angles, margin", [(False, 4.0), (True, 0.0)])
+def test_union_dispatch_keeps_angle_histories_on_one_surface(
+    angles: bool, margin: float
+) -> None:
+    """Only launches in the same union group share an angle history.
+
+    Gap: the examples have no fallback sphere with the same movable IDs
+    as a union group and no interleaved groups with active_volume off.
+    """
+    data = Config.from_ini_file(str(INPUT)).model_dump(exclude_unset=True)
+    data["eventsearch"].update(style="dimer", defect_volume_mode="union", rmov=1.1)
+    if angles:
+        data["eventsearch"]["defect_volume_margin"] = margin
+    data["dimer"] = dict(start_radius=0.7, local_system=True, angle_check=angles)
+    config = Config.model_validate(data)
+    assert config.eventsearch.refine_style == "py_artn"
+    system = _system(np.array([[x, 5, 5] for x in (1, 15, 2, 1.5)]))
+    system.cell *= 4
+    volumes = build_defect_volumes(
+        system.positions,
+        system.cell,
+        PBC,
+        [0, 1, 2],
+        radius=1.1,
+        margin=margin,
+        cutoff=2,
+        component_radius=2.8,
+    )
+    batches = []
+
+    def submit(op: str, **job: Any) -> Future:
+        starts = job["starts"] if angles else [(job["central_atom"], job["seed"])]
+        sites = tuple(site for site, _ in starts)
+        batches.append(sites)
+        options = job["options"]
+        assert options.get("defect_selection") is volumes.for_site(sites[0])
+        assert options["defect_volume_margin"] == pytest.approx(margin)
+        assert options["start_radius"] == pytest.approx(0.7)
+        assert job["movable"].tolist() == ([1] if sites[0] == 1 else [0, 2, 3])
+        rows = [_raw(system.positions, seed=seed) for _, seed in starts]
+        result = Future()
+        result.set_result(rows if angles else rows[0])
+        return result
+
+    search = EventSearch.create("dimer", config=config)
+    sites = [0, 1, 2, 3]
+    manager: Any = SimpleNamespace(submit=submit)
+    search.execute(
+        sites,
+        system,
+        manager,
+        StubLoggers(),
+        rng=np.random.default_rng(0),
+        defect_volumes=volumes,
+    )
+    assert sorted(batches) == (
+        [(0, 2), (1,), (3,)] if angles else [(i,) for i in sites]
+    )
+    assert [r.central_atom_index for r in search.get_successes_results()] == sites
+
+
 # ---------------------------------------------------------------- seeds
 
 
@@ -349,17 +390,16 @@ def test_one_control_seed_gives_the_same_seeds_for_any_completion_order(
     n = len(CENTRAL)
     orders = [list(range(n)), list(reversed(range(n))), [5, 2, 7, 0, 3, 6, 1, 4]]
 
-    runs = []
-    for order in orders:
-        manager = OrderedManager(n, order)
-        _seeds_through_kmc(path, manager, CENTRAL)
-        runs.append([kw["seed"] for _, kw in manager.calls])
-
-    assert runs[0] == runs[1] == runs[2]
     # The i-th request gets the i-th task seed of the step's generator.
     rng = step_rng(20261116, 1)
-    assert runs[0] == [draw_seed(rng) for _ in range(n)]
-    assert len(set(runs[0])) == n  # a seed per search, repeats of an atom included
+    expected = [draw_seed(rng) for _ in CENTRAL]
+    assert len(set(expected)) == n  # a seed per search, repeats of an atom included
+    for order in orders:
+        manager = OrderedManager(n, order)
+        results = _seeds_through_kmc(path, manager, CENTRAL)
+        assert [kw["seed"] for _, kw in manager.calls] == expected
+        assert [r.ok_value().central_atom_index for r in results] == CENTRAL
+        assert [r.ok_value().seed for r in results] == expected
 
 
 def test_one_control_seed_gives_the_same_seeds_for_any_worker_count(
@@ -367,16 +407,13 @@ def test_one_control_seed_gives_the_same_seeds_for_any_worker_count(
 ) -> None:
     path = _input(tmp_path, extra_control="seed = 20261116\n")
 
-    per_count = {}
+    rng = step_rng(20261116, 1)
+    expected = [draw_seed(rng) for _ in CENTRAL]
     for n_workers, delay_seed in ((1, 0), (2, 1), (4, 2), (8, 3)):
         manager = PoolManager(n_workers, delay_seed)
         results = _seeds_through_kmc(path, manager, CENTRAL)
         assert all(r.is_ok() for r in results)
-        per_count[n_workers] = [manager.seen[i] for i in range(len(CENTRAL))]
-
-    assert per_count[1] == per_count[2] == per_count[4] == per_count[8]
-    rng = step_rng(20261116, 1)
-    assert per_count[1] == [draw_seed(rng) for _ in CENTRAL]
+        assert [manager.seen[i] for i in range(len(CENTRAL))] == expected
 
 
 def test_another_control_seed_gives_other_seeds(tmp_path: Path) -> None:
@@ -615,21 +652,6 @@ def test_the_dimer_mode_points_from_the_oriented_initial_minimum() -> None:
     out = dimer_search_result(raw, _request(), 0.5).ok_value()
 
     assert np.array_equal(out.mode, -mode)
-
-
-def test_results_come_back_in_request_order() -> None:
-    config = _av_config(rmov=None)
-    n = 4
-    manager = OrderedManager(n, [3, 1, 0, 2])
-    requests = [
-        SearchRequest(i, POSITIONS, CELL, np.array(["Ni"] * 5), PBC, 100 + i, None)
-        for i in range(n)
-    ]
-
-    futures = DimerStrategy(config).submit(requests, manager)
-
-    assert [f.result().ok_value().central_atom_index for f in futures] == [0, 1, 2, 3]
-    assert [kw["seed"] for _, kw in manager.calls] == [100, 101, 102, 103]
 
 
 def test_an_error_raised_by_the_op_is_raised_not_turned_into_a_failure() -> None:

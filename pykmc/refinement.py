@@ -14,7 +14,11 @@ from .atomic_environment import AtomicEnvironment, frozen_atom_indices
 from .manager import Manager
 from .rng import draw_seed
 from .py_artn import RefineResult
-from .eventsearch.strategies.py_artn import py_artn_refine_options
+from .eventsearch import state_defect_volumes
+from .eventsearch.strategies.py_artn import (
+    py_artn_force_options,
+    py_artn_refine_options,
+)
 from .eventsearch.strategies.dimer import _then, movable_atom_indices
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Optional
@@ -30,6 +34,7 @@ import concurrent.futures
 if TYPE_CHECKING:
     from .adaptive_cache import AdaptiveCache, AdaptiveTrial
     from .event_cache import EventCache, Hit, Sphere
+    from .region.defect_volume import DefectSelection, DefectVolumes
 
 # Spawn key of the refinement seeds' child of the [Control] seed.
 
@@ -129,6 +134,24 @@ def map_reference_event(
     return onto_site(initial.copy()), finals
 
 
+def refinement_atoms(
+    config: Config,
+    system: System | SimpleNamespace,
+    site: int,
+    volumes: "DefectVolumes | None",
+) -> "tuple[np.ndarray, DefectSelection | None]":
+    """Resolve the movable atoms on a site's minimum before mapping a saddle."""
+    if volumes is not None:
+        selection = volumes.for_site(site)
+        if selection is not None:
+            return selection.movable, selection
+    elif getattr(config.eventsearch, "defect_volume_mode", "off") != "off":
+        raise ValueError(
+            "Whole-defect refinement needs the relaxed state's defect volumes"
+        )
+    return movable_atom_indices(config, site, system), None
+
+
 def submit_py_artn_refine(
     manager: Manager,
     config: Config,
@@ -142,6 +165,7 @@ def submit_py_artn_refine(
     saddle_positions: np.ndarray,
     *,
     adaptive: "AdaptiveTrial | None" = None,
+    defect_volumes: "DefectVolumes | None" = None,
 ) -> concurrent.futures.Future:
     """Submit one `py_artn_refine` operation and return its future `Result`.
 
@@ -155,6 +179,10 @@ def submit_py_artn_refine(
     it pre-relaxes within `rmov`. `py_artn_force_backend = rust` and a
     `py_artn_force_predictor` other than exact are passed on to the worker.
 
+    With `defect_volumes`, the mapped event takes the volume of the destination
+    site `central_atom_idx` in this relaxed state. Neither the original launch
+    site nor the trial saddle determines the movable set.
+
     `positions` is the full-system minimum, (N, 3); `saddle_idx` are the rcut
     atoms and `saddle_positions` their reference saddle after symmetry and PSR.
     The future resolves to ``Ok(EventRefinementOutput)`` whose ``E_saddle`` is
@@ -164,27 +192,26 @@ def submit_py_artn_refine(
     """
     pbc = np.broadcast_to(np.asarray(pbc, dtype=bool), (3,)).copy()
     system = SimpleNamespace(positions=positions, cell=cell, pbc=pbc, types=types)
-    movable = movable_atom_indices(config, central_atom_idx, system)
+    movable, selection = refinement_atoms(
+        config, system, central_atom_idx, defect_volumes
+    )
     seeds = draw_refine_seeds(rng, config)
     options = py_artn_refine_options(config.partn)
-    if getattr(config.eventsearch, "py_artn_force_backend", "lammps") == "rust":
-        options["force_backend"] = "rust"
-    predictor = getattr(config.eventsearch, "py_artn_force_predictor", "exact")
-    if predictor != "exact":
-        options["force_predictor"] = predictor
+    options.update(py_artn_force_options(config, selection))
     relax_radius = None
-    if config.eventsearch.active_volume:
-        av = config.eventsearch
-        if config.py_artn_force_region == "av":
-            options["av_radii"] = (av.rmov, av.rbuff)
-            if av.py_artn_hold_buffer:
-                options["av_hold_buffer"] = True
-            if config.frozen_atoms is not None:
-                options["av_frozen"] = frozen_atom_indices(
-                    config.frozen_atoms, positions, types
-                )
-        else:
-            relax_radius = av.rmov
+    if defect_volumes is not None and selection is None:
+        # A per-site fallback uses full forces. The pre-relaxation holds all
+        # non-movable positions, so keep them at the original minimum.
+        held = ~np.isin(saddle_idx, movable)
+        saddle_positions = np.array(saddle_positions, copy=True)
+        saddle_positions[held] = positions[np.asarray(saddle_idx)[held]]
+    elif "av_radii" in options:
+        if config.frozen_atoms is not None:
+            options["av_frozen"] = frozen_atom_indices(
+                config.frozen_atoms, positions, types
+            )
+    elif defect_volumes is None and config.eventsearch.active_volume:
+        relax_radius = config.eventsearch.rmov
     request = dict(
         positions=positions,
         types=types,
@@ -289,6 +316,8 @@ class Refinement:
     rng : np.random.Generator, optional
         Generator used to draw the seed of each refinement. A fresh unseeded
         one is used if None.
+    defect_volumes : DefectVolumes, optional
+        The relaxed state's shared search selections.
 
     """
 
@@ -302,6 +331,7 @@ class Refinement:
         manager: Manager,
         event_cache: "EventCache | AdaptiveCache | None" = None,
         rng: np.random.Generator | None = None,
+        defect_volumes: "DefectVolumes | None" = None,
     ) -> None:
         self.config = config
         self.loggers = loggers
@@ -322,6 +352,14 @@ class Refinement:
         self._searched: dict[int, list[SimpleNamespace]] = {}
         # With [frozen_atoms]: the step's frozen atoms
         self._frozen: Optional[np.ndarray] = None
+        self.defect_volumes = defect_volumes
+        if (
+            defect_volumes is None
+            and getattr(config.eventsearch, "defect_volume_mode", "off") != "off"
+        ):
+            self.defect_volumes = state_defect_volumes(
+                config, system, atomic_environment, manager
+            )
 
     def execute(
         self,
@@ -816,6 +854,16 @@ class Refinement:
             current_positions = (
                 self.system.positions.copy()
             )  # save to restore system after
+            held = None
+            if self.defect_volumes is not None:
+                # Resolve on the destination minimum before any symmetry copy
+                # temporarily installs its saddle on the system.
+                movable, _ = refinement_atoms(
+                    self.config, self.system, at_idx, self.defect_volumes
+                )
+                held = ~np.isin(neighbor_list, movable)
+            elif self._frozen is not None:
+                held = np.isin(neighbor_list, self._frozen)
 
             for copy, (sym_matrix, perm_matrix) in enumerate(
                 zip(dfevent.at["sym_matrix"], dfevent.at["sym_perm"], strict=False)
@@ -854,8 +902,7 @@ class Refinement:
                 # refiner starts from and in the final positions the event is
                 # executed toward. The cache keeps the reference's displacements.
                 held_saddle, held_final = new_positions_saddle, new_positions_final
-                if self._frozen is not None:
-                    held = np.isin(neighbors, self._frozen)
+                if held is not None:
                     frozen_now = current_positions[np.asarray(neighbors)[held]]
                     held_saddle = new_positions_saddle.copy()
                     held_final = new_positions_final.copy()
@@ -953,6 +1000,7 @@ class Refinement:
                             neighbors.copy(),
                             self.system.positions.copy()[neighbors.copy()],
                             adaptive=adaptive,
+                            defect_volumes=self.defect_volumes,
                         )
                     elif self.config.eventsearch.active_volume:
                         # add a job to manager queue

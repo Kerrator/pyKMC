@@ -21,25 +21,37 @@ from ..py_artn import py_artn_search as run_py_artn
 from ..config import (
     search_pair_style,
     supports_neighbor_reuse,
+    validate_dimer_eam_style,
     validate_dimer_neighbor_reuse,
 )
-from ..dimer import DimerResult, SearchStart, _minimum_image
+from ..dimer import DimerResult, SearchStart, _minimum_image, _wrap
 from ..search_rules import map_to_full_system
+from ..system import System
 from ..utils.geometry import minimum_image
 from .base import EngineExtension
-from .dimer_forces import _NEIGHBOR_SKIN, configure_neighbor_reuse
+from .defect_forces import DefectForces
+from .dimer_forces import (
+    _NEIGHBOR_SKIN,
+    configure_neighbor_reuse,
+    dimer_force_query,
+)
 from .dimer_search import DimerSearchExtension, _movable_mask
 
 if TYPE_CHECKING:
+    from ..region.defect_volume import DefectSelection
     from .lammps import LammpsEngine
 
 __all__ = ["PyArtnSearchExtension", "with_refiner"]
 
 
 def _set_outer_start(
-    start: np.ndarray, held: np.ndarray, outer_start: tuple[np.ndarray, np.ndarray]
+    start: np.ndarray,
+    held: np.ndarray,
+    outer_start: Optional[tuple[np.ndarray, np.ndarray]],
 ) -> None:
     """Set additional starting coordinates without changing the pre-relaxation mask."""
+    if outer_start is None:
+        return
     atoms, coordinates = map(np.asarray, outer_start)
     if (
         atoms.ndim != 1
@@ -77,6 +89,75 @@ class PyArtnSearchExtension(DimerSearchExtension):
     Only the leader returns a result. Other ranks return None.
     """
 
+    def py_artn_cutoff(self, species: list[str]) -> Optional[float]:
+        """Read the EAM cutoff bound once per species list on the worker leader."""
+        comm = self.engine.comm
+        if comm is not None and comm.Get_rank() != 0:
+            return None
+        validate_dimer_eam_style(search_pair_style(self.engine.config), "defect volume")
+        key = tuple(sorted(set(species)))
+        if self._force_cutoff is not None and self._force_cutoff[0] == key:
+            return self._force_cutoff[1]
+        try:
+            return self._local_instance(key)[1]
+        except BaseException:
+            self._drop_dedicated_engine()
+            raise
+
+    @contextmanager
+    def _defect_forces(
+        self,
+        selection: DefectSelection,
+        system: System,
+        central_atom: int,
+        *,
+        full: bool = False,
+        reuse: bool = True,
+    ) -> Iterator[DefectForces]:
+        """Keep one fixed background for all force probes of this request.
+
+        Use the original cell and periodic axes even on a crop. Keep all
+        atoms when the Python ARTn crop would save less than ten percent.
+        """
+        if not all(isinstance(v, (bool, np.bool_)) for v in (full, reuse)):
+            raise ValueError("defect_full and reuse_neighbor_list must be boolean")
+        validate_dimer_eam_style(search_pair_style(self.engine.config), "defect volume")
+        positions = np.asarray(system.positions, dtype=float)
+        lattice = np.asarray(system.cell, dtype=float)
+        pbc = np.broadcast_to(np.asarray(system.pbc, dtype=bool), (3,))
+        types = np.asarray(system.types)
+        species = tuple(sorted({str(t) for t in types}))
+        ids = selection.atom_map
+        if full or len(ids) > 0.9 * len(positions):
+            ids = np.arange(len(positions))
+        try:
+            engine, cutoff = self._local_instance(species)
+            if not selection.cutoff >= cutoff:
+                raise ValueError("Defect volume needs the search engine's full cutoff")
+            engine.initialize_system(
+                types[ids],
+                _wrap(positions[ids], lattice, pbc),
+                Cell(lattice),
+                pbc,
+                species=list(species),
+            )
+            engine.initialize_potential()
+            if reuse:
+                configure_neighbor_reuse(engine)
+            yield DefectForces(
+                selection,
+                positions,
+                lattice,
+                pbc,
+                central_atom,
+                ids,
+                self._instance_masses(),
+                dimer_force_query(engine, Cell(lattice), pbc, reuse),
+            )
+        except BaseException:
+            self._drop_dedicated_engine()
+            raise
+
     def py_artn_search(
         self,
         positions: np.ndarray,
@@ -103,8 +184,24 @@ class PyArtnSearchExtension(DimerSearchExtension):
         full-system indices that stay fixed even in the buffer. Rust requires
         periodic input on all axes. Energies are for the active volume.
         Atoms outside it retain their positions and have zero mode.
+
+        ``defect_selection`` fixes the mobile rows and excursion surface.
+        Its CPU EAM evaluator retains two cutoffs of fixed shell, or all
+        atoms for ``defect_full``. Compare energies within one calculation.
         """
         search_options = dict(options or {})
+        if "defect_selection" in search_options:
+            if self.engine.comm is not None and self.engine.comm.Get_rank() != 0:
+                return None
+            selection = _defect_options(search_options, movable)
+            with self._defect_forces(
+                selection,
+                System(np.asarray(types), positions, np.asarray(cell), np.asarray(pbc)),
+                central_atom,
+                full=search_options.pop("defect_full", False),
+                reuse=search_options.pop("reuse_neighbor_list", True),
+            ) as forces:
+                return forces.search(seed, search_options)
         rust = self._use_rust(search_options)
         av_radii = search_options.pop("av_radii", None)
         av_frozen = search_options.pop("av_frozen", None)
@@ -196,6 +293,11 @@ class PyArtnSearchExtension(DimerSearchExtension):
         even when Rust supplies the saddle energy. Positions outside the
         volume stay at the input minimum.
 
+        With ``defect_selection``, guarded FIRE relaxes only unsupplied mobile
+        rows. It uses the force tolerance and work limits in ``frz_min``.
+        The relative energy tolerance depends on the crop and is ignored.
+        ARTn must converge even if pre-relaxation reaches its work limit.
+
         Use the worker options of :meth:`py_artn_search` and one seed per
         attempt. The first saddle strictly within ``delr_sad_thr`` Å of the
         pre-relaxed start wins. The result includes pre-relaxation iterations.
@@ -204,6 +306,26 @@ class PyArtnSearchExtension(DimerSearchExtension):
         only on a single-rank full-system LAMMPS worker.
         """
         refine_options = dict(options or {})
+        if "defect_selection" in refine_options:
+            if self.engine.comm is not None and self.engine.comm.Get_rank() != 0:
+                return None
+            selection = _defect_options(
+                refine_options, movable, outer_start, relax_radius
+            )
+            with self._defect_forces(
+                selection,
+                System(np.asarray(types), positions, np.asarray(cell), np.asarray(pbc)),
+                central_atom,
+                full=refine_options.pop("defect_full", False),
+                reuse=refine_options.pop("reuse_neighbor_list", True),
+            ) as forces:
+                return forces.refine(
+                    (saddle_idx, saddle_positions),
+                    seeds,
+                    delr_sad_thr,
+                    self.engine.config.frz_min,
+                    refine_options,
+                )
         rust = self._use_rust(refine_options)
         av_radii = refine_options.pop("av_radii", None)
         av_frozen = refine_options.pop("av_frozen", None)
@@ -254,8 +376,7 @@ class PyArtnSearchExtension(DimerSearchExtension):
             far = np.flatnonzero(np.linalg.norm(offsets, axis=1) > relax_radius)
             held = np.union1d(held, far)
 
-        if outer_start is not None:
-            _set_outer_start(start, held, outer_start)
+        _set_outer_start(start, held, outer_start)
         # The pre-relaxation, on every rank of the worker's own engine.
         worker = cast("LammpsEngine", self.engine)
         worker.set_positions(positions=start)
@@ -585,6 +706,23 @@ class PyArtnSearchExtension(DimerSearchExtension):
         types = np.array(lmp.gather_atoms("type", 0, 1), dtype=int)
         per_type = lmp.numpy.extract_atom("mass")
         return np.asarray(per_type, dtype=float)[types]
+
+
+def _defect_options(
+    options: dict[str, Any],
+    movable: list[int] | np.ndarray,
+    outer_start: Optional[tuple[np.ndarray, np.ndarray]] = None,
+    relax_radius: Optional[float] = None,
+) -> DefectSelection:
+    """Validate the selection accompanying a direct worker call."""
+    if outer_start is not None or relax_radius is not None:
+        raise ValueError("Defect refinement requires its own relaxation region")
+    selection = options.pop("defect_selection")
+    if not np.array_equal(selection.movable, movable):
+        raise ValueError("Movable IDs differ from the defect selection")
+    if _force_backend(options) != "lammps" or "av_radii" in options:
+        raise ValueError("Defect volumes require the dedicated LAMMPS force path")
+    return selection
 
 
 def _force_backend(options: dict[str, Any]) -> str:

@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Optional
 from pydantic import BaseModel, Field, model_validator, ValidationError, field_validator
 import configparser
+import math
 import shlex
 import sys
 from typing import Any, Literal
@@ -217,9 +218,10 @@ class EventSearchConfig(BaseModel):
     )
     refine_style: Literal["partn", "py_artn"] = Field(
         default="partn",
-        description="Event refiner for any search style. Defaults to 'py_artn' when the "
-        "active volume is enabled and the search instance requests a Kokkos GPU "
-        "and can minimize under KOKKOS ([Lammps] min_style = cg with -sf kk), "
+        description="Event refiner for any search style. Defaults to 'py_artn' with "
+        "a whole-defect volume, or when the active volume is enabled and the "
+        "search instance requests a Kokkos GPU and can minimize under KOKKOS "
+        "([Lammps] min_style = cg with -sf kk), "
         "and to 'partn' otherwise. Both use the [pARTn] r_* parameters. Python ARTn "
         "stops at the saddle and seeds its first attempt with the refinement's seed "
         "drawn from the step's generator ([Control] seed), and each retry with the "
@@ -228,6 +230,26 @@ class EventSearchConfig(BaseModel):
     nsearch: int = Field(
         ...,
         description="Number of event searches to perform per unique atomic environment.",
+    )
+    search_budget: Literal["legacy", "scaled"] = Field(
+        default="legacy",
+        description="With 'legacy', draw nsearch sites per new environment. "
+        "With 'scaled', keep those requests and seeds, then supplement physical "
+        "defect components containing eligible new sites. Requires an enabled "
+        "defect volume, C_ref and B_max.",
+    )
+    C_ref: Optional[int] = Field(
+        default=None,
+        gt=0,
+        description="Reference number of defect centres for the scaled budget. "
+        "The target grows as nsearch times the square root of the centre count "
+        "divided by C_ref, rounded up and never below nsearch before the cap.",
+    )
+    B_max: Optional[int] = Field(
+        default=None,
+        gt=0,
+        description="Cap on the scaled target per physical component. Legacy "
+        "searches are always retained, even when their count exceeds this cap.",
     )
     emax_event: float = Field(
         default=5.0,
@@ -266,39 +288,69 @@ class EventSearchConfig(BaseModel):
 
     active_volume: bool = Field(
         default=False,
-        description="Run event searches and refinements in an active volume around the "
-        "central atom instead of the full system. When True, `rmov` and `rbuff` are required.",
+        description="Run event searches and refinements in a sphere around the "
+        "central atom. Requires `rmov` and `rbuff` unless `defect_volume_mode` overrides it.",
     )
 
     rmov: Optional[float] = Field(
         default=None,
         gt=0.0,
         description="Active volume: radius (in Angstrom) of the movable atoms around the central atom. "
-        "Required when `active_volume` is True, ignored otherwise.",
+        "Also the default defect volume radius and the fallback radius outside a defect.",
     )
 
     rbuff: Optional[float] = Field(
         default=None,
         gt=0.0,
         description="Active volume: thickness (in Angstrom) of the fixed buffer around the movable atoms. "
-        "The active volume radius is `rmov + rbuff`. Required when `active_volume` is True, ignored otherwise.",
+        "The active volume radius is `rmov + rbuff`. Only used for a per-atom active "
+        "volume with `defect_volume_mode = off`.",
+    )
+
+    defect_volume_mode: Literal["off", "union", "centred", "shaped"] = Field(
+        default="off",
+        description="Share a fixed movable set for Python ARTn or a local Dimer search "
+        "and Python ARTn refinement. Use 'union' for balls around sites labelled "
+        "noncrystalline before `neighbors_add`, "
+        "'centred' for a circumscribing sphere, or 'shaped' for a PCA disc or capsule. "
+        "An ambiguous fit falls back to 'union'. Enabled modes override `active_volume` "
+        "and require exact CPU LAMMPS EAM forces. Dimer searches require "
+        "`[Dimer] local_system = True`.",
+    )
+    defect_volume_radius: Optional[float] = Field(
+        default=None,
+        gt=0,
+        allow_inf_nan=False,
+        description="Outward offset in Angstrom from the fitted defect or sites. Defaults to "
+        "`rmov`. If only this radius is given it also sets the per-atom fallback "
+        "outside defect components. Launch settings remain independent.",
+    )
+    defect_volume_margin: float = Field(
+        default=4.0,
+        ge=0,
+        allow_inf_nan=False,
+        description="Allowed excursion in Angstrom beyond the movable boundary. "
+        "The retained shell extends two force cutoffs beyond this margin.",
     )
 
     py_artn_forces: Optional[Literal["full", "av"]] = Field(
         default=None,
-        description="Force region for Python ARTn searches and refinements when the "
-        "active volume is enabled. 'full' uses the full system with atoms beyond "
+        description="With a whole-defect volume, 'full' keeps the selected "
+        "movable set and evaluates full-cell forces. 'av' or omission selects "
+        "the fixed-shell crop when useful. With a per-atom active volume, "
+        "'full' uses the full system with atoms beyond "
         "`rmov` held fixed. 'av' uses pARTn's active volume, which contains the "
         "atoms within `rmov + rbuff` and applies zero force to the buffer beyond `rmov`. "
         "When omitted (None), both use 'av' on a Kokkos GPU search instance that "
         "can minimize under KOKKOS ([Lammps] min_style = cg with -sf kk) and "
         "'full' otherwise. 'av' needs an orthogonal cell with its edges along "
-        "x, y and z.",
+        "x, y and z in this per-atom mode.",
     )
 
     py_artn_hold_buffer: bool = Field(
         default=False,
-        description="With Python ARTn on the active volume (`py_artn_forces = av`): keep the buffer "
+        description="Whole-defect modes always hold the shell fixed. With Python ARTn on a per-atom "
+        "active volume (`py_artn_forces = av`), keep the buffer "
         "(beyond `rmov`) out of the atoms the search moves, as pARTn's own buffer is with if_pos = 0. "
         "False moves it as pARTn's fix artn does: the random first Lanczos vector and the eigenvector "
         "pushes then displace buffer atoms that no force moves back, which can shift the start, saddle "
@@ -348,9 +400,28 @@ class EventSearchConfig(BaseModel):
     )
 
     @model_validator(mode="after")
+    def check_search_budget(self) -> "EventSearchConfig":
+        """Scale only on physical components with explicit calibration."""
+        if self.search_budget == "scaled":
+            if self.C_ref is None or self.B_max is None:
+                raise ValueError("search_budget = scaled requires C_ref and B_max")
+            if self.defect_volume_mode == "off":
+                raise ValueError(
+                    "search_budget = scaled requires an enabled defect_volume_mode"
+                )
+        return self
+
+    @model_validator(mode="after")
     def check_active_volume_radii(self) -> "EventSearchConfig":
-        """Ensure ``rmov`` and ``rbuff`` are set when ``active_volume`` is True."""
-        if self.active_volume:
+        """Check the radii required by the selected volume."""
+        if self.defect_volume_mode != "off":
+            if self.rmov is None and self.defect_volume_radius is None:
+                raise ValueError(
+                    "An enabled defect_volume_mode needs defect_volume_radius or rmov"
+                )
+            if self.rmov is not None and not math.isfinite(self.rmov):
+                raise ValueError("An enabled defect_volume_mode needs finite rmov")
+        elif self.active_volume:
             missing = [
                 name for name in ("rmov", "rbuff") if getattr(self, name) is None
             ]
@@ -374,10 +445,9 @@ _REMOVED_DIMER_KEYS = {
 class DimerConfig(BaseModel):
     """Dimer parameters, used when `[EventSearch] style = dimer`.
 
-    The dimer moves the atoms within `rmov` of the central atom when
-    `[EventSearch] active_volume = True`, and every atom otherwise; atoms in
-    `[frozen_atoms]` never move. The refiner chosen by `refine_style` reads
-    the `[pARTn]` section.
+    The dimer moves the selected defect volume, a sphere of radius `rmov` when
+    `[EventSearch] active_volume = True`, or the whole system. Atoms in
+    `[frozen_atoms]` never move. The refiner reads the `[pARTn]` section.
     """
 
     start: Literal["local", "region"] = Field(
@@ -533,15 +603,12 @@ class DimerConfig(BaseModel):
     )
     local_system: bool = Field(
         default=False,
-        description="Run each dimer search on a local system instead of the full cell: "
-        "the movable atoms and a fixed shell of two force cutoffs plus "
-        "`local_system_margin` around them, cut once per search (once per volume with "
-        "`angle_check`). No full-cell LAMMPS instance is built and no frozen group is "
-        "used. A search in which a movable atom moves more than the margin beyond the "
-        "movable atoms' starting radius around the central atom ends with "
-        "`left_active_volume`. Search energies are relative to the starting minimum "
-        "(0 at the start), not full-cell totals; barriers are unchanged. Supported for "
-        "the native eam/alloy and eam/fs pair styles.",
+        description="Run on movable atoms and a fixed shell extending two force "
+        "cutoffs beyond the allowed excursion, cut once per search or per volume "
+        "with `angle_check`. In whole-defect modes, use the shared "
+        "defect surface and `defect_volume_margin`. Crossing the excursion boundary "
+        "ends the search with `left_active_volume`. Search energies are relative "
+        "to the starting minimum. Supported for native eam/alloy and eam/fs.",
     )
     force_backend: Literal["lammps", "rust"] = Field(
         default="lammps",
@@ -564,7 +631,8 @@ class DimerConfig(BaseModel):
         description="With `local_system`, how far (in Angstrom) a movable atom may move "
         "beyond the movable atoms' starting radius around the central atom before the "
         "search ends with `left_active_volume`. The local system's fixed shell is "
-        "widened by the same amount.",
+        "widened by the same amount. Whole-defect modes use `defect_volume_margin` "
+        "even for a per-site fallback.",
     )
 
     @model_validator(mode="before")
@@ -1103,7 +1171,10 @@ class LammpsConfig(BaseModel):
     )
     frz_min: Optional[str] = Field(
         default="1.0e-6 1.0e-8 10 10",
-        description="Lammps minimize command with frozen core",
+        description="LAMMPS minimize command with frozen core. Whole-defect "
+        "refinement uses guarded FIRE for this short pre-relaxation. It uses the "
+        "force tolerance, iteration limit and evaluation limit, ignoring the "
+        "energy tolerance.",
     )
     verbosity: Optional[int] = Field(
         default=None,
@@ -1866,9 +1937,9 @@ class ExperimentalConfig(BaseModel, extra="forbid"):
     """Opt-in keys of experimental features. All are off unless set true.
 
     Each key is listed in :data:`pykmc.experimental.REGISTRY` with what turning it
-    on requires. An unknown key is refused. The adaptive event cache, HTST and
-    directional selection are experimental too, chosen by their own selectors
-    with no key here (:data:`pykmc.experimental.DOCUMENTED`).
+    on requires. An unknown key is refused. The adaptive event cache, HTST,
+    directional selection and whole-defect volumes are experimental too, chosen
+    by their own selectors with no key here (:data:`pykmc.experimental.DOCUMENTED`).
     """
 
     local_basins: bool = Field(
@@ -1988,6 +2059,8 @@ class Config(BaseModel):
     def py_artn_force_region(self) -> Literal["full", "av"]:
         """Effective force region for Python ARTn searches and refinements."""
         es = self.eventsearch
+        if es.defect_volume_mode != "off":
+            return es.py_artn_forces or "av"
         if not es.active_volume:
             return "full"
         if es.py_artn_forces is not None:
@@ -2077,13 +2150,15 @@ class Config(BaseModel):
             If a required section or parameter is missing based on the validation rules.
 
         """
-        if (
-            "refine_style" not in self.eventsearch.model_fields_set
-            and self.gpu_av_default
+        if "refine_style" not in self.eventsearch.model_fields_set and (
+            self.eventsearch.defect_volume_mode != "off" or self.gpu_av_default
         ):
             self.eventsearch = self.eventsearch.model_copy(
                 update={"refine_style": "py_artn"}
             )
+
+        if self.eventsearch.defect_volume_mode != "off":
+            self._check_defect_volume()
 
         validation_rules = {
             ("control.engine", "lammps"): ["lammps"],
@@ -2171,6 +2246,51 @@ class Config(BaseModel):
                 validate_dimer_eam_style(search_pair_style(self.lammps), "local_system")
         return self
 
+    def _check_defect_volume(self) -> None:
+        es = self.eventsearch
+        if es.style not in ("py_artn", "dimer") or es.refine_style != "py_artn":
+            raise ValueError(
+                "Defect volumes require style = py_artn or dimer "
+                "with refine_style = py_artn"
+            )
+        if es.style == "dimer":
+            if self.dimer is None or not self.dimer.local_system:
+                raise ValueError("Defect volumes require [Dimer] local_system = True")
+            if self.dimer.force_backend != "lammps":
+                raise ValueError(
+                    "Defect volumes require [Dimer] force_backend = lammps"
+                )
+        if self.eventcache.enabled or self.control.recycle:
+            raise ValueError(
+                "An enabled defect_volume_mode requires [EventCache] enabled = False "
+                "and [Control] recycle = False"
+            )
+        from .experimental import enabled
+
+        if enabled(self, "local_basins"):
+            # Local basins hold their own entry volume and refine live exits;
+            # neither has been run with a whole-defect search volume.
+            raise ValueError(
+                "An enabled defect_volume_mode cannot run with "
+                "[Experimental] local_basins"
+            )
+        if (
+            self.control.engine != "lammps"
+            or self.lammps is None
+            or self.lammps.search_uses_kokkos
+            or "gpu" in (self.lammps.cmdargs or []) + (self.lammps.search_cmdargs or [])
+            or es.py_artn_force_backend != "lammps"
+            or es.py_artn_force_predictor != "exact"
+        ):
+            raise ValueError(
+                "An enabled defect_volume_mode needs exact CPU LAMMPS forces"
+            )
+        validate_dimer_eam_style(search_pair_style(self.lammps), "defect_volume_mode")
+        if self.atomicenvironment.rnei <= 0 or not math.isfinite(
+            self.atomicenvironment.rnei
+        ):
+            raise ValueError("An enabled defect_volume_mode needs finite positive rnei")
+
     def _check_adaptive_starts(self) -> None:
         cache, es = self.eventcache, self.eventsearch
         env = self.atomicenvironment
@@ -2256,7 +2376,12 @@ class Config(BaseModel):
         """Check that ``rmov + rbuff`` is larger than ``rcut``."""
         es = self.eventsearch
         rcut = self.atomicenvironment.rcut
-        if es.active_volume and rcut is not None and es.rmov + es.rbuff <= rcut:
+        if (
+            es.defect_volume_mode == "off"
+            and es.active_volume
+            and rcut is not None
+            and es.rmov + es.rbuff <= rcut
+        ):
             raise ValueError(
                 "Active Volume radius (rmov + rbuff) is smaller than cutoff radius. "
                 "Please increase rmov or rbuff, or decrease rcut"

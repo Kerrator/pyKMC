@@ -10,7 +10,9 @@ from pykmc import (
     Config,
     Reconstruction,
 )
+from collections import Counter
 from functools import partial
+from math import ceil, sqrt
 from typing import TYPE_CHECKING
 from .result import (
     Err,
@@ -32,7 +34,7 @@ from ase.io import write
 from ase.io.trajectory import Trajectory
 from ase import Atoms
 from .algorithms import rejection_free
-from .rng import resolve_seed, step_rng
+from .rng import draw_seed, resolve_seed, step_rng
 import sys
 import pandas as pd
 import pickle
@@ -48,7 +50,7 @@ from .info_simulation import (
     info_active_events,
     info_basin_events,
 )
-from .eventsearch import EventSearch
+from .eventsearch import EventSearch, state_defect_volumes
 from .refinement import (
     Refinement,
     is_adaptive_cache,
@@ -74,6 +76,7 @@ if TYPE_CHECKING:
     from .adaptive_cache import AdaptiveCache
     from .direction_selection import Decision
     from .event_cache import EventCache
+    from .region.defect_volume import DefectVolumes
 
 
 # NOTE can maybe reimplment tries if empty catalog
@@ -123,6 +126,8 @@ class KMC:
         self.atomic_environment = None
         self.rate_constant = None
         self.event_search: EventSearch | None = None
+        self._defect_volumes: "DefectVolumes | None" = None
+        self._defect_environment: AtomicEnvironment | None = None
         self.reference_table = None
         self.visited_environments = None
         self.total_energy = None
@@ -262,7 +267,6 @@ class KMC:
         last_step += 1
         if is_adaptive_cache(self.event_cache):
             self.event_cache.step = int(last_step)
-        nsearch = self.config.eventsearch.nsearch
 
         # Build the persistent active event table once, with the recycler
         # plugin (built in __init__) attached.
@@ -302,15 +306,9 @@ class KMC:
                 )
 
             # == FIND NEW GENERIC EVENTS ==
-            ##=>List of atoms(central) on which we gonna perfom an event search
-            central_atom_research_list = self.central_atoms_research(
-                new_environments, nsearch
-            )
-
-            ##=>Perform event search on each atom in central_atom_research_list
-            event_search = self.execute_event_searches(central_atom_research_list)
+            central_atoms, event_search = self.search_new_environments(new_environments)
             event_search_records = self.log_event_searches(
-                central_atom_research_list, event_search.results
+                central_atoms, event_search.results
             )
 
             # == ADD NEW GENERIC EVENTS TO REFERENCE EVENT TABLE ==
@@ -773,6 +771,58 @@ class KMC:
         )
         return new_environments
 
+    def search_new_environments(
+        self, new_environments: list[str]
+    ) -> tuple[list[int], EventSearch]:
+        """Run the legacy requests first, then any scaled supplement in the same batch.
+
+        The legacy sites and their task seeds come from the step generator, as
+        with ``search_budget = legacy``. The supplement's sites and seeds come
+        from the step generator's child stream 1 and draw nothing from it.
+        """
+        es = self.config.eventsearch
+        atoms = self.central_atoms_research(new_environments, es.nsearch)
+        if es.search_budget == "legacy" or not atoms:
+            return atoms, self.execute_event_searches(atoms)
+
+        volumes = self.defect_volumes
+        assert volumes is not None and es.C_ref is not None and es.B_max is not None
+        counts = Counter(atoms)
+        new = set(new_environments)
+        assert self.atomic_environment is not None
+        labels = self.atomic_environment.atomic_environment_list
+        inactive = self._inactive_sites()
+        assert self.rng is not None
+        # Child 0 of the step is the adaptive cache's sampling stream.
+        budget = self.rng.spawn(2)[1]
+        extras = []
+        for component in volumes.components:
+            # A shared label can draw all its legacy sites in a different
+            # component. Eligibility follows the label, not the drawn sites.
+            sites = sorted(i for i in component - inactive if labels[i] in new)
+            if not sites:
+                continue
+            legacy = sum(counts[i] for i in component)
+            # Multiply before dividing to keep perfect squares exact. For
+            # example, ceil(100 * sqrt(121 / 100)) would overcount by one.
+            target = ceil(
+                sqrt(es.nsearch**2 * max(es.C_ref, len(component)) / es.C_ref)
+            )
+            needed = min(es.B_max, target) - legacy
+            if needed > 0:
+                extras.extend(budget.choice(sites, size=needed).tolist())
+        atoms.extend(extras)
+        seeds = tuple(draw_seed(budget) for _ in extras)
+        return atoms, self.execute_event_searches(atoms, supplemental_seeds=seeds)
+
+    def _inactive_sites(self) -> set[int]:
+        """Return sites excluded from both legacy and supplemental searches."""
+        return (
+            set(self.inactive_ae.get_atoms_with_id("in"))
+            if self.inactive_ae is not None
+            else set()
+        )
+
     def central_atoms_research(
         self, new_environments: list[str], nsearch: int
     ) -> list[int]:
@@ -799,11 +849,7 @@ class KMC:
 
         """
         central_atom_research_list = []
-        inactive_set = (
-            set(self.inactive_ae.get_atoms_with_id("in"))
-            if self.inactive_ae is not None
-            else set()
-        )
+        inactive_set = self._inactive_sites()
         # for each atomic environment hash in new_environment
         for env in new_environments:
             # find all index having that hash
@@ -821,8 +867,31 @@ class KMC:
             central_atom_research_list += tmp2
         return central_atom_research_list
 
+    @property
+    def defect_volumes(self) -> "DefectVolumes | None":
+        """Share one selection per group until the next relaxed state.
+
+        Both the initializer and the step loop rebuild AtomicEnvironment at
+        the minimum. Temporary mapped saddles leave this object unchanged.
+        A state with no new searches can still refine stored events.
+        """
+        if getattr(self.config.eventsearch, "defect_volume_mode", "off") == "off":
+            return None
+        if (
+            self._defect_volumes is None
+            or self._defect_environment is not self.atomic_environment
+        ):
+            self._defect_volumes = state_defect_volumes(
+                self.config, self.system, self.atomic_environment, self.manager
+            )
+            self._defect_environment = self.atomic_environment
+        return self._defect_volumes
+
     def execute_event_searches(
-        self, central_atom_research_list: list[int]
+        self,
+        central_atom_research_list: list[int],
+        *,
+        supplemental_seeds: tuple[int, ...] = (),
     ) -> EventSearch:
         """Execute an event search for each atom index in central_atom_research_list.
 
@@ -830,6 +899,8 @@ class KMC:
         ----------
         central_atom_research_list : list[int]
             The list of atom index on which we want to perform and event search.
+        supplemental_seeds : tuple[int, ...]
+            Independent seeds for the supplemental suffix of this batch.
 
         Returns
         -------
@@ -843,6 +914,8 @@ class KMC:
             self.manager,
             self.loggers,
             rng=self.rng,
+            defect_volumes=self.defect_volumes,
+            supplemental_seeds=supplemental_seeds,
         )
         # execute replaces the result list and cell on each call. Keep this
         # batch's references while sharing the configured strategy.
@@ -936,6 +1009,7 @@ class KMC:
             self.manager,
             event_cache=self.event_cache,
             rng=self.rng,
+            defect_volumes=self.defect_volumes,
         )
         # refinement.execute(df_reference_events, self.potential_energy)
         refinement.execute(

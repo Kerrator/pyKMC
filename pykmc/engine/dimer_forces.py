@@ -203,18 +203,13 @@ def local_system_atoms(
     beyond the farthest movable atom. Keep two more force cutoffs for the
     EAM neighbors of each neighbor.
     """
-    from ..region import CoreShellParams, RegionStrategy
     from ..utils.geometry import minimum_image
 
-    _, radii = minimum_image(positions[movable] - centre, cell, pbc)
-    reach = float(np.max(radii, initial=0.0)) + margin
-    region = RegionStrategy.create(
-        "core_shell",
-        config=CoreShellParams(
-            center=centre, core_radius=reach, shell_thickness=2 * cutoff
-        ),
-    )
-    return region.contains(positions, cell, pbc), reach
+    # Reuse the same distances for the reach and the outer cut, including
+    # the zero-reach case of a centre-only start with no excursion margin.
+    radii = np.asarray(minimum_image(positions - centre, cell, pbc)[1])
+    reach = float(np.max(radii[movable], initial=0.0)) + margin
+    return radii <= reach + 2 * cutoff, reach
 
 
 def local_system_query(

@@ -14,6 +14,7 @@ Several parts of a KMC step are random:
 - the selected event and the time step (`rejection_free`), including the races of live basins;
 - the exit time and the exit state of a basin (`FPTASelector`) and the one-event basin draw;
 - the adaptive event cache's comparison sampling, from its own stream spawned from the step generator, so it shifts no other draw of the step.
+- the extra sites and task seeds of a scaled search budget (`[EventSearch] search_budget = scaled`), from child stream 1 of the step generator (the adaptive cache's is child 0). They draw nothing from the step generator itself, so the legacy searches are the same as with `search_budget = legacy`. Later draws of the step match too, as long as the step makes the same later requests. An extra search can add events and so add refinements, each drawing its seed from the step generator.
 
 If any of these draws is not controlled by the seed, the run cannot be reproduced, and a bug seen once cannot be replayed.
 

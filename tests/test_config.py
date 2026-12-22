@@ -61,6 +61,69 @@ _PY_ARTN = "style = py_artn\nrefine_style = py_artn\npy_artn_force_backend = rus
 
 
 @pytest.mark.parametrize(
+    ("section", "changes", "reason"),
+    [
+        ("eventsearch", {"rmov": None}, "defect_volume_radius or rmov"),
+        ("eventsearch", {"rmov": float("inf")}, "finite rmov"),
+        ("eventsearch", {"defect_volume_radius": 0}, "defect_volume_radius"),
+        ("eventsearch", {"defect_volume_margin": -1}, "defect_volume_margin"),
+        ("eventsearch", {"search_budget": "scaled", "B_max": 5}, "C_ref"),
+        ("eventsearch", {"search_budget": "scaled", "C_ref": 2}, "B_max"),
+        ("eventsearch", {"search_budget": "scaled", "C_ref": 0, "B_max": 5}, "C_ref"),
+        ("eventsearch", {"search_budget": "scaled", "C_ref": 2, "B_max": 0}, "B_max"),
+        (
+            "eventsearch",
+            {
+                "search_budget": "scaled",
+                "C_ref": 2,
+                "B_max": 5,
+                "defect_volume_mode": "off",
+            },
+            "defect_volume_mode",
+        ),
+        (
+            "eventsearch",
+            {"defect_volume_mode": "centred", "style": "dimer"},
+            "local_system",
+        ),
+        (
+            "eventsearch",
+            {"defect_volume_mode": "shaped", "style": "dimer"},
+            "local_system",
+        ),
+        ("eventsearch", {"style": "partn"}, "style = py_artn"),
+        ("eventsearch", {"style": "dimer"}, "local_system = True"),
+        ("dimer", {"local_system": False}, "local_system = True"),
+        ("dimer", {"force_backend": "rust"}, "force_backend = lammps"),
+        ("eventsearch", {"refine_style": "partn"}, "refine_style = py_artn"),
+        ("eventcache", {"enabled": True, "search": True}, "EventCache"),
+        ("control", {"recycle": True}, "recycle"),
+        ("experimental", {"local_basins": True}, "local_basins"),
+        ("eventsearch", {"py_artn_force_backend": "rust"}, "exact CPU LAMMPS"),
+        ("lammps", {"search_cmdargs": ["-k", "on", "g", "1"]}, "exact CPU LAMMPS"),
+        ("lammps", {"search_cmdargs": ["-sf", "gpu"]}, "exact CPU LAMMPS"),
+        ("lammps", {"pair_style": "lj/cut 6.0"}, "pair_style eam"),
+    ],
+)
+def test_defect_union_rejects_incompatible_input(
+    section: str, changes: dict, reason: str
+) -> None:
+    """Defect volumes require a finite radius, exact EAM forces and fresh events.
+
+    Gap: the examples exercise valid inputs and cannot catch a rejected mode
+    silently falling through to per-atom forces or reusing a different domain.
+    """
+    data = Config.from_ini_file(str(_INPUT)).model_dump(exclude_unset=True)
+    data["eventsearch"].update(style="py_artn", defect_volume_mode="union", rmov=2.5)
+    if section == "dimer":
+        data["eventsearch"]["style"] = "dimer"
+        data["dimer"] = {"start": "region", "local_system": True}
+    data.setdefault(section, {}).update(changes)
+    with pytest.raises(ValidationError, match=reason):
+        Config.model_validate(data)
+
+
+@pytest.mark.parametrize(
     ("event_search", "lammps", "refused"),
     [
         (_PY_ARTN, {}, None),
@@ -414,8 +477,13 @@ def test_live_basins_refuse_what_they_cannot_carry(
             {"preselect_directions": True, "saddle_disp_thr": 0.0},
             "preselect_directions",
         ),
+        (
+            "eventsearch",
+            {"style": "py_artn", "defect_volume_mode": "union", "rmov": 3.0},
+            "defect_volumes",
+        ),
     ],
-    ids=["default", "htst", "directions"],
+    ids=["default", "htst", "directions", "defect_volumes"],
 )
 def test_selected_experiments_need_no_key(
     config_Cu: Config, section: str | None, keys: dict, feature: str | None

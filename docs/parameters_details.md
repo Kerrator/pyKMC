@@ -137,11 +137,23 @@
   </details>
 - **`refine_style`** : `Literal['partn', 'py_artn']`, default = `'partn'`
   <details><summary>Description</summary>
-  Event refiner for any search style. Defaults to 'py_artn' when the active volume is enabled and the search instance requests a Kokkos GPU and can minimize under KOKKOS ([Lammps] min_style = cg with -sf kk), and to 'partn' otherwise. Both use the [pARTn] r_* parameters. Python ARTn stops at the saddle and seeds its first attempt with the refinement's seed drawn from the step's generator ([Control] seed), and each retry with the next integer. It ignores r_neigen values other than 1 and logs them.
+  Event refiner for any search style. Defaults to 'py_artn' with a whole-defect volume, or when the active volume is enabled and the search instance requests a Kokkos GPU and can minimize under KOKKOS ([Lammps] min_style = cg with -sf kk), and to 'partn' otherwise. Both use the [pARTn] r_* parameters. Python ARTn stops at the saddle and seeds its first attempt with the refinement's seed drawn from the step's generator ([Control] seed), and each retry with the next integer. It ignores r_neigen values other than 1 and logs them.
   </details>
 - **`nsearch`** : `int`, mandatory
   <details><summary>Description</summary>
   Number of event searches to perform per unique atomic environment.
+  </details>
+- **`search_budget`** : `Literal['legacy', 'scaled']`, default = `'legacy'`
+  <details><summary>Description</summary>
+  With 'legacy', draw nsearch sites per new environment. With 'scaled', keep those requests and seeds, then supplement physical defect components containing eligible new sites. Requires an enabled defect volume, C_ref and B_max.
+  </details>
+- **`C_ref`** : `int`, optional
+  <details><summary>Description</summary>
+  Reference number of defect centres for the scaled budget. The target grows as nsearch times the square root of the centre count divided by C_ref, rounded up and never below nsearch before the cap.
+  </details>
+- **`B_max`** : `int`, optional
+  <details><summary>Description</summary>
+  Cap on the scaled target per physical component. Legacy searches are always retained, even when their count exceeds this cap.
   </details>
 - **`emax_event`** : `float`, default = `5.0`
   <details><summary>Description</summary>
@@ -177,23 +189,35 @@
   </details>
 - **`active_volume`** : `bool`, default = `False`
   <details><summary>Description</summary>
-  Run event searches and refinements in an active volume around the central atom instead of the full system. When True, `rmov` and `rbuff` are required.
+  Run event searches and refinements in a sphere around the central atom. Requires `rmov` and `rbuff` unless `defect_volume_mode` overrides it.
   </details>
 - **`rmov`** : `float`, optional
   <details><summary>Description</summary>
-  Active volume: radius (in Angstrom) of the movable atoms around the central atom. Required when `active_volume` is True, ignored otherwise.
+  Active volume: radius (in Angstrom) of the movable atoms around the central atom. Also the default defect volume radius and the fallback radius outside a defect.
   </details>
 - **`rbuff`** : `float`, optional
   <details><summary>Description</summary>
-  Active volume: thickness (in Angstrom) of the fixed buffer around the movable atoms. The active volume radius is `rmov + rbuff`. Required when `active_volume` is True, ignored otherwise.
+  Active volume: thickness (in Angstrom) of the fixed buffer around the movable atoms. The active volume radius is `rmov + rbuff`. Only used for a per-atom active volume with `defect_volume_mode = off`.
+  </details>
+- **`defect_volume_mode`** : `Literal['off', 'union', 'centred', 'shaped']`, default = `'off'`
+  <details><summary>Description</summary>
+  Share a fixed movable set for Python ARTn or a local Dimer search and Python ARTn refinement. Use 'union' for balls around sites labelled noncrystalline before `neighbors_add`, 'centred' for a circumscribing sphere, or 'shaped' for a PCA disc or capsule. An ambiguous fit falls back to 'union'. Enabled modes override `active_volume` and require exact CPU LAMMPS EAM forces. Dimer searches require `[Dimer] local_system = True`.
+  </details>
+- **`defect_volume_radius`** : `float`, optional
+  <details><summary>Description</summary>
+  Outward offset in Angstrom from the fitted defect or sites. Defaults to `rmov`. If only this radius is given it also sets the per-atom fallback outside defect components. Launch settings remain independent.
+  </details>
+- **`defect_volume_margin`** : `float`, default = `4.0`
+  <details><summary>Description</summary>
+  Allowed excursion in Angstrom beyond the movable boundary. The retained shell extends two force cutoffs beyond this margin.
   </details>
 - **`py_artn_forces`** : `Literal['full', 'av']`, optional
   <details><summary>Description</summary>
-  Force region for Python ARTn searches and refinements when the active volume is enabled. 'full' uses the full system with atoms beyond `rmov` held fixed. 'av' uses pARTn's active volume, which contains the atoms within `rmov + rbuff` and applies zero force to the buffer beyond `rmov`. When omitted (None), both use 'av' on a Kokkos GPU search instance that can minimize under KOKKOS ([Lammps] min_style = cg with -sf kk) and 'full' otherwise. 'av' needs an orthogonal cell with its edges along x, y and z.
+  With a whole-defect volume, 'full' keeps the selected movable set and evaluates full-cell forces. 'av' or omission selects the fixed-shell crop when useful. With a per-atom active volume, 'full' uses the full system with atoms beyond `rmov` held fixed. 'av' uses pARTn's active volume, which contains the atoms within `rmov + rbuff` and applies zero force to the buffer beyond `rmov`. When omitted (None), both use 'av' on a Kokkos GPU search instance that can minimize under KOKKOS ([Lammps] min_style = cg with -sf kk) and 'full' otherwise. 'av' needs an orthogonal cell with its edges along x, y and z in this per-atom mode.
   </details>
 - **`py_artn_hold_buffer`** : `bool`, default = `False`
   <details><summary>Description</summary>
-  With Python ARTn on the active volume (`py_artn_forces = av`): keep the buffer (beyond `rmov`) out of the atoms the search moves, as pARTn's own buffer is with if_pos = 0. False moves it as pARTn's fix artn does: the random first Lanczos vector and the eigenvector pushes then displace buffer atoms that no force moves back, which can shift the start, saddle and minima together. Searches and refinements; no effect on the full force region.
+  Whole-defect modes always hold the shell fixed. With Python ARTn on a per-atom active volume (`py_artn_forces = av`), keep the buffer (beyond `rmov`) out of the atoms the search moves, as pARTn's own buffer is with if_pos = 0. False moves it as pARTn's fix artn does: the random first Lanczos vector and the eigenvector pushes then displace buffer atoms that no force moves back, which can shift the start, saddle and minima together. Searches and refinements; no effect on the full force region.
   </details>
 - **`py_artn_force_backend`** : `Literal['lammps', 'rust']`, default = `'lammps'`
   <details><summary>Description</summary>
@@ -289,7 +313,7 @@
   </details>
 - **`frz_min`** : `str`, default = `'1.0e-6 1.0e-8 10 10'`
   <details><summary>Description</summary>
-  Lammps minimize command with frozen core
+  LAMMPS minimize command with frozen core. Whole-defect refinement uses guarded FIRE for this short pre-relaxation. It uses the force tolerance, iteration limit and evaluation limit, ignoring the energy tolerance.
   </details>
 - **`verbosity`** : `int`, optional
   <details><summary>Description</summary>
@@ -521,10 +545,9 @@
 <details><summary>Section Overview</summary>
   Dimer parameters, used when `[EventSearch] style = dimer`.
 
-  The dimer moves the atoms within `rmov` of the central atom when
-  `[EventSearch] active_volume = True`, and every atom otherwise; atoms in
-  `[frozen_atoms]` never move. The refiner chosen by `refine_style` reads
-  the `[pARTn]` section.
+  The dimer moves the selected defect volume, a sphere of radius `rmov` when
+  `[EventSearch] active_volume = True`, or the whole system. Atoms in
+  `[frozen_atoms]` never move. The refiner reads the `[pARTn]` section.
 </details>
 
 - **`start`** : `Literal['local', 'region']`, default = `'local'`
@@ -625,11 +648,11 @@
   </details>
 - **`local_system`** : `bool`, default = `False`
   <details><summary>Description</summary>
-  Run each dimer search on a local system instead of the full cell: the movable atoms and a fixed shell of two force cutoffs plus `local_system_margin` around them, cut once per search (once per volume with `angle_check`). No full-cell LAMMPS instance is built and no frozen group is used. A search in which a movable atom moves more than the margin beyond the movable atoms' starting radius around the central atom ends with `left_active_volume`. Search energies are relative to the starting minimum (0 at the start), not full-cell totals; barriers are unchanged. Supported for the native eam/alloy and eam/fs pair styles.
+  Run on movable atoms and a fixed shell extending two force cutoffs beyond the allowed excursion, cut once per search or per volume with `angle_check`. In whole-defect modes, use the shared defect surface and `defect_volume_margin`. Crossing the excursion boundary ends the search with `left_active_volume`. Search energies are relative to the starting minimum. Supported for native eam/alloy and eam/fs.
   </details>
 - **`local_system_margin`** : `float`, default = `0.5`
   <details><summary>Description</summary>
-  With `local_system`, how far (in Angstrom) a movable atom may move beyond the movable atoms' starting radius around the central atom before the search ends with `left_active_volume`. The local system's fixed shell is widened by the same amount.
+  With `local_system`, how far (in Angstrom) a movable atom may move beyond the movable atoms' starting radius around the central atom before the search ends with `left_active_volume`. The local system's fixed shell is widened by the same amount. Whole-defect modes use `defect_volume_margin` even for a per-site fallback.
   </details>
 
 ---
@@ -674,9 +697,9 @@
   Opt-in keys of experimental features. All are off unless set true, and an
   unknown key is refused. A deck that sets a key's selection without the key
   is refused when it is read. The adaptive `[EventCache]` strategies,
-  `[RateConstant] style = htst` and `[Reconstruction] preselect_directions`
-  are experimental too: each is off unless its own selector is set, and
-  needs no key here. A run logs every experimental feature it uses.
+  `[RateConstant] style = htst`, `[Reconstruction] preselect_directions` and
+  `[EventSearch] defect_volume_mode` with `search_budget` are experimental
+  too: each is off unless its own selector is set, and needs no key here. A run logs every experimental feature it uses.
 </details>
 
 - **`local_basins`** : `bool`, default = `False`

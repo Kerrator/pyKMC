@@ -7,7 +7,7 @@ without the keys it depends on, is refused when the configuration is read.
 
 Some experimental features are chosen by a selector of their own that is off
 unless set, and have no ``[Experimental]`` key: the adaptive event cache,
-HTST prefactors and directional selection. :data:`DOCUMENTED` lists them with
+HTST prefactors, directional selection and whole-defect volumes. :data:`DOCUMENTED` lists them with
 that selector, and their documentation marks them experimental. A run logs
 every experimental feature in use, from both registries.
 
@@ -94,6 +94,17 @@ def _htst_keys(config: Config) -> list[str]:
     return []
 
 
+def _defect_volume_keys(config: Config) -> list[str]:
+    """Return the whole-defect volume selectors of a deck, if enabled."""
+    es = config.eventsearch
+    used = []
+    if es.defect_volume_mode != "off":
+        used.append(f"[EventSearch] defect_volume_mode = {es.defect_volume_mode}")
+    if es.search_budget != "legacy":
+        used.append(f"[EventSearch] search_budget = {es.search_budget}")
+    return used
+
+
 def _direction_keys(config: Config) -> list[str]:
     """Return the directional selection switch of a deck, if on."""
     if config.reconstruction.preselect_directions:
@@ -155,6 +166,15 @@ DOCUMENTED: dict[str, Experiment] = {
             owner="Stephen Kerr",
             review="2027-03-17",
             selected=_direction_keys,
+        ),
+        Experiment(
+            key="defect_volumes",
+            summary="whole-defect volumes: one movable set and excursion guard "
+            "per defect for Python ARTn and local Dimer searches and their "
+            "Python ARTn refinements, with an optional scaled search budget",
+            owner="Stephen Kerr",
+            review="2027-03-17",
+            selected=_defect_volume_keys,
         ),
     )
 }

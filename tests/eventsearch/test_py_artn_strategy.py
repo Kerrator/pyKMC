@@ -132,7 +132,9 @@ def test_py_artn_forces_is_unset_unless_given() -> None:
     """Omitted, it is None: searches use the full system, the refiner picks its own."""
 
     def section(**kwargs: str) -> EventSearchConfig:
-        return EventSearchConfig(style="py_artn", nsearch=1, **kwargs)
+        return EventSearchConfig.model_validate(
+            {"style": "py_artn", "nsearch": 1, **kwargs}
+        )
 
     assert section().py_artn_forces is None
     assert section(py_artn_forces="full").py_artn_forces == "full"

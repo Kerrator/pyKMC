@@ -22,8 +22,12 @@ class EventSearchStrategy(Registrable, root=True):
 
     A strategy is built from its config alone and turns search requests into
     engine jobs. The facade gives every request a task seed, drawn on rank 0 in
-    request order from the step generator of `[Control] seed`.
+    request order from the step generator of `[Control] seed`. Requests added
+    by a scaled search budget carry seeds from child stream 1 of that generator
+    instead, and draw nothing from the step generator itself.
     """
+
+    requires_defect_volumes: bool = False
 
     @property
     def engine_extensions(self) -> list[type[EngineExtension]]:

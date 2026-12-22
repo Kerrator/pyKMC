@@ -16,9 +16,11 @@ from .base import EventSearchStrategy
 from .dimer import DimerStrategy, _then, dimer_search_result
 
 if TYPE_CHECKING:
+    from ...config import Config
     from ...dimer import DimerResult
     from ...engine import EngineExtension
     from ...manager import Manager
+    from ...region.defect_volume import DefectSelection
     from ...result import ErrorInfo, EventSearchOutput, Result
     from ..eventsearch import SearchRequest
 
@@ -26,6 +28,7 @@ __all__ = [
     "PyArtnStrategy",
     "py_artn_options",
     "py_artn_refine_options",
+    "py_artn_force_options",
     "ignored_partn_parameters",
 ]
 
@@ -66,6 +69,34 @@ class PyArtnSearchConfig(Protocol):
     py_artn_force_region: str
 
 
+def py_artn_force_options(
+    config: PyArtnSearchConfig | Config, selection: DefectSelection | None = None
+) -> dict[str, Any]:
+    """Choose the same force path for searches and mapped refinements.
+
+    A site outside every defect group keeps its movable sphere on full
+    forces. Both paths bypass the per-atom active-volume evaluator.
+    """
+    es = config.eventsearch
+    options: dict[str, Any] = {}
+    if getattr(es, "defect_volume_mode", "off") != "off":
+        if selection is not None:
+            options["defect_selection"] = selection
+            if es.py_artn_forces == "full":
+                options["defect_full"] = True
+        return options
+    if getattr(es, "py_artn_force_backend", "lammps") == "rust":
+        options["force_backend"] = "rust"
+    predictor = getattr(es, "py_artn_force_predictor", "exact")
+    if predictor != "exact":
+        options["force_predictor"] = predictor
+    if es.active_volume and config.py_artn_force_region == "av":
+        options["av_radii"] = (es.rmov, es.rbuff)
+        if es.py_artn_hold_buffer:
+            options["av_hold_buffer"] = True
+    return options
+
+
 def py_artn_options(partn: Any) -> dict[str, Any]:
     """Return the supported ``[pARTn]`` search settings under their core names."""
     return {name: getattr(partn, name) for name in _CORE_PARAMETERS}
@@ -98,10 +129,9 @@ def ignored_partn_parameters(
 class PyArtnStrategy(EventSearchStrategy):
     """Submit seeded searches over movable atoms around each centre.
 
-    The active volume restricts movement to ``rmov`` (Å). With active-volume
-    forces, the worker also receives the buffer width and frozen indices
-    so frozen buffer atoms stay fixed. ``py_artn_hold_buffer`` fixes the
-    whole buffer. The first submission reports ignored pARTn settings.
+    A defect group shares its movable atoms and fixes its shell. Per-atom active
+    volumes use ``rmov`` (Å) and frozen indices. ``py_artn_hold_buffer``
+    fixes their whole buffer. The first submission reports ignored pARTn settings.
     """
 
     name = "py_artn"
@@ -110,16 +140,10 @@ class PyArtnStrategy(EventSearchStrategy):
         self.config = config
         perp_limits(config.partn.nperp, config.partn.nperp_limitation)
         self.options = py_artn_options(config.partn)
-        if getattr(config.eventsearch, "py_artn_force_backend", "lammps") == "rust":
-            self.options["force_backend"] = "rust"
-        predictor = getattr(config.eventsearch, "py_artn_force_predictor", "exact")
-        if predictor != "exact":
-            self.options["force_predictor"] = predictor
-        if config.eventsearch.active_volume and config.py_artn_force_region == "av":
-            av = config.eventsearch
-            self.options["av_radii"] = (av.rmov, av.rbuff)
-            if av.py_artn_hold_buffer:
-                self.options["av_hold_buffer"] = True
+        self.options.update(py_artn_force_options(config))
+        self.requires_defect_volumes = (
+            getattr(config.eventsearch, "defect_volume_mode", "off") != "off"
+        )
         self._ignored_logged = False
 
     # The same movable set as the dimer's, from the same config sections.
@@ -185,7 +209,12 @@ class PyArtnStrategy(EventSearchStrategy):
         futures = []
         for request in requests:
             options = self.options
-            if av_frozen:
+            if request.defect_selection is not None:
+                options = {
+                    **options,
+                    **py_artn_force_options(self.config, request.defect_selection),
+                }
+            elif av_frozen:
                 options = {
                     **options,
                     "av_frozen": frozen_atom_indices(

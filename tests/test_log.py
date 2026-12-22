@@ -161,6 +161,21 @@ def test_an_enabled_experimental_option_is_logged(tmp_path: Path) -> None:
         "direction_energy_thr",
         "direction_rate_rtol",
     ]
+    union = _ORDINARY.replace(
+        "style = partn", "style = py_artn\ndefect_volume_mode = union\nrmov = 2.5"
+    )
+    lines = _write_parameters(tmp_path, union).splitlines()
+    keys = [line.split()[0] for line in lines if line.split()]
+    assert [k for k in keys if k in ("search_budget", "C_ref", "B_max")] == [
+        "search_budget",
+        "C_ref",
+        "B_max",
+    ]
+    assert [k for k in keys if k.startswith("defect_volume")] == [
+        "defect_volume_mode",
+        "defect_volume_radius",
+        "defect_volume_margin",
+    ]
 
 
 def test_git_info_outside_repository(tmp_path: Path) -> None:

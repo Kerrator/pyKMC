@@ -25,7 +25,6 @@ from ..dimer import dimer_search as run_dimer
 from .base import Engine, EngineExtension
 from .dimer_forces import (
     LeftActiveVolume,
-    _EAMForceEvaluator,
     configure_neighbor_reuse,
     dimer_force_query,
     local_system_atoms,
@@ -36,6 +35,7 @@ from .dimer_forces import (
 )
 
 if TYPE_CHECKING:
+    from ..region.defect_volume import DefectSelection
     from .lammps import LammpsEngine
 
 __all__ = ["DimerSearchExtension"]
@@ -88,6 +88,13 @@ def _local_system_options(options: dict[str, Any]) -> Optional[float]:
     margin = options.pop("local_system_margin", 0.5)
     if not isinstance(local, (bool, np.bool_)):
         raise ValueError("local_system must be a boolean")
+    if "defect_volume_margin" in options or "defect_selection" in options:
+        if not local:
+            raise ValueError("A defect volume needs local_system")
+        margin = options.get("defect_volume_margin", margin)
+        if not 0 <= margin < np.inf:
+            raise ValueError("defect_volume_margin must be nonnegative and finite")
+        return float(margin)
     if not local:
         return None
     if not (np.isfinite(margin) and margin > 0):
@@ -97,10 +104,7 @@ def _local_system_options(options: dict[str, Any]) -> Optional[float]:
 
 @dataclass
 class _LocalJob:
-    """One local system with ascending full-cell indices in ``ids``.
-
-    A full cell needs no radial limit and has ``reach=None``.
-    """
+    """A local system in full-cell ID order with a radial or whole-defect guard."""
 
     engine: LammpsEngine
     reuse: bool
@@ -113,10 +117,11 @@ class _LocalJob:
     reach: Optional[float]
     full_start: np.ndarray
     rust: Any = None
+    selection: Optional[DefectSelection] = None
 
     def expand(self, result: DimerResult) -> DimerResult:
         """Write the result's positions and mode into full-cell arrays."""
-        if self.reach is None:
+        if len(self.ids) == len(self.full_start):
             return result
 
         def full(local: Optional[np.ndarray], base: np.ndarray) -> Optional[np.ndarray]:
@@ -178,32 +183,17 @@ class DimerSearchExtension(EngineExtension):
         ``local_system_margin`` options before calling :func:`pykmc.dimer.dimer_search`.
         Local energies are relative to the start. Moving past the margin in Å
         fails with ``left_active_volume`` and no saddle.
+        A ``defect_selection`` supplies the retained atoms and excursion surface.
+        The per-site fallback uses ``defect_volume_margin`` in enabled modes.
         """
+        geometry = (positions, types, cell, pbc, movable)
         search_options = {"remove_translation": True, **(options or {})}
         margin = _local_system_options(search_options)
         if margin is not None:
             return self._local_searches(
-                positions,
-                types,
-                cell,
-                pbc,
-                movable,
-                [(central_atom, seed)],
-                search_options,
-                margin,
-                volume=False,
+                *geometry, [(central_atom, seed)], search_options, margin, volume=False
             )
-        return self._search(
-            run_dimer,
-            positions,
-            types,
-            cell,
-            pbc,
-            movable,
-            central_atom,
-            seed,
-            search_options,
-        )
+        return self._search(run_dimer, *geometry, central_atom, seed, search_options)
 
     def dimer_search_volume(
         self,
@@ -218,20 +208,17 @@ class DimerSearchExtension(EngineExtension):
         """Search (central atom, seed) pairs in order on the leader.
 
         Successful searches contribute saddle displacements before event
-        filtering. The first centre sets the local system for the whole volume.
+        filtering. A shared selection or the first centre sets the local system.
         Other ranks return None.
         """
         if self.engine.comm is not None and self.engine.comm.Get_rank() != 0:
             return None
+        geometry = (positions, types, cell, pbc, movable)
         options = dict(options)
         margin = _local_system_options(options)
         if margin is not None:
             return self._local_searches(
-                positions,
-                types,
-                cell,
-                pbc,
-                movable,
+                *geometry,
                 starts,
                 {"remove_translation": True, **options},
                 margin,
@@ -239,14 +226,7 @@ class DimerSearchExtension(EngineExtension):
             )
         return self._volume_searches(
             lambda centre, seed, known: self.dimer_search(
-                positions,
-                types,
-                cell,
-                pbc,
-                movable,
-                centre,
-                seed,
-                {**options, "known_saddles": known},
+                *geometry, centre, seed, {**options, "known_saddles": known}
             ),
             positions,
             cell,
@@ -317,14 +297,11 @@ class DimerSearchExtension(EngineExtension):
         if comm is not None and comm.Get_rank() != 0:
             return None
         positions = np.array(positions, dtype=float)
-        mask = _movable_mask(movable, len(positions))
-        options = dict(options)
-        reuse, backend = self._force_settings(options)
         validate_dimer_eam_style(search_pair_style(self.engine.config), "local_system")
         job = None
         try:
             job = self._local_job(
-                positions, types, cell, pbc, mask, starts, margin, bool(reuse), backend
+                positions, types, cell, pbc, movable, starts, margin, options
             )
 
             def search(
@@ -346,26 +323,10 @@ class DimerSearchExtension(EngineExtension):
             if job is not None and job.rust is not None:
                 job.rust.close()
 
-    def _local_job(
-        self,
-        positions: np.ndarray,
-        types: list[str] | np.ndarray,
-        cell: Cell | np.ndarray,
-        pbc: list[bool] | np.ndarray,
-        mask: np.ndarray,
-        starts: list[tuple[int, int]],
-        margin: float,
-        reuse: bool,
-        backend: str = "lammps",
-    ) -> _LocalJob:
-        """Cut around the first centre, keeping every requested start atom."""
+    def _serial_instance(self, system: Optional[tuple] = None) -> LammpsEngine:
+        """Reuse a matching full cell, or start a fresh system for a new crop."""
         from .lammps import LammpsEngine
 
-        types = np.asarray(types)
-        cell = Cell(np.array(cell, dtype=float))
-        lattice = np.array(cell)
-        pbc = np.array(pbc, dtype=bool)
-        species = tuple(sorted({str(t) for t in types}))
         force_engine = self._force_engine
         if force_engine is None:
             force_engine = LammpsEngine(
@@ -375,22 +336,65 @@ class DimerSearchExtension(EngineExtension):
                 search_instance=True,
             )
             self._force_engine = force_engine
-            self._force_engine_system = None
             force_engine.start()
+        elif system is not None and system == self._force_engine_system:
+            return force_engine
         else:
             force_engine.command("clear")
-        force_engine.initialize_parameters()
-        # The instance holds no full-cell system from here on.
         self._force_engine_system = None
+        force_engine.initialize_parameters()
+        return force_engine
+
+    def _local_instance(self, species: tuple[str, ...]) -> tuple[LammpsEngine, float]:
+        """Prepare a private serial engine for a new local cell and read its cutoff."""
+        force_engine = self._serial_instance()
         if self._force_cutoff is None or self._force_cutoff[0] != species:
             self._force_cutoff = (species, read_force_cutoff(force_engine, species))
+        return force_engine, self._force_cutoff[1]
+
+    def _local_job(
+        self,
+        positions: np.ndarray,
+        types: list[str] | np.ndarray,
+        cell: Cell | np.ndarray,
+        pbc: list[bool] | np.ndarray,
+        movable: list[int] | np.ndarray,
+        starts: list[tuple[int, int]],
+        margin: float,
+        options: dict[str, Any],
+    ) -> _LocalJob:
+        """Keep the selected shell, falling back to a cut around the first centre."""
+        reuse, backend = self._force_settings(options)
+        selection = options.pop("defect_selection", None)
+        defect = options.pop("defect_volume_margin", None) is not None
+        if (defect or selection is not None) and backend != "lammps":
+            raise ValueError("Defect volumes require LAMMPS forces")
+        mask = _movable_mask(movable, len(positions))
+        types = np.asarray(types)
+        cell = Cell(np.array(cell, dtype=float))
+        lattice = np.array(cell)
+        pbc = np.array(pbc, dtype=bool)
+        species = tuple(sorted({str(t) for t in types}))
+        force_engine, cutoff = self._local_instance(species)
         centre = positions[starts[0][0]].copy()
-        local, reach = local_system_atoms(
-            positions, lattice, pbc, mask, centre, margin, self._force_cutoff[1]
-        )
-        local[[c for c, _ in starts]] = True
-        whole = bool(local.all())
-        ids = np.flatnonzero(local)
+        centres = [c for c, _ in starts]
+        if selection is not None:
+            if not np.array_equal(movable, selection.movable):
+                raise ValueError("Movable IDs differ from the defect selection")
+            if not selection.cutoff >= cutoff:
+                raise ValueError("Defect volume needs the search engine's full cutoff")
+            ids = selection.atom_map
+            if not np.isin(centres, ids).all():
+                raise ValueError("Defect volume must retain every start atom")
+            reach = None
+        else:
+            local, reach = local_system_atoms(
+                positions, lattice, pbc, mask, centre, margin, cutoff
+            )
+            local[centres] = True
+            if local.all() and not defect:
+                reach = None
+            ids = np.flatnonzero(local)
         local_positions = positions[ids]
         force_engine.initialize_system(
             types[ids],
@@ -424,29 +428,34 @@ class DimerSearchExtension(EngineExtension):
             cell=lattice,
             pbc=pbc,
             centre=centre,
-            reach=None if whole else reach,
+            reach=reach,
             full_start=positions,
             rust=rust,
+            selection=selection,
         )
 
     def _local_search(
         self, job: _LocalJob, central_atom: int, seed: int, options: Mapping[str, Any]
     ) -> DimerResult:
         """Search in local atom order and expand the result to the full cell."""
-        if job.rust is not None:
-            evaluate = job.rust
-        elif job.reuse:
-            evaluate = _EAMForceEvaluator(job.engine, Cell(job.cell), job.pbc)
-        else:
-            evaluate = job.engine.get_energy_and_forces
+        evaluate = job.rust
+        if evaluate is None:
+            evaluate = dimer_force_query(job.engine, Cell(job.cell), job.pbc, job.reuse)
         query = local_system_query(
             evaluate, job.mask, job.centre, job.reach, job.cell, job.pbc
         )
+        selection = job.selection
+        if selection is not None:
+            minimum = job.positions[job.mask]
         calls = 0
 
         def counted(x: np.ndarray) -> tuple[float, np.ndarray]:
             nonlocal calls
             calls += 1
+            if selection is not None and not selection.within_margin(
+                x[job.mask], minimum, job.cell, job.pbc
+            ):
+                raise LeftActiveVolume
             return query(x)
 
         local_centre = int(np.searchsorted(job.ids, central_atom))
@@ -633,30 +642,13 @@ class DimerSearchExtension(EngineExtension):
         reuse: bool,
     ) -> LammpsEngine:
         """Prepare the serial instance for the requested system and neighbor-list mode."""
-        from .lammps import LammpsEngine
-
         system = (
             tuple(str(t) for t in types),
             np.array(cell).tobytes(),
             tuple(bool(p) for p in pbc),
             reuse,
         )
-        force_engine = self._force_engine
-        if force_engine is None:
-            force_engine = LammpsEngine(
-                config=self.engine.config,
-                comm=MPI.COMM_SELF,
-                engine_id=f"dimer.{self.engine.engine_id}",
-                search_instance=True,
-            )
-            self._force_engine = force_engine
-            self._force_engine_system = None
-            force_engine.start()
-            force_engine.initialize_parameters()
-        elif system != self._force_engine_system:
-            self._force_engine_system = None
-            force_engine.command("clear")
-            force_engine.initialize_parameters()
+        force_engine = self._serial_instance(system)
         if self._force_engine_system is None:
             if reuse:
                 positions = _wrap(positions, np.asarray(cell), pbc)

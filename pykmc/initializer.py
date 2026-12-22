@@ -177,12 +177,19 @@ class Initializer:
     def log_refine_region(self) -> None:
         """Log the Python ARTn force region, or why a GPU input keeps pARTn."""
         config = self.kmc.config
-        if not config.eventsearch.active_volume:
-            return
-        if "py_artn" in (config.eventsearch.style, config.eventsearch.refine_style):
-            self.kmc.loggers.info(
-                "log", f"Python ARTn force region = {config.py_artn_force_region}"
+        if getattr(config.eventsearch, "defect_volume_mode", "off") != "off":
+            forces = (
+                "full"
+                if config.eventsearch.py_artn_forces == "full"
+                else "automatic crop"
             )
+            region = f"defect {config.eventsearch.defect_volume_mode} ({forces})"
+        elif not config.eventsearch.active_volume:
+            return
+        else:
+            region = config.py_artn_force_region
+        if "py_artn" in (config.eventsearch.style, config.eventsearch.refine_style):
+            self.kmc.loggers.info("log", f"Python ARTn force region = {region}")
         if (
             config.eventsearch.refine_style == "partn"
             and "refine_style" not in config.eventsearch.model_fields_set

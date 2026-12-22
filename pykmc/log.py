@@ -27,13 +27,22 @@ _LOGGED_ONLY_IF_SET = {
 # Experimental options left out of the parameter log while they are off, so a
 # run that leaves them off logs what it logged before they existed. The
 # [Experimental] section is left out while none of its keys is on, the
-# direction settings while preselect_directions is off, and the local-basin
-# keys of [Basin] while they hold their defaults.
+# direction settings while preselect_directions is off, the whole-defect
+# settings while defect_volume_mode is off, and the local-basin keys of [Basin]
+# while they hold their defaults.
 _DIRECTION_KEYS = (
     "preselect_directions",
     "direction_position_thr",
     "direction_energy_thr",
     "direction_rate_rtol",
+)
+_DEFECT_VOLUME_KEYS = (
+    "search_budget",
+    "C_ref",
+    "B_max",
+    "defect_volume_mode",
+    "defect_volume_radius",
+    "defect_volume_margin",
 )
 _LOCAL_BASIN_KEYS = (
     "chain_detect_base_style",
@@ -57,6 +66,8 @@ def _is_logged(section: str, model: Any, key: str, value: Any) -> bool:
         return False
     if section == "reconstruction" and key in _DIRECTION_KEYS:
         return bool(model.preselect_directions)
+    if section == "eventsearch" and key in _DEFECT_VOLUME_KEYS:
+        return model.defect_volume_mode != "off"
     if section in _SECTIONS_LOGGED_ONLY_IF_SET or (
         section == "basin" and key in _LOCAL_BASIN_KEYS
     ):

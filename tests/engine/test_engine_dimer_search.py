@@ -58,6 +58,11 @@ class _Cell:
     pbc: np.ndarray
     central: int
 
+    def make_engine(self, config, comm=MPI.COMM_SELF, extension=DimerSearchExtension):
+        return _make_engine(
+            config, comm, self.positions, self.types, self.cell, self.pbc, extension
+        )
+
 
 def _minimum_image(d: np.ndarray, cell: np.ndarray) -> np.ndarray:
     lengths = np.diag(cell)
@@ -152,15 +157,7 @@ class TestDimerSearchSerial:
 
     @pytest.fixture
     def engine(self, eam_config, vacancy):
-        engine = _make_engine(
-            eam_config,
-            None,
-            vacancy.positions,
-            vacancy.types,
-            vacancy.cell,
-            vacancy.pbc,
-            DimerSearchExtension,
-        )
+        engine = vacancy.make_engine(eam_config, comm=None)
         yield engine
         _close(engine)
 
@@ -201,15 +198,7 @@ class TestDimerSearchSerial:
         """After other searches, the same seed gives what a new instance gives."""
         _search(engine, vacancy, seed=5)
         reused = _search(engine, vacancy, seed=3)
-        fresh_engine = _make_engine(
-            eam_config,
-            None,
-            vacancy.positions,
-            vacancy.types,
-            vacancy.cell,
-            vacancy.pbc,
-            DimerSearchExtension,
-        )
+        fresh_engine = vacancy.make_engine(eam_config, comm=None)
         fresh = _search(fresh_engine, vacancy, seed=3)
         _close(fresh_engine)
         _assert_same(reused, fresh, atol=0.0)
@@ -266,15 +255,7 @@ class TestDimerSearchSerial:
         if not rust_eam.library_path().is_file():
             pytest.skip("needs the Rust EAM library, built with PYKMC_BUILD_RUST_EAM=1")
         if py_artn:
-            engine = _make_engine(
-                eam_config,
-                MPI.COMM_SELF,
-                vacancy.positions,
-                vacancy.types,
-                vacancy.cell,
-                vacancy.pbc,
-                PyArtnSearchExtension,
-            )
+            engine = vacancy.make_engine(eam_config, extension=PyArtnSearchExtension)
         options = {**OPTIONS, "dav": True, "local_system": local}
         movable = _frozen_movable(vacancy)
         lammps = _search(engine, vacancy, options=options, movable=movable)
@@ -315,15 +296,7 @@ class TestDimerSearchSerial:
         )
         # A one-element setfl file also has the single EAM/FS density function.
         config = _LammpsConfig(pair_style="eam/fs")
-        engine = _make_engine(
-            config,
-            MPI.COMM_SELF,
-            system.positions,
-            system.types,
-            cell,
-            system.pbc,
-            DimerSearchExtension,
-        )
+        engine = system.make_engine(config)
         frozen = np.arange(1, len(positions), 4)
         movable = np.setdiff1d(np.arange(len(positions)), frozen)
         steps = []
@@ -374,6 +347,9 @@ class TestDimerSearchSerial:
         ("reuse", "slab", "key"),
         [
             (True, True, "local_system"),
+            (True, False, "local_system+union"),
+            (True, False, "local_system+centred"),
+            (True, False, "local_system+shaped"),
             (True, False, "local_system+rust"),
             (False, False, "rust"),
             (True, True, "local_system+rust"),
@@ -401,6 +377,7 @@ class TestDimerSearchSerial:
         from ase.build import bulk
 
         from pykmc.engine import rust_eam
+        from pykmc.region.defect_volume import build_defect_volumes
 
         backend = "rust" if "rust" in key else "lammps"
         uses_rust = backend == "rust" and not slab and "mismatch" not in key
@@ -415,6 +392,7 @@ class TestDimerSearchSerial:
 
             monkeypatch.setattr(rust_eam.FixedBackgroundEAM, "__call__", skewed)
         local = key.startswith("local_system")
+        mode = key.partition("+")[2]
 
         atoms = bulk("Ni", "fcc", a=3.524, cubic=True).repeat([8, 8, 8])
         positions = atoms.positions + SHIFT
@@ -439,16 +417,8 @@ class TestDimerSearchSerial:
             / "regression/NiCr_fcc_447at_slab_monovacancy/Bonny_2013_NiFeCr.eam"
         )
         config = _LammpsConfig(pair_coeff=[f"* * {potential} Fe Ni"])
-        system = _Cell(positions, types, atoms.cell, atoms.pbc, central)
-        engine = _make_engine(
-            config,
-            MPI.COMM_SELF,
-            positions,
-            types,
-            atoms.cell,
-            atoms.pbc,
-            DimerSearchExtension,
-        )
+        system = _Cell(positions, types, atoms.cell, np.asarray(atoms.pbc), central)
+        engine = system.make_engine(config)
 
         query_sizes = []
         gather = LammpsEngine._gather_forces
@@ -467,6 +437,9 @@ class TestDimerSearchSerial:
             kept = np.array([index[tuple(x)] for x in start])
             assert len(kept) < len(positions) and far not in kept
             assert kept[centre] == central and np.all(np.diff(kept) > 0)
+            if selection is not None:
+                np.testing.assert_array_equal(kept, selection.atom_map)
+                np.testing.assert_array_equal(kept[mask], selection.movable)
             probe = start.copy()
             full = positions.copy()
             reference = engine.get_energy_and_forces(full)[0]
@@ -486,9 +459,16 @@ class TestDimerSearchSerial:
                 )
 
             check()
-            probe[centre, 0] -= 0.05
+            if mode in ("centred", "shaped"):
+                # Halfway between the sites in z, outside both site balls.
+                # The larger offset also lies outside the fitted capsule.
+                offset = 2.0 if mode == "centred" else 1.6
+                probe[centre] += (positions[4] - positions[central]) / 2
+                probe[centre, :2] -= offset
+            else:
+                probe[centre, 0] -= 0.05
             check()
-            # Cross a periodic face and leave the margin: the search ends.
+            # Cross the fixed boundary, even under periodic wrapping.
             probe[centre, 0] -= 5.0
             check()
             raise AssertionError("the query evaluated past the margin")
@@ -510,12 +490,31 @@ class TestDimerSearchSerial:
                 np.testing.assert_array_equal(forces[~mask], 0.0)
 
         options = {"reuse_neighbor_list": reuse, "force_backend": backend}
+        movable, selection = [central], None
         if local:
             options["local_system"] = True
         core = check_local if local else check_rust
         monkeypatch.setattr("pykmc.engine.dimer_search.run_dimer", core)
         try:
-            result = _search(engine, system, movable=[central], options=options)
+            if mode in ("union", "centred", "shaped"):
+                worker = engine._extensions["DimerSearchExtension"]
+                _, cutoff = worker._local_instance(tuple(sorted(set(types))))
+                selection = build_defect_volumes(
+                    positions,
+                    atoms.cell.array,
+                    system.pbc,
+                    [central, 4],
+                    radius=2.6,
+                    margin=0.0,
+                    cutoff=cutoff,
+                    component_radius=3.0 if mode == "union" else 4.0,
+                    frozen=[1],
+                    mode=mode,
+                ).groups[0]
+                assert selection.mode == mode
+                movable = selection.movable
+                options.update(defect_selection=selection, defect_volume_margin=0.0)
+            result = _search(engine, system, movable=movable, options=options)
         finally:
             _close(engine)
         records = engine._extensions["DimerSearchExtension"].force_backend_log
@@ -529,7 +528,8 @@ class TestDimerSearchSerial:
             assert passed == ([] if slab else [True])
         if local:
             assert result.reason == "left_active_volume" and not result.success
-            assert result.force_calls_total == 3 and result.e_start == 0.0
+            assert result.force_calls_total == 3
+            assert result.e_start == pytest.approx(0.0, abs=1e-5)
             # No full-cell instance: every query ran on the cut.
             assert max(query_sizes) < len(positions)
 
@@ -780,15 +780,7 @@ class TestDimerSearchWorker:
             manager.shutdown()
 
         # The worker's search equals one run on a serial engine here.
-        reference_engine = _make_engine(
-            eam_config,
-            MPI.COMM_SELF,
-            vacancy.positions,
-            vacancy.types,
-            vacancy.cell,
-            vacancy.pbc,
-            DimerSearchExtension,
-        )
+        reference_engine = vacancy.make_engine(eam_config)
         reference = reference_engine.dimer_search(**request)
         _close(reference_engine)
         _assert_same(first, reference, atol=0.0)

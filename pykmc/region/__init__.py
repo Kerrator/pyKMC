@@ -7,6 +7,7 @@ from .strategies.core_shell import CoreShellParams
 from .strategies.plane import PlaneParams
 from .strategies.shell import ShellParams
 from .strategies.sphere import SphereParams
+from .strategies.union_core_shell import UnionCoreShellParams
 from .region import Region
 
 __all__ = [
@@ -17,6 +18,7 @@ __all__ = [
     "SphereParams",
     "ShellParams",
     "CoreShellParams",
+    "UnionCoreShellParams",
     "BoxParams",
     "PlaneParams",
 ]

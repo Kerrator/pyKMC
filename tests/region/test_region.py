@@ -18,6 +18,7 @@ from pykmc.region import (
     RegionStrategy,
     ShellParams,
     SphereParams,
+    UnionCoreShellParams,
 )
 
 POSITIONS = np.array(
@@ -38,7 +39,7 @@ def sphere(radius: float = 2.0, center=(5.0, 5.0, 5.0)):
 
 
 def test_registered_shapes() -> None:
-    assert {"sphere", "shell", "core_shell", "box", "plane"} <= set(
+    assert {"sphere", "shell", "core_shell", "union_core_shell", "box", "plane"} <= set(
         RegionStrategy._registry
     )
 
@@ -94,6 +95,37 @@ def test_core_shell_labels() -> None:
     assert region.select("shell") == [3]
     assert region.select("inside") == [0, 1, 2, 3]
     assert region.select("outside") == [4, 5]
+
+
+def test_union_core_takes_priority_across_periodic_boundaries() -> None:
+    """An atom in one core and another shell is mobile in either centre order.
+
+    Gap: the ratchet never overlaps two core-shell shapes at a cell face.
+    """
+    cell = np.diag([10.0, 20.0, 20.0])
+    centres = np.array([[2.0, 5.0, 5.0], [8.0, 5.0, 5.0]])
+    positions = np.array(
+        [
+            [9.0, 5.0, 5.0],
+            [1.0, 5.0, 5.0],
+            [5.0, 5.0, 5.0],
+            [5.0, 6.0, 5.0],
+            [8.0, 24.5, 5.0],
+        ]
+    )
+    for order in (centres, centres[::-1]):
+        config = UnionCoreShellParams(
+            centres=order, core_radius=1.0, shell_thickness=2.0
+        )
+        region = Region.create("union_core_shell", config=config).compute(
+            positions, cell=cell
+        )
+        assert region.select("core") == [0, 1, 4]
+        assert region.select("shell") == [2]
+        assert region.select("outside") == [3]
+        for pbc in (False, (True, False, True)):
+            region.compute(positions, cell=cell, pbc=pbc)
+            assert region.select("outside") == [3, 4]
 
 
 @pytest.mark.parametrize(
@@ -411,6 +443,27 @@ def test_sphere_requires_exactly_one_center(config) -> None:
         ("plane", SimpleNamespace(normal="w", threshold=1.0, side="above"), "normal"),
         ("plane", SimpleNamespace(normal="z", side="above"), "threshold"),
         ("plane", SimpleNamespace(normal="z", threshold=1.0), "side"),
+        (
+            "union_core_shell",
+            UnionCoreShellParams(
+                centres=POSITIONS[:2], core_radius=0.0, shell_thickness=1.0
+            ),
+            "positive radius",
+        ),
+        (
+            "union_core_shell",
+            UnionCoreShellParams(
+                centres=POSITIONS[:2], core_radius=1.0, shell_thickness=-1.0
+            ),
+            "nonnegative shell",
+        ),
+        (
+            "union_core_shell",
+            UnionCoreShellParams(
+                centres=POSITIONS[0], core_radius=1.0, shell_thickness=1.0
+            ),
+            "centres",
+        ),
     ],
 )
 def test_shape_rejects_invalid_parameters(shape, config, match) -> None:
@@ -435,6 +488,13 @@ def test_shape_rejects_invalid_parameters(shape, config, match) -> None:
         ),
         ("box", BoxParams(lo=(4.0, 4.0, 4.0), hi=(7.0, 6.0, 6.0)), [0, 1, 2]),
         ("plane", PlaneParams(normal="z", threshold=6.0, side="above"), [4]),
+        (
+            "union_core_shell",
+            UnionCoreShellParams(
+                centres=POSITIONS[[0, 3]], core_radius=1.0, shell_thickness=0.5
+            ),
+            [0, 1, 2, 3],
+        ),
     ],
 )
 def test_params_dataclasses(shape, params, expected) -> None:
