@@ -1,0 +1,3368 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+      
+      
+        <link rel="canonical" href="https://hugomoison.github.io/pyKMC/develop/known_issues.html">
+      
+      
+        <link rel="prev" href="htst.html">
+      
+      
+        <link rel="next" href="parameters.html">
+      
+      
+        
+      
+      
+      <link rel="icon" href="assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>Known Issues - pyKMC</title>
+      
+    
+    
+      <link rel="stylesheet" href="assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CJetBrains+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"JetBrains Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="assets/_mkdocstrings.css">
+    
+      <link rel="stylesheet" href="stylesheets/gruvbox.css">
+    
+    <script>__md_scope=new URL(".",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="deep-orange" data-md-color-accent="red">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#known-issues" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+      <div data-md-color-scheme="default" data-md-component="outdated" hidden>
+        
+      </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="index.html" title="pyKMC" class="md-header__button md-logo" aria-label="pyKMC" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            pyKMC
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Known Issues
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="deep-orange" data-md-color-accent="red"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="deep-orange" data-md-color-accent="red"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9 2c-1.05 0-2.05.16-3 .46 4.06 1.27 7 5.04 7 9.54s-2.94 8.27-7 9.54c.95.3 1.95.46 3 .46a10 10 0 0 0 10-10A10 10 0 0 0 9 2"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="index.html" title="pyKMC" class="md-nav__button md-logo" aria-label="pyKMC" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    pyKMC
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="index.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting Started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting Started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_1" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_1" id="__nav_2_1_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_1_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_1">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Installation
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="install/installation.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview and manual install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="install/pykmc_linux_Compile_Instructions.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Linux
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="install/pykmc_mac_Compile_Instructions.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    macOS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="general_algorithm.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    General Algorithm
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="user_guide.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="output_files.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Output Files
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="atomic_environments.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Atomic Environment
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="event_cache.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Event Cache
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="adaptive_event_cache.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Adaptive Refinement Starts
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="fe_event_cache.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Checking the Cache in bcc Fe
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="recycling.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Event Recycling
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="active_volumes.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Active Volumes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="basins.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Basins
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="symmetries.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Symmetries
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="best_practices.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Best Practices
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="htst.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HTST prefactors
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Known Issues
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="known_issues.html" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Known Issues
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#event-selection" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Event selection
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Event selection">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-false-alloy-event-repeatedly-consumes-the-refinement-budget" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A false alloy event repeatedly consumes the refinement budget
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-concerted-hop-can-contribute-to-the-total-rate-twice" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A concerted hop can contribute to the total rate twice
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-wrong-placement-still-counts-in-the-total-rate" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A wrong placement still counts in the total rate
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-reverse-link-can-name-the-wrong-event" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A reverse link can name the wrong event
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-distinct-event-can-be-lost-as-a-duplicate" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A distinct event can be lost as a duplicate
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#event-recycling" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Event recycling
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Event recycling">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-recycled-barrier-can-be-stale" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A recycled barrier can be stale
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-old-event-can-move-a-newly-frozen-atom" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An old event can move a newly frozen atom
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#basin-acceleration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Basin acceleration
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Basin acceleration">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#multiple-transitions-to-one-exit-can-use-the-wrong-saddle" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Multiple transitions to one exit can use the wrong saddle
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-moving-shell-can-release-frozen-atoms" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A moving shell can release frozen atoms
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#state-construction-can-wrap-an-open-axis" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        State construction can wrap an open axis
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#freezing-by-type-can-stop-state-construction" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Freezing by type can stop state construction
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#partn-and-python-artn" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        pARTn and Python ARTn
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="pARTn and Python ARTn">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-local-push-can-miss-the-relevant-loop-motion" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A local push can miss the relevant loop motion
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-search-can-return-a-point-that-is-not-a-first-order-saddle" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A search can return a point that is not a first-order saddle
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#event-cache" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Event cache
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Event cache">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#refusal-counts-can-obscure-the-reason-a-lookup-failed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Refusal counts can obscure the reason a lookup failed
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#active-volumes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Active volumes
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Active volumes">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-barrier-found-with-one-set-of-moving-atoms-can-be-refined-with-another" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A barrier found with one set of moving atoms can be refined with another
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#platform-and-example-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Platform and example checks
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Platform and example checks">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#fe-and-ni-examples-can-differ-across-platforms" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fe and Ni examples can differ across platforms
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-fe-example-can-stop-during-its-first-parallel-search-on-wsl" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An Fe example can stop during its first parallel search on WSL
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#different-saddle-row-orders-can-produce-a-false-mismatch" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Different saddle row orders can produce a false mismatch
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#previously-reported-problems" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Previously reported problems
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="parameters.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KMC Parameters
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="dev_strategy_pattern.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Strategy pattern
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="dev_results.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Result type
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="dev_engine.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Engine
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="dev_region.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Region
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="dev_parallelization_manager.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Manager and Parallelization
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="dev_random.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Random numbers
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="dev_code_formatting.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Code formatting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="dev_examples_ratchet.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Examples ratchet
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    API Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_1" >
+        
+          
+          <label class="md-nav__link" for="__nav_6_1" id="__nav_6_1_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Simulation
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_1_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6_1">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Simulation
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/kmc.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KMC
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/initializer.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Initializer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/run.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Run
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/config.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Config
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/log.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Log
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/info_simulation.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Info
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_6_2" id="__nav_6_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    State
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    State
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/system.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    System
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/neighbors_list.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    NeighborsList
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/atomic_environment.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AtomicEnvironment
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/environments.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Environments
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/region.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Region
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_6_4" id="__nav_6_4_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Events
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Events
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/event_table.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EventTable
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/event_recycling.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EventRecycling
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/reconstruction.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reconstruction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_6_5" id="__nav_6_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Saddle
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Saddle
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/eventsearch.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EventSearch
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/refinement.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Refinement
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6_6" id="__nav_6_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Matching
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Matching
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/point_set_registration.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    PointSetRegistration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/symmetries.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Symmetries
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/rate_constant.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    RateConstant
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/algorithms.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Algorithms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/bias.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Bias
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/basins.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Basins
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/active_volume.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ActiveVolume
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_12" >
+        
+          
+          <label class="md-nav__link" for="__nav_6_12" id="__nav_6_12_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Engine and parallelism
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Engine and parallelism
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/engine.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Engine
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/lammpsengine.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    LammpsEngine
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/manager.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Manager
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/factory.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Factory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_13" >
+        
+          
+          <label class="md-nav__link" for="__nav_6_13" id="__nav_6_13_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Core
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_13_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6_13">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Core
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/result.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Result
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/core.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Core
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/rng.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rng
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/constants.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Constants
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/utils.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Utils
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#event-selection" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Event selection
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Event selection">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-false-alloy-event-repeatedly-consumes-the-refinement-budget" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A false alloy event repeatedly consumes the refinement budget
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-concerted-hop-can-contribute-to-the-total-rate-twice" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A concerted hop can contribute to the total rate twice
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-wrong-placement-still-counts-in-the-total-rate" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A wrong placement still counts in the total rate
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-reverse-link-can-name-the-wrong-event" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A reverse link can name the wrong event
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-distinct-event-can-be-lost-as-a-duplicate" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A distinct event can be lost as a duplicate
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#event-recycling" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Event recycling
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Event recycling">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-recycled-barrier-can-be-stale" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A recycled barrier can be stale
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-old-event-can-move-a-newly-frozen-atom" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An old event can move a newly frozen atom
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#basin-acceleration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Basin acceleration
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Basin acceleration">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#multiple-transitions-to-one-exit-can-use-the-wrong-saddle" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Multiple transitions to one exit can use the wrong saddle
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-moving-shell-can-release-frozen-atoms" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A moving shell can release frozen atoms
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#state-construction-can-wrap-an-open-axis" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        State construction can wrap an open axis
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#freezing-by-type-can-stop-state-construction" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Freezing by type can stop state construction
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#partn-and-python-artn" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        pARTn and Python ARTn
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="pARTn and Python ARTn">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-local-push-can-miss-the-relevant-loop-motion" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A local push can miss the relevant loop motion
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-search-can-return-a-point-that-is-not-a-first-order-saddle" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A search can return a point that is not a first-order saddle
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#event-cache" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Event cache
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Event cache">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#refusal-counts-can-obscure-the-reason-a-lookup-failed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Refusal counts can obscure the reason a lookup failed
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#active-volumes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Active volumes
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Active volumes">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-barrier-found-with-one-set-of-moving-atoms-can-be-refined-with-another" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A barrier found with one set of moving atoms can be refined with another
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#platform-and-example-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Platform and example checks
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Platform and example checks">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#fe-and-ni-examples-can-differ-across-platforms" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fe and Ni examples can differ across platforms
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-fe-example-can-stop-during-its-first-parallel-search-on-wsl" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An Fe example can stop during its first parallel search on WSL
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#different-saddle-row-orders-can-produce-a-false-mismatch" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Different saddle row orders can produce a false mismatch
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#previously-reported-problems" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Previously reported problems
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+
+<h1 id="known-issues">Known issues</h1>
+<p>Five event-selection problems and one ARTn problem can arise with the optional settings left at their defaults. Start with <a href="#event-selection">event selection</a> if an alloy refinement keeps failing, a concerted hop appears twice or the time scale matters. Default exposure remains unknown for the Python ARTn loop searches and the Fe launch failures on Windows Subsystem for Linux (WSL).</p>
+<p><strong>Defaults</strong> refers to optional simulation settings. The search method and number of searches are required inputs. For platform and example checks, the label describes the input needed to reproduce the reported case. Each measurement applies only to the stated cell and settings.</p>
+<h2 id="event-selection">Event selection</h2>
+<h3 id="a-false-alloy-event-repeatedly-consumes-the-refinement-budget">A false alloy event repeatedly consumes the refinement budget</h3>
+<p><strong>Defaults — possible.</strong> The default acceptance thresholds <code>[EventSearch] emin_event = 0.0</code> eV and <code>delr_thr = 0.5</code> Å can admit an event whose two minima both lie near the starting state. Its estimated rate can set the refinement cutoff even if every refinement fails.</p>
+<p>On a 1,791-atom NiCr vacancy slab with <code>style = py_artn</code>, <code>refine_style = py_artn</code> and <code>[Control] refine_thr = 0.9999</code>, one 0.025 meV row contributed 9.99 of 10.5 ps⁻¹ and consumed 1,500 of about 1,600 force calls per step. Those costs were measured with Python ARTn refinement. <a href="https://github.com/Kerrator/ai-workflow-engineering/issues/74">#74</a></p>
+<h3 id="a-concerted-hop-can-contribute-to-the-total-rate-twice">A concerted hop can contribute to the total rate twice</h3>
+<p><strong>Defaults — possible.</strong> When the two largest displacements nearly tie, the choice of central atom can change. A placement is one catalogue event applied at one atom in one orientation; in a symmetric environment, one atom can hold several. The duplicate checks miss pairs that differ in both central atom and reference ID, and copies of one reference event on different atoms when no atom holds two or more placements of it. Loading an older catalogue via <code>[Control] reference_table</code> can also retain duplicates.</p>
+<p>Before the key selection fix, 9 of 10 pARTn runs on a 447-atom NiCr slab listed a 37-atom motion twice. One step-1 total was 0.1619 ps⁻¹. Dropping Cr 422 (reference 148) and keeping Ni 421 (reference 150) with all other rates fixed would give 0.1223 ps⁻¹. Any residual rate error is unmeasured. The duplicate filter can also merge events whose saddles differ by less than <code>[PSR] matching_score_thr</code>. On one central atom their endpoints must match within it too, and their barriers within 0.1 eV. For one reference event on different central atoms, the filter compares only the saddle positions of shared atoms, and only when some atom holds two or more placements of that event. With one placement per atom, copies are not compared and each one counts. Settings above the default 0.1 Å make a merge more likely, which can <a href="#a-distinct-event-can-be-lost-as-a-duplicate">lose a real event</a>, and do not catch the missed copies, which are never compared. To count each path once, use <a href="user_guide.html#directional-selection">directional selection</a> where its limits allow. Whether the merged pairs are one path or two is not settled. <a href="https://github.com/Kerrator/ai-workflow-engineering/issues/15">#15</a></p>
+<h3 id="a-wrong-placement-still-counts-in-the-total-rate">A wrong placement still counts in the total rate</h3>
+<p><strong>Defaults — possible.</strong> pyKMC draws one placement from the full rate table and checks only that one, to within <code>[PSR] matching_score_thr</code> per atom (default 0.1 Å). If it misses the expected minima by more than that, it is removed and the draw is repeated, but the time of the rejected draw is not kept. A wrong placement that misses by less is run, and nothing in the log shows it. Placements that are never drawn stay in the total rate, so waiting times are too short on average. If a placement that is always rejected when drawn carries a share <em>p</em> of the table's total rate, and <em>R</em> is the correct total without it, the mean waiting time is [1 − <em>p</em>(1 − <em>p</em>)] / <em>R</em> instead of 1 / <em>R</em>. With several such placements that carry <em>p</em> together, the wait can be short by up to <em>p</em>. A rejected draw affects only the time of its step, not the odds between the correct events. But when the placement's start is wrong inside <code>rcut</code>, or its end is wrong on the stored neighbours, pyKMC also deletes the catalogue event, and its linked reverse unless another event still uses it. Only the failed event's environment is searched again, so their correct placements can stay missing until a search finds the event.</p>
+<p>Each rejected draw is logged as <code>Reconstruction fails</code> in <code>pykmc.log</code>, except at <code>[Control] verbosity = 0</code>. The share of steps with such a line estimates the average <em>p</em>. Wrong placements are more likely around extended defects, where atoms beyond the cutoff move. Most example inputs, and the sample in the user guide, set <code>matching_score_thr</code> to 0.3 or 0.4 Å. <code>[Reconstruction] preselect_directions = true</code> checks every placement before the draw, and checks the start to within <code>direction_position_thr</code> (0.05 Å). It needs <code>saddle_disp_thr = 0</code>, a fully periodic orthorhombic cell, and basins, recycling, bias and the event cache off. See <a href="user_guide.html#directional-selection">directional selection</a>.</p>
+<h3 id="a-reverse-link-can-name-the-wrong-event">A reverse link can name the wrong event</h3>
+<p><strong>Defaults — possible.</strong> Each reference event stores <code>idx_backward</code>, the event that returns from its product. A new event is linked to the first stored event that matches its reverse: same starting environment ID, barrier within 0.25 eV, and separate saddle and final-state fits. The stored event's starting positions and final environment ID are not compared, so it can lead to a different state. When an event's reverse is removed but the event stays, it is relinked to the lowest-index remaining event that links to it, with no endpoint check. An event with the same environment at both ends is stored once, as its own reverse, when its two barriers differ by less than <code>[EventSearch] self_reverse_energy_thr = 0.25</code> eV.</p>
+<p>Three places use a stored link only when the linked event starts in the atomic environment where this one ends, and ends where it starts: basin detection, the basin connectivity table, and the <code>dE backward</code>, <code>dE asym</code> and <code>dra_f</code> columns of <code>pykmc.events</code>. Any other link counts as not known: no basin starts from it, inside a basin the state it leads to counts as an exit unless that state is already in the basin, and those columns are NaN (only <code>dra_f</code> with <code>preselect_directions = true</code>). NaN means that pyKMC does not know the reverse, not that there is none: a correct link is refused too when its start and end environment IDs are not this event's end and start IDs, for example when two atoms move almost equally far and two searches centred the path on different ones. With <code>[Control] basin = True</code>, the first drawn event refused for this reason is logged as <code>No basin: the selected event's stored reverse is not known</code> (the log calls the environment IDs labels), and the total is logged when the run closes. Refusals inside a basin are not counted. Other places follow the link without this check: the event cache with <code>[EventCache] reverse = True</code>, which compares the barrier and the positions instead, the experimental basin export, and the removal of a failed event. When a failed event is removed from the catalogue, the event it links to and the events that link to it are removed too, each unless another event links to it. Only the failed event's environment is searched again.</p>
+<p>A link that passes can still name the wrong event. Two different paths A→B and B→A pass as each other's reverse, and so do any two events that start and end in one and the same environment. An event stored as its own reverse uses its forward barrier for both directions, so with basins on, a pair whose two barriers straddle <code>[Basin] energy_thr</code> can start a basin its true reverse would not. With basins and the event cache off, the link itself changes only those log columns and which events a failed reconstruction removes. But a wrong link can also mean that the event's own reverse was never stored. Its rate is then missing from the state it starts from. With <code>preselect_directions = true</code>, <code>dE backward</code> and <code>dE asym</code> are measured instead. A catalogue loaded via <code>[Control] reference_table</code> keeps its old links. If you load an old catalogue and the total logged at the end of a basin run is a large share of its steps, start again with neither <code>reference_table</code> nor <code>visited_environments</code>: with the second alone, pyKMC does not search those environments again.</p>
+<h3 id="a-distinct-event-can-be-lost-as-a-duplicate">A distinct event can be lost as a duplicate</h3>
+<p><strong>Defaults — possible.</strong> Two events can pass through nearly the same saddle and end in different minima. A new event with the same starting environment ID as a stored one and a barrier within 0.25 eV of it is refused as already known if separate fits of its saddle and of its final minimum both match within <code>[PSR] matching_score_thr</code> (default 0.1 Å). The two fits may use different rotations or mirrors, so a rotated or mirrored copy of a stored event is refused. pyKMC makes these copies itself, but only if the stored start is symmetric within <code>[IRA] sym_thr</code> (default 0.01 Å). If the event is first found where a small strain, for example from another defect, breaks that symmetry, the copies can be missing at every atom with that environment. No setting in this release rebuilds them. The duplicate filter of each step can also drop a placement. When one catalogue event is placed on several atoms and some atom holds two or more of its placements, the filter compares only the saddles. The dropped placement cannot be chosen in that step. <code>[Reconstruction] preselect_directions = true</code> replaces this step filter by one that also compares both ends, but it does not restore a copy the catalogue never made. Either loss makes the total rate too low, and a larger <code>matching_score_thr</code> makes it more likely. Most example inputs, and the sample in the user guide, set 0.3 or 0.4 Å. Low return barriers alone remove no event at the <code>[EventSearch]</code> defaults <code>emin_event = 0.0</code> and <code>backward_emin_event = 0.0</code> eV; whether a second minimum with a very small return barrier is a separate state or a shoulder of the first is not known.</p>
+<h2 id="event-recycling">Event recycling</h2>
+<p>Both problems require <code>[Control] recycle = True</code>, which is off by default.</p>
+<h3 id="a-recycled-barrier-can-be-stale">A recycled barrier can be stale</h3>
+<p><strong>Defaults — no.</strong> With <code>[EventRecycling] style = displacement</code>, the default movement and distance checks look only at the event centre. It must move less than 0.02 Å and end more than 10 Å from the executed centre. A recycled event can keep its old geometry, barrier and rate even if its neighbours moved.</p>
+<p>On the 235,335-atom Fe loop at 750 K (seed 2), two step-2 barriers were 3.3 and 4.1 meV above the fresh values. The selected event’s rate was 4.92% lower and the total rate was 5.56% lower. Both runs selected atom 198423, reference 109, at step 2. The selections first differed at step 3. <a href="https://github.com/Kerrator/ai-workflow-engineering/issues/204">#204</a></p>
+<h3 id="an-old-event-can-move-a-newly-frozen-atom">An old event can move a newly frozen atom</h3>
+<p><strong>Defaults — no.</strong> A stored event can remain eligible after an atom crosses a freezing plane. A controlled example used <code>[EventRecycling] style = shell_displacement</code>, <code>shell_thr = 0.05</code> Å (default 0.005 Å) and a plane freezing atoms above x = 6.19 Å.</p>
+<p>An atom moved from x = 6.18 to 6.20 Å. The 0.020 Å shift would disqualify that stored shell at the default threshold. With the larger threshold and a stand-in minimizer, the reconstructed atom moved 0.034 Å in the initial minimum and 0.043 Å in the final minimum. With <code>[Control] basin = True</code>, a basin entered here inherits the displacement in the initial minimum. <a href="https://github.com/Kerrator/ai-workflow-engineering/issues/200">#200</a></p>
+<h2 id="basin-acceleration">Basin acceleration</h2>
+<p>These four cases require <code>[Control] basin = True</code> and actual entry into a basin. Basin handling is off by default. The event's barrier and that of its own stored reverse must both fall below <code>[Basin] energy_thr</code>, which defaults to 0.0 eV.</p>
+<h3 id="multiple-transitions-to-one-exit-can-use-the-wrong-saddle">Multiple transitions to one exit can use the wrong saddle</h3>
+<p><strong>Defaults — no.</strong> Without <code>[Experimental] local_basins</code>, the basin can use the last transition's saddle with the first transition's atom order. With the key on, each exit keeps its own saddle. A three-atom test used <code>[frozen_atoms] indices = 0</code>, <code>[Reconstruction] push_fraction = 0.95</code> (default 0.15) and the default <code>[PSR] matching_score_thr = 0.1</code>. With stand-in engine operations the endpoint check accepted a 0.060 Å displacement of the frozen atom. <a href="https://github.com/Kerrator/ai-workflow-engineering/issues/198">#198</a></p>
+<h3 id="a-moving-shell-can-release-frozen-atoms">A moving shell can release frozen atoms</h3>
+<p><strong>Defaults — no.</strong> The minimizer can recompute frozen membership after the shell centre moves. In a test using <code>[Basin] style = global</code> and a shell around atom 0 with radii 1.0 and 1.3 Å, the number of frozen atoms fell from three to zero. The state retained a 0.020 Å displacement from a stand-in minimizer. <a href="https://github.com/Kerrator/ai-workflow-engineering/issues/199">#199</a></p>
+<h3 id="state-construction-can-wrap-an-open-axis">State construction can wrap an open axis</h3>
+<p><strong>Defaults — no.</strong> With <code>defect_volume_mode = off</code>, the basin assumes periodicity on all axes when constructing a state or preparing an exit refinement. Neighbour clouds used for registration are still unwrapped as if every axis were periodic. In a 10 Å slab with an open z axis, the frozen atom at index 1 moved from near z = 10 Å to z = 0 Å even with an identity minimizer. <a href="https://github.com/Kerrator/ai-workflow-engineering/issues/201">#201</a></p>
+<h3 id="freezing-by-type-can-stop-state-construction">Freezing by type can stop state construction</h3>
+<p><strong>Defaults — no.</strong> With <code>[frozen_atoms] types = Fe</code>, both <code>global</code> and <code>global/reconstruction</code> basin styles omitted the atom types needed for selection. The test raised <code>NotImplementedError</code> before returning a state. The pARTn exit-refinement path also omits types when <code>refine_style = partn</code> and <code>active_volume = False</code>. <a href="https://github.com/Kerrator/ai-workflow-engineering/issues/202">#202</a></p>
+<h2 id="partn-and-python-artn">pARTn and Python ARTn</h2>
+<h3 id="a-local-push-can-miss-the-relevant-loop-motion">A local push can miss the relevant loop motion</h3>
+<p><strong>Defaults — unknown.</strong> With <code>[EventSearch] style = py_artn</code>, a search can lose negative curvature during the climb. One 4 Å loop-centred case used <code>[pARTn] push_mode = rad</code>, <code>push_step_size = 0.3</code>, <code>eigval_thr = -0.05</code> and <code>nnewchance = 3</code>. The default radial push uses a 1 Å radius, step size 0.4, threshold −0.01 and zero retries.</p>
+<p>On the 8,536-atom MCM2011 Fe loop, 48 of 70 searches across seven settings ended in eigenvalue loss. On a separate 2,009-atom Fe loop with nine interstitials, a 2.6 Å radial push found the target in 4 of 100 searches. The test harness used a push covering the loop motion and found it in 23 of 100. These are distinct measurements. <a href="https://github.com/Kerrator/ai-workflow-engineering/issues/208">#208</a></p>
+<h3 id="a-search-can-return-a-point-that-is-not-a-first-order-saddle">A search can return a point that is not a first-order saddle</h3>
+<p><strong>Defaults — possible.</strong> In every ARTn search and refinement, with pARTn (<code>partn</code>, the default refiner) as with Python ARTn (<code>py_artn</code>), the climb ends on the force test alone. The reported curvature is the lowest one, measured before the last move and relaxation. It can be negative even when the point is a minimum, and no second curvature is checked. An event that passes the endpoint and barrier checks still gets a rate. With <code>[RateConstant] style = htst</code>, <code>pykmc.log</code> warns <code>saddle has N negative modes (expected 1)</code> and the event uses <code>k0</code>. With <code>style = constant</code> the curvature is never checked.</p>
+<p>This can happen when the climb starts close to a saddle, as a refinement does. A tighter <code>[pARTn] forc_thr</code> (<code>r_forc_thr</code> for refinement) makes it less likely but does not rule it out. To check new reference events, use <code>[RateConstant] style = htst</code>, which counts their negative modes; it needs LAMMPS with the PHONON package and changes the rates (see <a href="htst.html">HTST prefactors</a>). Or search with <code>style = dimer</code>, which rejects a second unstable direction by default; its refinements still use ARTn. No setting counts the negative modes of a refined saddle.</p>
+<h2 id="event-cache">Event cache</h2>
+<h3 id="refusal-counts-can-obscure-the-reason-a-lookup-failed">Refusal counts can obscure the reason a lookup failed</h3>
+<p><strong>Defaults — no.</strong> These cases require <code>[EventCache] enabled = True</code>. With <code>reverse = True</code>, an energy mismatch can hide a nonfinite system or saddle coordinate in the refusal counts. A nonfinite backward reference minimum takes priority. The cache refused all eight synthetic combinations of four NaN locations and two energy settings. It reported five nonfinite values and three energy mismatches.</p>
+<p>With <code>search = True</code>, a NaN in a mapped final displacement can consume a search before storage fails. A later valid copy then misses. A nonfinite mapped saddle leaves the search available.</p>
+<p>No synthetic case produced an incorrect hit. In two separate <code>centre = midpoint</code> checks (default <code>move_atom</code>), the computed extents of 4.000000001 and 4.0000000006 Å both exceeded the 4 Å reach. The cache correctly refused both. The setup used two Ni atoms in a 20 Å cell and a 2 Å radius. In a Mac cutoff check, the distance between the two absolute positions was 2.500000000000001 Å. The relative coordinates used for the cutoff gave exactly 2.5 Å. <a href="https://github.com/Kerrator/ai-workflow-engineering/issues/134">#134</a></p>
+<h2 id="active-volumes">Active volumes</h2>
+<p>This problem needs <code>[EventSearch] active_volume = True</code>, or <code>defect_volume_mode</code> set to <code>union</code>, <code>centred</code> or <code>shaped</code>. Both are off by default.</p>
+<h3 id="a-barrier-found-with-one-set-of-moving-atoms-can-be-refined-with-another">A barrier found with one set of moving atoms can be refined with another</h3>
+<p><strong>Defaults — no.</strong> A search moves the atoms around the atom it starts from. The event is stored under the atom that moves most, and refinement moves the atoms around that atom at its new site. With <code>active_volume = True</code> the two sets differ whenever these are two different atoms. With a whole-defect mode, a search that starts on an atom that is not one of the defect's own centres, such as one added by <code>neighbors_add</code>, moves a sphere, while refinement can move the whole-defect volume.</p>
+<p>The barrier can then change. If it changes by more than <code>refined_energy_thr</code> (default 0.05 eV), the refinement is rejected. The event is then missing from that step's rates, and the log shows <code>Refinement mismatch</code>. A smaller change is accepted. An event that <code>refine_thr</code> leaves unrefined keeps the stored barrier. To avoid the problem, leave both settings off. On a large cell, where an active volume is <a href="best_practices.html#active-volume">recommended</a>, look for <code>Refinement mismatch</code> in <code>pykmc.log</code>: each such line marks a rejected refinement, although another placement may still supply the same event.</p>
+<h2 id="platform-and-example-checks">Platform and example checks</h2>
+<h3 id="fe-and-ni-examples-can-differ-across-platforms">Fe and Ni examples can differ across platforms</h3>
+<p><strong>Defaults — no.</strong> These examples used Python ARTn for both search and refinement. They set <code>[EventSearch] refine_style = py_artn</code> instead of the usual pARTn refiner. In the 6,746-atom Fe bivacancy case, Linux reported 395 refinement attempts and macOS 446, both at a first barrier of 0.5703 eV. This difference remains unresolved. A later Mac reference of 536 attempts used different geometry settings and cannot resolve the earlier discrepancy. In the 4,001-atom Ni interstitial cache audit, Linux and macOS counted 39 and 41 moved atoms at step 1, both at 0.2092 eV. <a href="https://github.com/Kerrator/ai-workflow-engineering/issues/105">#105</a></p>
+<p>The three Ni cache-audit variants now set <code>[Lammps] minimize = 0.0 1e-4 10000 100000</code>. The template still uses <code>1e-10 1e-12 10000 10000</code>. For the base cache-audit variant with seed 1, the Mac and a Linux host both counted 43 moved atoms at the new setting. The first barrier rose by 0.000333 eV relative to the template, within the 0.005 eV tolerance. The Mac and Linux runs with the override both failed against the old records. On the Mac, both settings selected atom 1867 and reference 0, but from different rows. Row 0 with the template gave an x displacement of −0.761 Å. Row 5 with the override gave +0.761 Å. The corresponding direction on Linux is unverified. See the <a href="#different-saddle-row-orders-can-produce-a-false-mismatch">related saddle-order check</a>.</p>
+<h3 id="an-fe-example-can-stop-during-its-first-parallel-search-on-wsl">An Fe example can stop during its first parallel search on WSL</h3>
+<p><strong>Defaults — unknown.</strong> The 1,999-atom Fe monovacancy example used pARTn, 10 searches per environment and seven sessions on eight MPI ranks on a WSL host. Three of 18 launches across different revisions and controls recorded only step 0. The paired successes reported 0.6494 eV. The cause remains unknown. The rank-zero and worker exception handlers now try to print and flush Python tracebacks before MPI abort. A native exit can bypass them.</p>
+<p>In two synthetic cases the example checker printed <code>FAILED</code> when a simulated launcher exited with status 1 and the log also said <code>No events have been found</code>. A successful retry then gave a passing result. This can affect unseeded checks and smoke checks. The saved Fe failures show no such combination. <a href="https://github.com/Kerrator/ai-workflow-engineering/issues/106">#106</a></p>
+<h3 id="different-saddle-row-orders-can-produce-a-false-mismatch">Different saddle row orders can produce a false mismatch</h3>
+<p><strong>Defaults — no.</strong> In an earlier 19-entry Linux check at <code>7b7825bb</code>, three Ni cache-audit entries and the 1,999-atom Fe dimer entry failed. The Fe case enabled active volume and selected Python ARTn refinement. Its discrepancy was in the comparison of saved results. Comparing its saddle rows in file order gave apparent discrepancies of 6.2 Å for reference 0 and 5.7 Å for reference 1. <a href="https://github.com/Kerrator/ai-workflow-engineering/issues/168">#168</a></p>
+<p>A later 21-entry check at <code>2faf80ee</code> also included the 3,457-atom Fe dimer case. A Linux and a WSL host each passed 16 of 21 entries. Rechecking those saved results with one-to-one saddle pairing within each reference (0.001 Å tolerance) resolved both Fe dimer failures on each host. Each then passed 18 of 21. The three Ni step-1 energy checks still failed. This replay covered the 21-entry check only. The original verdicts are preserved. <a href="https://github.com/Kerrator/ai-workflow-engineering/issues/257">#257</a></p>
+<h2 id="previously-reported-problems">Previously reported problems</h2>
+<ul>
+<li><strong>Basins in earlier versions.</strong> In 1.0.0 and in builds up to <code>70a6e5ce</code>, a basin run without <code>[Experimental] local_basins</code> drew its exits from the wrong probabilities, choosing exits that open early too often, and could start a basin on an event that does not return. Repeat earlier basin runs whose path matters.</li>
+<li><strong>Dimer startup and saddle order.</strong> A stationary start can stall. <code>ecfcaf6e</code> allows up to three steps along the search mode to leave it. An analytic example previously admitted a saddle with two unstable directions and a barrier near 1 eV. By default, <code>b634edd4</code> estimates the second curvature in the projected subspace. It rejects the saddle if the estimate is unresolved or below −0.01 eV/Å². Explicit <code>[Dimer] seakmc_acceptance = True</code> bypasses this check. <a href="https://github.com/Kerrator/ai-workflow-engineering/issues/13">#13</a></li>
+<li><strong>Cu vacancy example.</strong> The shipped pARTn settings in <code>7c048b62</code> use a 4 Å push, step 0.3, eigenvalue threshold −0.5 and three retries. A separate check at <code>84c7116a</code> used those tuned settings with the input guard removed. It found the vacancy hop in 60 of 60 runs. Stock pARTn settings can still miss it. <a href="https://github.com/Kerrator/ai-workflow-engineering/issues/101">#101</a></li>
+<li><strong>Offline rank test.</strong> In the saved Linux failure, wrapping one row alone put the expected saddle x coordinate about 1.78 × 10⁻¹⁵ Å below the stored value. <code>2e5d7c97</code> wraps the full array before selecting the moving atom and keeps the exact assertion. No simulation setting was involved. <a href="https://github.com/Kerrator/ai-workflow-engineering/issues/102">#102</a></li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": ".", "features": ["content.code.copy", "content.code.annotate", "content.code.highlight", "content.tabs.link"], "search": "assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"provider": "mike"}}</script>
+    
+    
+      <script src="assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="javascripts/mathjax.js"></script>
+      
+        <script src="https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-mml-chtml.js"></script>
+      
+    
+  </body>
+</html>

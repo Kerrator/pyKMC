@@ -1,0 +1,3564 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+      
+      
+        <link rel="canonical" href="https://hugomoison.github.io/pyKMC/develop/htst.html">
+      
+      
+        <link rel="prev" href="best_practices.html">
+      
+      
+        <link rel="next" href="known_issues.html">
+      
+      
+        
+      
+      
+      <link rel="icon" href="assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>HTST prefactors - pyKMC</title>
+      
+    
+    
+      <link rel="stylesheet" href="assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CJetBrains+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"JetBrains Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="assets/_mkdocstrings.css">
+    
+      <link rel="stylesheet" href="stylesheets/gruvbox.css">
+    
+    <script>__md_scope=new URL(".",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="deep-orange" data-md-color-accent="red">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#htst-rate-prefactors" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+      <div data-md-color-scheme="default" data-md-component="outdated" hidden>
+        
+      </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="index.html" title="pyKMC" class="md-header__button md-logo" aria-label="pyKMC" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            pyKMC
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              HTST prefactors
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="deep-orange" data-md-color-accent="red"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="deep-orange" data-md-color-accent="red"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9 2c-1.05 0-2.05.16-3 .46 4.06 1.27 7 5.04 7 9.54s-2.94 8.27-7 9.54c.95.3 1.95.46 3 .46a10 10 0 0 0 10-10A10 10 0 0 0 9 2"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="index.html" title="pyKMC" class="md-nav__button md-logo" aria-label="pyKMC" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    pyKMC
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="index.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting Started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting Started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_1" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_1" id="__nav_2_1_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_1_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_1">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Installation
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="install/installation.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview and manual install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="install/pykmc_linux_Compile_Instructions.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Linux
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="install/pykmc_mac_Compile_Instructions.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    macOS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="general_algorithm.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    General Algorithm
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="user_guide.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="output_files.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Output Files
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="atomic_environments.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Atomic Environment
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="event_cache.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Event Cache
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="adaptive_event_cache.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Adaptive Refinement Starts
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="fe_event_cache.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Checking the Cache in bcc Fe
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="recycling.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Event Recycling
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="active_volumes.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Active Volumes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="basins.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Basins
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="symmetries.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Symmetries
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="best_practices.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Best Practices
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HTST prefactors
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="htst.html" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HTST prefactors
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#what-it-does" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What it does
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#quick-start" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Quick start
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Quick start">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#with-python-artn-on-a-gpu" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        With Python ARTn on a GPU
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#which-events-get-a-prefactor-and-what-it-costs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Which events get a prefactor, and what it costs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#hessian-region" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Hessian region
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#which-value-the-sphere-converges-to" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Which value the sphere converges to
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#choosing-the-radius" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Choosing the radius
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Choosing the radius">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#small-cells-and-isolated-bodies" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Small cells and isolated bodies
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#finite-difference-step" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Finite-difference step
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#keys" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Keys
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#startup-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Startup checks
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#per-event-fallbacks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Per-event fallbacks
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#frozen-atoms" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Frozen atoms
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#basins" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Basins
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#restarts-and-reused-reference-tables" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Restarts and reused reference tables
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#scratch-files" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scratch files
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#references" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        References
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="known_issues.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Known Issues
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="parameters.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KMC Parameters
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="dev_strategy_pattern.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Strategy pattern
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="dev_results.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Result type
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="dev_engine.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Engine
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="dev_region.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Region
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="dev_parallelization_manager.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Manager and Parallelization
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="dev_random.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Random numbers
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="dev_code_formatting.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Code formatting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="dev_examples_ratchet.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Examples ratchet
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    API Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_1" >
+        
+          
+          <label class="md-nav__link" for="__nav_6_1" id="__nav_6_1_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Simulation
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_1_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6_1">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Simulation
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/kmc.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KMC
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/initializer.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Initializer
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/run.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Run
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/config.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Config
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/log.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Log
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/info_simulation.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Info
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_6_2" id="__nav_6_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    State
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    State
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/system.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    System
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/neighbors_list.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    NeighborsList
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/atomic_environment.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AtomicEnvironment
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/environments.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Environments
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/region.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Region
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_6_4" id="__nav_6_4_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Events
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Events
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/event_table.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EventTable
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/event_recycling.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EventRecycling
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/reconstruction.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reconstruction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_6_5" id="__nav_6_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Saddle
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Saddle
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/eventsearch.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EventSearch
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/refinement.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Refinement
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6_6" id="__nav_6_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Matching
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Matching
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/point_set_registration.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    PointSetRegistration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/symmetries.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Symmetries
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/rate_constant.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    RateConstant
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/algorithms.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Algorithms
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/bias.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Bias
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/basins.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Basins
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/active_volume.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ActiveVolume
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_12" >
+        
+          
+          <label class="md-nav__link" for="__nav_6_12" id="__nav_6_12_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Engine and parallelism
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Engine and parallelism
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/engine.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Engine
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/lammpsengine.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    LammpsEngine
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/manager.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Manager
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/factory.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Factory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_13" >
+        
+          
+          <label class="md-nav__link" for="__nav_6_13" id="__nav_6_13_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Core
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_13_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6_13">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Core
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/result.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Result
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/core.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Core
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/rng.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rng
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/constants.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Constants
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/utils.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Utils
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#what-it-does" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What it does
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#quick-start" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Quick start
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Quick start">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#with-python-artn-on-a-gpu" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        With Python ARTn on a GPU
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#which-events-get-a-prefactor-and-what-it-costs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Which events get a prefactor, and what it costs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#hessian-region" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Hessian region
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#which-value-the-sphere-converges-to" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Which value the sphere converges to
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#choosing-the-radius" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Choosing the radius
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Choosing the radius">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#small-cells-and-isolated-bodies" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Small cells and isolated bodies
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#finite-difference-step" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Finite-difference step
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#keys" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Keys
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#startup-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Startup checks
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#per-event-fallbacks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Per-event fallbacks
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#frozen-atoms" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Frozen atoms
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#basins" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Basins
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#restarts-and-reused-reference-tables" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Restarts and reused reference tables
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#scratch-files" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scratch files
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#references" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        References
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+
+<h1 id="htst-rate-prefactors">HTST rate prefactors</h1>
+<p>HTST is experimental and off by default: it runs only when an input selects
+<code>[RateConstant] style = htst</code>. With that style, pyKMC computes a harmonic transition
+state theory (HTST) prefactor <span class="arithmatex">\(\nu_0\)</span> per reference event instead of using the same <code>k0</code>
+for all of them.
+<a href="#which-events-get-a-prefactor-and-what-it-costs">Which events</a> use which <span class="arithmatex">\(\nu_0\)</span> is
+described below.</p>
+<p>Every number on this page was measured on a first-neighbour vacancy hop in fcc Ni with the
+Ni v6 EAM potential (<code>tests/data/Ni_v6_2.0_LKBeland2016.eam</code>), unless stated otherwise.</p>
+<h2 id="what-it-does">What it does</h2>
+<p>The rate constant of an event is</p>
+<div class="arithmatex">\[
+k = \nu_{0} e^{-\frac{dE_{forward}}{k_{b}T}}
+\]</div>
+<p>where <span class="arithmatex">\(\nu_0\)</span> is the Vineyard prefactor (Vineyard, 1957): the product of the <span class="arithmatex">\(3n\)</span> normal-mode
+frequencies at the minimum divided by the product of the <span class="arithmatex">\(3n-1\)</span> real frequencies at the saddle,
+for the <span class="arithmatex">\(n\)</span> atoms that are displaced to build the Hessians (when the sphere covers the
+whole system the three translations are removed, which leaves <span class="arithmatex">\(3n-3\)</span> and <span class="arithmatex">\(3n-4\)</span> modes).</p>
+<div class="arithmatex">\[
+\nu_{0} = \frac{\prod_{i=1}^{3n} \nu_{i}^{min}}{\prod_{i=1}^{3n-1} \nu_{i}^{saddle}}
+\]</div>
+<p>The Hessians are computed by finite differences with the LAMMPS <code>dynamical_matrix</code> command.</p>
+<p><strong>Units.</strong> Rate constants are in ps⁻¹. <span class="arithmatex">\(\nu_0\)</span> is in THz (1 THz = 1 ps⁻¹), the unit LAMMPS
+reports frequencies in and the unit of <code>k0</code>. <code>k0</code> is in ps⁻¹: <code>k0 = 10</code> is <span class="arithmatex">\(10^{13}\)</span> Hz. Under
+<code>style = htst</code>, <code>k0</code> is the prefactor of every reference event whose <span class="arithmatex">\(\nu_0\)</span> could not be
+computed, and a <code>k0</code> above 1000 ps⁻¹ is refused at startup: a value typed in Hz by mistake
+would make every such event dominate the simulation.</p>
+<p><strong>Requirements.</strong> To compute a new prefactor, HTST uses pyKMC's
+<a href="dev_parallelization_manager.html">Manager</a> to send Hessian jobs to workers running the
+LAMMPS <a href="dev_engine.html">Engine</a>. LAMMPS must include the PHONON package: the install
+scripts in <code>scripts/installation/</code> and the manual install of the README build LAMMPS
+without it, so add <code>-DPKG_PHONON=on</code> to their LAMMPS <code>cmake</code> command before an HTST run.
+A run with <code>style = htst</code> on a LAMMPS without PHONON stops at startup, before the first
+Hessian; <code>style = constant</code> does not need it. The simulation cell must be orthogonal and
+periodic in every direction.</p>
+<p>With <code>style = htst</code>, pyKMC registers the HTST <a href="dev_engine.html#engineextension">engine extension</a>
+automatically. If you launch your own workers, include <code>HTSTLammpsExtension</code> in the
+<code>engine_extensions</code> passed to <code>EngineManagerFactory</code> before launch. The <code>constant</code>
+strategy needs only its rate settings.</p>
+<h2 id="quick-start">Quick start</h2>
+<div class="language-ini highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="k">[RateConstant]</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="na">style</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">htst</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="na">k0</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">10</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="na">T</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">300</span>
+</span></code></pre></div>
+<p>The Hessian of an event is computed on the atoms within <code>rmov = 8.0</code> Å of the moving
+atom, surrounded by a frozen shell, whether the active volume is on or not. See
+<a href="#hessian-region">Hessian region</a> and <a href="#choosing-the-radius">Choosing the radius</a> before a
+production run.</p>
+<h3 id="with-python-artn-on-a-gpu">With Python ARTn on a GPU</h3>
+<p>HTST works with Python ARTn searches on a KOKKOS GPU (see the
+<a href="user_guide.html">user guide</a>). Put the KOKKOS arguments in <code>search_cmdargs</code> and
+<code>group_cmdargs</code>, not in <code>cmdargs</code>. Each Hessian runs in a serial scratch instance that
+takes only <code>cmdargs</code>, so it runs on the CPU with <code>pair_style</code>. The LAMMPS library named
+by <code>library</code> must still include PHONON.
+<code>tests/data/input_gpu_py_artn_htst.in</code> is a complete input:</p>
+<div class="language-ini highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="k">[Control]</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="na">group_size</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">1</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="k">[Lammps]</span>
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="na">min_style</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">cg</span>
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="na">search_cmdargs</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">-k on g 1 -sf kk -pk kokkos newton on neigh half</span>
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="na">group_cmdargs</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">-k on g 1 -sf kk -pk kokkos newton on neigh half</span>
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>
+</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="k">[EventSearch]</span>
+</span><span id="__span-1-10"><a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a><span class="na">style</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">py_artn</span>
+</span><span id="__span-1-11"><a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a><span class="na">active_volume</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">True</span>
+</span><span id="__span-1-12"><a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a>
+</span><span id="__span-1-13"><a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a><span class="k">[RateConstant]</span>
+</span><span id="__span-1-14"><a id="__codelineno-1-14" name="__codelineno-1-14" href="#__codelineno-1-14"></a><span class="na">style</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">htst</span>
+</span><span id="__span-1-15"><a id="__codelineno-1-15" name="__codelineno-1-15" href="#__codelineno-1-15"></a><span class="na">k0</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">10</span>
+</span><span id="__span-1-16"><a id="__codelineno-1-16" name="__codelineno-1-16" href="#__codelineno-1-16"></a><span class="na">T</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">300</span>
+</span></code></pre></div>
+<h2 id="which-events-get-a-prefactor-and-what-it-costs">Which events get a prefactor, and what it costs</h2>
+<table>
+<thead>
+<tr>
+<th>Event</th>
+<th>Hessians</th>
+<th><span class="arithmatex">\(\nu_0\)</span></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>New reference event</td>
+<td>3 jobs (first minimum, saddle, second minimum)</td>
+<td>forward and backward</td>
+</tr>
+<tr>
+<td>New reference event without a backward event of its own (it is its own reverse, or its reverse is already known)</td>
+<td>2 jobs (first minimum, saddle)</td>
+<td>forward</td>
+</tr>
+<tr>
+<td>Active event, refined or not</td>
+<td>none</td>
+<td>the <span class="arithmatex">\(\nu_0\)</span> of its reference event, with its own energy barrier</td>
+</tr>
+<tr>
+<td>Recycled active event</td>
+<td>none</td>
+<td>kept, like its refined energy barrier</td>
+</tr>
+<tr>
+<td>Event inside a basin</td>
+<td>none</td>
+<td>the <span class="arithmatex">\(\nu_0\)</span> of its reference event (see <a href="#basins">Basins</a>)</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>A reference event whose Hessian calculation fails uses <code>k0</code>, and a warning in <code>pykmc.log</code>
+  names the event and the reason (see <a href="#per-event-fallbacks">Per-event fallbacks</a>). The
+  active events built on it use <code>k0</code> too.</li>
+<li>With a prefactor per event, the rate constant is no longer a monotone function of the energy
+  barrier. The events that are not worth refining (<code>refine_thr</code>) are therefore selected by the
+  rate constant of their reference event, not by its energy barrier, under every <code>style</code>.
+  With a constant prefactor the two rules select the same events, except with a reference
+  table written at another temperature (see
+  <a href="#restarts-and-reused-reference-tables">Restarts and reused reference tables</a>).</li>
+<li>Each Hessian takes <span class="arithmatex">\(6 n\)</span> force evaluations on the atoms present in the calculation, on one
+  core of a session. Measured on one core of an Apple M1 Max:</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Region</th>
+<th>Displaced / present atoms</th>
+<th>Time per Hessian</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>rmov = 8</code> on a 2047-atom cell</td>
+<td>193 / 2019</td>
+<td>3.1 s</td>
+</tr>
+</tbody>
+</table>
+<p>Each job computes and diagonalizes one Hessian on the session leader. The Manager
+can run the jobs for a saddle and its minima on separate sessions. Within one
+batch, the strategy reuses a spectrum for the same coordinates and the same
+ordered sets of present and displaced atoms. It combines the spectra in request
+order. A failed saddle affects both directions. A failed minimum affects only
+directions that start there.</p>
+<h2 id="hessian-region">Hessian region</h2>
+<p>The atoms <strong>displaced</strong> by the finite differences define the Hessian. The other atoms <strong>present</strong>
+in the calculation are kept fixed, and the rest of the system is left out.</p>
+<table>
+<thead>
+<tr>
+<th>Displaced</th>
+<th>Present and fixed</th>
+<th>Left out</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>within <code>rmov</code> of the moving atom's position at the saddle</td>
+<td>a shell of two force cutoffs (<code>rbuff</code> overrides it)</td>
+<td>beyond the shell</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>The region does not depend on the active volume: <code>[RateConstant]</code> <code>rmov</code> and <code>rbuff</code> are
+  separate from the keys of the same names in <code>[EventSearch]</code>, so with a large active volume
+  the Hessian stays the size <code>[RateConstant] rmov</code> gives it.</li>
+<li>The atoms are selected by the region module, with minimum-image distances in every
+  direction. A cell with a direction that is not periodic is refused at startup for that
+  reason.</li>
+<li>The force cutoff is read from LAMMPS at startup, when <code>rbuff</code> is not set. It is 6.5 Å for Ni v6, 5.3 Å for the
+  Mendelev Fe potential and 3.77118 Å for Stillinger-Weber Si, so the default shells are 13,
+  10.6 and 7.54236 Å. A potential whose real range exceeds two cutoffs (message-passing
+  machine-learning potentials, screened MEAM) needs a larger <code>rbuff</code>.</li>
+<li>The forward and reverse directions use the same region, centred on the forward
+  mover's position at the saddle. Both minima use the saddle's atom selection.
+  When building <code>RateRequest</code> objects directly, set <code>saddle_center</code> to the same
+  atom index for both directions if their <code>central_atom</code> values differ.</li>
+<li>Each calculation runs in a serial LAMMPS instance of its own, on one core of a session. The
+  engines used for the searches and refinements are not modified.</li>
+</ul>
+<h2 id="which-value-the-sphere-converges-to">Which value the sphere converges to</h2>
+<p>The prefactor depends on which atoms are displaced. With the sphere, the rest of the cell sits
+at the relaxed positions of each state, and the prefactor converges with the radius to a limit
+of its own: 27.2 to 28.3 THz for the vacancy hop in fcc Ni (<code>rmov</code> = 8 to 18 Å on an
+8787-atom cell). The value with every atom of a 2047-atom cell displaced, at fixed volume, is
+23.28 THz, about 20 % lower. This offset is measured; its origin (the relaxation volume of the
+saddle) is the likely explanation, not a derivation. Prefactors computed with a sphere are
+consistent among the events of a run, but all of them carry the offset.</p>
+<h2 id="choosing-the-radius">Choosing the radius</h2>
+<p>Converge <code>rmov</code> on your own system, and on the events it finds, before a long run:</p>
+<ol>
+<li>Write an input with <code>n_steps = 1</code> and your usual <code>n_sessions</code>.</li>
+<li>Run it in separate directories with <code>rmov</code> = 4, 6, 8, 10 and 12. Where possible the
+   cell should be larger than 2 × (<code>rmov</code> + shell), so that the displaced atoms do not
+   interact with their own periodic images.</li>
+<li>In each <code>reference_table.pickle</code>, find the event of interest by its energy barrier and
+   read its prefactor:
+   <div class="language-python highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="n">table</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">read_pickle</span><span class="p">(</span><span class="s2">"reference_table.pickle"</span><span class="p">)</span>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="nb">print</span><span class="p">(</span><span class="n">table</span><span class="p">[[</span><span class="s2">"idx_ref"</span><span class="p">,</span> <span class="s2">"energy_barrier"</span><span class="p">,</span> <span class="s2">"k_pref"</span><span class="p">]])</span>
+</span></code></pre></div></li>
+<li>Take the largest radius as the reference. Choose the smallest radius whose <span class="arithmatex">\(\nu_0\)</span> is within
+   5 % of it, at that radius and at every larger one.</li>
+</ol>
+<p>This converges to the limit of the sphere (see <a href="#which-value-the-sphere-converges-to">above</a>).</p>
+<table>
+<thead>
+<tr>
+<th>System</th>
+<th><code>rmov</code> (Å)</th>
+<th>Displaced atoms</th>
+<th><span class="arithmatex">\(\nu_0\)</span> (THz)</th>
+<th>Against 12 Å</th>
+<th>Time per event (s)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Ni v6, fcc, 2047 atoms</td>
+<td>4</td>
+<td>23</td>
+<td>15.38</td>
+<td>−43 %</td>
+<td>1.0</td>
+</tr>
+<tr>
+<td></td>
+<td>6</td>
+<td>83</td>
+<td>22.04</td>
+<td>−19 %</td>
+<td>3.9</td>
+</tr>
+<tr>
+<td></td>
+<td>8</td>
+<td>193</td>
+<td>26.73</td>
+<td>−1.8 %</td>
+<td>9.4</td>
+</tr>
+<tr>
+<td></td>
+<td>10</td>
+<td>383</td>
+<td>27.08</td>
+<td>−0.4 %</td>
+<td>19</td>
+</tr>
+<tr>
+<td></td>
+<td>12</td>
+<td>669</td>
+<td>27.20</td>
+<td>reference</td>
+<td>35</td>
+</tr>
+<tr>
+<td>Mendelev Fe, bcc, 1999 atoms, first half of the vacancy hop (forward)</td>
+<td>4</td>
+<td>18</td>
+<td>68.0</td>
+<td>−64 %</td>
+<td>0.3</td>
+</tr>
+<tr>
+<td></td>
+<td>6</td>
+<td>73</td>
+<td>141.5</td>
+<td>−24 %</td>
+<td>1.5</td>
+</tr>
+<tr>
+<td></td>
+<td>8</td>
+<td>182</td>
+<td>168.8</td>
+<td>−9.5 %</td>
+<td>4.4</td>
+</tr>
+<tr>
+<td></td>
+<td>10</td>
+<td>358</td>
+<td>183.6</td>
+<td>−1.5 %</td>
+<td>8.9</td>
+</tr>
+<tr>
+<td></td>
+<td>12</td>
+<td>612</td>
+<td>186.5</td>
+<td>reference</td>
+<td>16</td>
+</tr>
+</tbody>
+</table>
+<p>The time is for one reference event (three Hessians) on one core of an Apple M1 Max.</p>
+<p>With the 5 % rule this gives <strong>8 Å for fcc Ni and 10 Å for bcc Fe</strong>. The default is 8 Å.</p>
+<ul>
+<li>Both cells are 28 Å wide, so the rows at 10 and 12 Å include the interaction of the displaced
+  atoms with their periodic images.</li>
+<li>With the Mendelev potential the vacancy hop of bcc Fe has two barriers and an intermediate
+  minimum. The table is for its first half, and its large forward <span class="arithmatex">\(\nu_0\)</span> is specific to it.</li>
+<li>The same convergence with the radius is reported for the vacancy in α-Fe by Lazauskas
+  <em>et al.</em> (2014). Lefèvre López <em>et al.</em> (2024) report prefactors of the same order of
+  magnitude for FeNiCr alloys (6.6 × 10¹² s⁻¹ on average).</li>
+</ul>
+<h3 id="small-cells-and-isolated-bodies">Small cells and isolated bodies</h3>
+<p>When the sphere covers the whole system, every atom is displaced and the three translations
+are projected out.</p>
+<p>A body isolated by vacuum (a cluster, a molecule) gets no prefactor when all its atoms are
+displaced by a sphere that covers it entirely: its rotations
+are zero modes, and they are not removed. Its events use <code>k0</code>, and the warning says that the
+displaced atoms form an isolated body.</p>
+<h2 id="finite-difference-step">Finite-difference step</h2>
+<p><code>fd_step</code> is the displacement used by <code>dynamical_matrix</code> (0.01 Å by default). Do not go below
+0.01 Å with tabulated (spline) EAM potentials. On a region of 316 displaced atoms cut
+from an 8787-atom cell, the prefactor is 26.67 THz at 0.02 Å,
+26.65 THz at 0.01 Å, 26.76 THz at 0.005 Å (+0.4 %) and 26.94 THz at 0.0025 Å (+1.1 %).</p>
+<h2 id="keys">Keys</h2>
+<p>All the keys are in the <code>[RateConstant]</code> section. See <a href="parameters.html">KMC Parameters</a> for the
+full descriptions.</p>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>style</code></td>
+<td>mandatory</td>
+<td><code>constant</code> or <code>htst</code></td>
+</tr>
+<tr>
+<td><code>k0</code></td>
+<td><code>1.0</code></td>
+<td>prefactor (ps⁻¹) of the events without a <span class="arithmatex">\(\nu_0\)</span>; at most 1000 under <code>htst</code></td>
+</tr>
+<tr>
+<td><code>T</code></td>
+<td><code>300</code></td>
+<td>temperature (K)</td>
+</tr>
+<tr>
+<td><code>rmov</code></td>
+<td><code>8.0</code></td>
+<td>radius (Å) of the sphere of displaced atoms</td>
+</tr>
+<tr>
+<td><code>rbuff</code></td>
+<td>two force cutoffs</td>
+<td>thickness (Å) of the fixed shell around the sphere</td>
+</tr>
+<tr>
+<td><code>hessian_dir</code></td>
+<td>system temporary directory</td>
+<td>directory of the Hessian scratch files</td>
+</tr>
+<tr>
+<td><code>fd_step</code></td>
+<td><code>0.01</code></td>
+<td>finite-difference displacement (Å)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="startup-checks">Startup checks</h2>
+<p>A run that could never compute a prefactor stops at startup. The reason is written in
+<code>pykmc.log</code> (configuration errors are printed by every MPI rank instead).</p>
+<table>
+<thead>
+<tr>
+<th>Condition</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>k0</code> above 1000 ps⁻¹</td>
+<td>give <code>k0</code> in ps⁻¹ (10 ps⁻¹ = <span class="arithmatex">\(10^{13}\)</span> Hz)</td>
+</tr>
+<tr>
+<td><code>k0</code> is zero, negative or not a number</td>
+<td>give a positive <code>k0</code></td>
+</tr>
+<tr>
+<td><code>rmov</code>, <code>rbuff</code> or <code>fd_step</code> is not a positive, finite number (under any <code>style</code>)</td>
+<td>give a positive number</td>
+</tr>
+<tr>
+<td><code>free_radius</code> or <code>shell_width</code>, the earlier names of <code>rmov</code> and <code>rbuff</code> (under any <code>style</code>)</td>
+<td>rename the key</td>
+</tr>
+<tr>
+<td>A key of an earlier version of this style (<code>premin</code>, <code>nu0_zone_radius</code>, <code>require_one_negative_mode</code>, <code>nu0_min_THz</code>, <code>nu0_max_THz</code>), or <code>style = rpa</code> (under any <code>style</code>)</td>
+<td>remove the key, or use <code>style = htst</code> for <code>rpa</code> (it computed the same prefactor)</td>
+</tr>
+<tr>
+<td>Non-orthogonal cell</td>
+<td>use an orthogonal cell, or <code>style = constant</code></td>
+</tr>
+<tr>
+<td>A direction of the cell is not periodic</td>
+<td>use a periodic cell with a vacuum gap, or <code>style = constant</code></td>
+</tr>
+<tr>
+<td><code>hessian_dir</code> cannot be created or written</td>
+<td>give a writable directory</td>
+</tr>
+<tr>
+<td>LAMMPS has no PHONON package</td>
+<td>rebuild LAMMPS with <code>-DPKG_PHONON=on</code></td>
+</tr>
+<tr>
+<td>No <code>rbuff</code>, and the force cutoff cannot be read from LAMMPS</td>
+<td>set <code>rbuff</code></td>
+</tr>
+</tbody>
+</table>
+<p>Warnings are written, and the run continues, when:</p>
+<ul>
+<li><code>atom_coloring_mode = grey</code> with more than one species: the <span class="arithmatex">\(\nu_0\)</span> of a reference event is
+  computed with the species of the event it was found on, and it is reused by the events on
+  other species.</li>
+</ul>
+<p>Unless <code>verbosity = 0</code>, the log also gives, at startup, the LAMMPS version, the scratch
+directory, <code>fd_step</code> and the Hessian region.</p>
+<h2 id="per-event-fallbacks">Per-event fallbacks</h2>
+<p>When the prefactor of a reference event cannot be computed, the event uses <code>k0</code> and a warning
+is written:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>WARNING : Rate constant compute failed on reference event 12 (minimum has 1 negative modes (expected 0)), use backup value k0 = 10 ps^-1
+</span></code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Error code</th>
+<th>Reason</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>PrefactorError.SADDLE_NOT_FIRST_ORDER</code></td>
+<td>the saddle does not have exactly one negative mode</td>
+</tr>
+<tr>
+<td><code>PrefactorError.UNSTABLE_MINIMUM</code></td>
+<td>the minimum has a negative mode</td>
+</tr>
+<tr>
+<td><code>PrefactorError.NONFINITE_PREFACTOR</code></td>
+<td><span class="arithmatex">\(\nu_0\)</span> is not a finite positive number (a zero mode, such as the rotations of an isolated body, or non-finite Hessian entries)</td>
+</tr>
+<tr>
+<td><code>PrefactorError.FROZEN_OVERLAP</code></td>
+<td>a frozen atom is among the displaced atoms (see <a href="#frozen-atoms">Frozen atoms</a>)</td>
+</tr>
+<tr>
+<td><code>PrefactorError.NO_FROZEN_BOUNDARY</code></td>
+<td>every atom present is displaced, but the region is not the whole system</td>
+</tr>
+<tr>
+<td><code>PrefactorError.ENGINE_FAILURE</code></td>
+<td>the calculation failed (a LAMMPS error, an incomplete Hessian file, or a job that could not be sent or collected); the message gives the error</td>
+</tr>
+</tbody>
+</table>
+<p>The reference table stores the prefactor of each event in <code>k_pref</code> (ps⁻¹, i.e. THz): its
+<span class="arithmatex">\(\nu_0\)</span>, or <code>k0</code> when the calculation failed.</p>
+<ul>
+<li>There is no acceptance window: a <span class="arithmatex">\(\nu_0\)</span> outside 0.1–1000 THz is used as computed, and a
+  warning is written.</li>
+<li>There is no test on the residual forces of the minimum or the saddle: the number of negative
+  modes and the finiteness of the result are the only checks. A loose <code>[Lammps] minimize</code>
+  adds its own error to <span class="arithmatex">\(\nu_0\)</span>.</li>
+<li>Unless <code>verbosity = 0</code>, the log gives, at each step that has some, the number of prefactors
+  computed for the new reference events (one per direction).</li>
+</ul>
+<h2 id="frozen-atoms">Frozen atoms</h2>
+<ul>
+<li>If an atom of <code>[frozen_atoms]</code> is among the displaced atoms of an event, the event uses <code>k0</code>
+  and the warning says that the frozen region overlapped the HTST calculation space.</li>
+<li>A frozen atom that is only in the fixed shell or buffer has no effect.</li>
+</ul>
+<h2 id="basins">Basins</h2>
+<p>With <code>basin = True</code>, the rate constants inside a basin (the internal hops and the exits) use
+the prefactor of their reference event, like the active events.</p>
+<h2 id="restarts-and-reused-reference-tables">Restarts and reused reference tables</h2>
+<p>A reference event stores only the atoms around the event, so its <span class="arithmatex">\(\nu_0\)</span> cannot be recomputed
+when a reference table is loaded (<code>reference_table</code>). A loaded table is used as it was
+written: its rate constants (<code>k</code>) and prefactors (<code>k_pref</code>) are kept, whatever the <code>style</code>,
+the temperature and the Hessian region of the run that wrote it. The events found afterwards
+get their <span class="arithmatex">\(\nu_0\)</span> with the current settings.</p>
+<p>The refinement rule compares the stored rate constants. With a table written at another
+temperature it therefore does not select the events that rate constants at the temperature
+of the run would give.</p>
+<h2 id="scratch-files">Scratch files</h2>
+<ul>
+<li>Each Hessian is written to a file whose name starts with <code>pykmc_htst_</code>, in <code>hessian_dir</code>.
+  The file is deleted as soon as it is read, also when the calculation fails. Hessians are
+  not kept.</li>
+<li>By default <code>hessian_dir</code> is the system temporary directory (it follows <code>$TMPDIR</code>). On a
+  cluster, set <code>TMPDIR</code> to the local scratch of the job (for example <code>$SLURM_TMPDIR</code>) or give
+  an absolute <code>hessian_dir</code>: the input file does not expand environment variables.</li>
+<li>A killed job can leave <code>pykmc_htst_*</code> files behind. They are safe to delete.</li>
+<li>Each session also writes a LAMMPS log <code>lammps.log.&lt;n&gt;-htst</code> (<code>n</code> is the session number) in
+  the run directory. Every calculation rewrites it, so it holds the last one only. It is not
+  written with <code>[Lammps] verbosity = 0</code> (which <code>[Control] verbosity = 0</code> implies when the
+  <code>[Lammps]</code> key is not set).</li>
+</ul>
+<h2 id="references">References</h2>
+<ul>
+<li>G. H. Vineyard, <em>J. Phys. Chem. Solids</em> <strong>3</strong>, 121 (1957).</li>
+<li>T. Lazauskas, S. D. Kenny, R. Smith, <em>J. Phys.: Condens. Matter</em> <strong>26</strong>, 395007 (2014).</li>
+<li>Lefèvre López <em>et al.</em>, <em>Phys. Rev. Materials</em> <strong>8</strong>, 013609 (2024).</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": ".", "features": ["content.code.copy", "content.code.annotate", "content.code.highlight", "content.tabs.link"], "search": "assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"provider": "mike"}}</script>
+    
+    
+      <script src="assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="javascripts/mathjax.js"></script>
+      
+        <script src="https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-mml-chtml.js"></script>
+      
+    
+  </body>
+</html>
