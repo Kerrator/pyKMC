@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import TYPE_CHECKING
 
 import pandas as pd
@@ -784,12 +785,15 @@ class ActiveEventTable:
     ) -> None:
         """Replace `self.table` with the rows that survive the recycler's filter.
 
-        If no recycler is attached, clear the table (matches the prior
-        end-of-step `del active_table` behavior).
+        An `(atom_index, num_reference_event)` pair that loses a row here, to the
+        recycler or as an unrefined row, is dropped whole. If no recycler is
+        attached, clear the table (matches the prior end-of-step
+        `del active_table` behavior).
         """
         if self.recycler is None:
             self.table = self.table.iloc[0:0].reset_index(drop=True)
         else:
+            rows_before = Counter(self._pairs())
             self.table = self.recycler.select_recyclable(
                 self,
                 executed_idx,
@@ -804,6 +808,18 @@ class ActiveEventTable:
             if len(self.table) > 0:
                 refined = self.table["refined"].isin(["T", "RT"])
                 self.table = self.table.loc[refined].reset_index(drop=True)
+            # A pair that loses a row in this prune is dropped whole:
+            # `Refinement.execute` skips every symmetric copy of a carried pair,
+            # so the lost copy would be missing from the next step's table and
+            # from its total rate. The dropped pair is built again next step if
+            # its event still applies. Rows are counted from the start of this
+            # prune: a copy removed earlier in the step is not counted.
+            if len(self.table) > 0:
+                rows_after = Counter(self._pairs())
+                whole = [
+                    rows_after[pair] == rows_before[pair] for pair in self._pairs()
+                ]
+                self.table = self.table.loc[whole].reset_index(drop=True)
             # Mark carried-over rows in the events log: a recycled row shows as
             # 'RT' instead of 'T'. Idempotent for rows recycled over multiple
             # steps.
@@ -813,6 +829,16 @@ class ActiveEventTable:
                     for r in self.table["refined"]
                 ]
 
+    def _pairs(self) -> list[tuple[int, int]]:
+        """Return the `(atom_index, num_reference_event)` pair of each row, in order."""
+        return list(
+            zip(
+                self.table["atom_index"].astype(int).tolist(),
+                self.table["num_reference_event"].astype(int).tolist(),
+                strict=True,
+            )
+        )
+
     def existing_pairs(self) -> set[tuple[int, int]]:
         """Return `(atom_index, num_reference_event)` tuples already in the table.
 
@@ -821,13 +847,7 @@ class ActiveEventTable:
         """
         if len(self.table) == 0:
             return set()
-        return set(
-            zip(
-                self.table["atom_index"].astype(int).tolist(),
-                self.table["num_reference_event"].astype(int).tolist(),
-                strict=True,
-            )
-        )
+        return set(self._pairs())
 
     def add_events(
         self,

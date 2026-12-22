@@ -58,7 +58,8 @@ At the end of each KMC step, once the selected event has been applied:
 3. For every other row of the active table, compute the displacement of its central atom between the snapshot and the current positions. Drop the row if the displacement is `movement_thr` or more.
 4. Compute the distance between the row's central atom and the executed event's central atom, both at their current positions. Drop the row if the distance is `distance_thr` or less.
 5. Drop every row that was not refined. `refine_thr` leaves an event unrefined while much faster events carry the total rate, and that choice is made again at every step, so an unrefined row is rebuilt each time (a registration match, no saddle search) and is refined as soon as it matters.
-6. The surviving rows stay in the active table. The log reports `N events flagged for recycling`.
+6. Drop every remaining row of an (atom, reference event) pair that lost a row in steps 2 to 5. The next step skips refinement for every symmetric copy of a carried pair, so a pair that is carried in part would leave the dropped copy out of the table. A dropped pair is not refined on the spot: at the next step it is built again like any other event, if it still applies there (refined, served by the cache, or left unrefined under `refine_thr`). A cache hit is never carried, so a pair with a cache hit beside a refined copy is not carried. The rows are counted when this prune starts: a copy that the step removed earlier (a failed refinement, a failed placement, or a duplicate of another row) is not counted, and its pair can still be carried without it.
+7. The surviving rows stay in the active table. The log reports `N events flagged for recycling`.
 
 At the next step:
 

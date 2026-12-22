@@ -235,11 +235,15 @@ def test_refinement_stores_the_shell_and_the_table_prunes_on_it(
     assert table.table["refined"].tolist() == ["RT"]
     np.testing.assert_allclose(table.table.at[0, "shell_positions"], _MIN)
 
-    # One shell atom moves by 0.01 A: a lone row is never carried, so pair it up.
-    table.table = table.table.loc[[0, 0]].reset_index(drop=True)
-    system.positions[2] += np.array([0.0, 0.0, 0.01])
-    table.prune_for_recycling(0, system, system.positions.copy())
-    assert len(table.table) == 0
+    # One shell atom moves, 0.004 A then 0.010 A from where the row was refined:
+    # the row is carried below shell_thr and dropped above it. A lone row is
+    # never carried, so the executed row is a copy given another reference.
+    for shift, carried in ((0.004, 1), (0.006, 0)):
+        table.table = table.table.loc[[0, 0]].reset_index(drop=True)
+        table.table.at[0, "num_reference_event"] += 1
+        system.positions[2] += np.array([0.0, 0.0, shift])
+        table.prune_for_recycling(0, system, system.positions.copy())
+        assert len(table.table) == carried
 
 
 def test_config_and_kmc_wiring() -> None:
