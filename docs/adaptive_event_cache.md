@@ -181,8 +181,7 @@ refinement is still a failure. A warm start never teaches a new entry.
 **A failure after selection is different.** If reconstruction fails
 and the active table contains a warm result for any reference that the
 pending removals would retire, the run stops before another draw. This
-includes a backward partner removed with the failed reference. On this branch,
-the catalogue also retires a backward partner used by other references. Removing only one row could leave a
+includes a backward partner removed with the failed reference, but not one that another reference still uses: that one stays in the catalogue. Removing only one row could leave a
 second untrusted rate in the table. Read `pykmc.log` for the reference,
 the steps with unchecked uses across all its entries and the earliest
 suspect step. These diagnostics survive even if the step has no normal

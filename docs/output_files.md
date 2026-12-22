@@ -32,7 +32,7 @@ Step     dT(s)         T(s)          E(eV)             Ea(eV)      Ref   k_evt(p
 
 ## `pykmc.events`
 
-The applicable events of each step and the index of the selected one. The `Refined` column is `T` for an event refined in the current configuration, `F` for an event that keeps the values of its reference event, and `RT` / `RF` for the same cases when the event is recycled from the previous step (see [Event Recycling](recycling.md)).
+The applicable events of each step and the index of the selected one. The `Refined` column is `T` for an event refined in the current configuration, `F` for an event that keeps the values of its reference event, `C` for an event served by the event cache, and `RT` for a refined event recycled from the previous step (see [Event Recycling](recycling.md)). Unrefined events are not recycled. `dE backward`, `dE asym` and `dra_f` come from the event's stored reverse and are `NaN` when pyKMC does not know it; see [Known issues](known_issues.md#a-reverse-link-can-name-the-wrong-event). With `preselect_directions = true`, `dE backward` and `dE asym` are measured instead, so only `dra_f` can be `NaN`.
 
 ```
 #Step: 1
@@ -101,7 +101,7 @@ The configuration after each step, in extended XYZ format, readable with `ase.io
 
 ## `reference_table.pickle`
 
-The reference event table, a pandas DataFrame with one row per generic event. Each event is stored together with its backward event. The file name is set by `reference_table_output`, and the file can be given back with `reference_table` to reuse the events in a new simulation.
+The reference event table, a pandas DataFrame with one row per generic event. `idx_backward` names the stored backward event. It can be the event itself, an earlier row or the next row of a newly stored pair, and it can be the wrong one (see [Known issues](known_issues.md#a-reverse-link-can-name-the-wrong-event)). The file name is set by `reference_table_output`, and the file can be given back with `reference_table` to reuse the events in a new simulation.
 
 ```python
 import pandas as pd

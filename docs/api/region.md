@@ -20,6 +20,10 @@
     options:
         show_source: true
 
+::: pykmc.region.strategies.union_core_shell
+    options:
+        show_source: true
+
 ::: pykmc.region.strategies.plane
     options:
         show_source: true

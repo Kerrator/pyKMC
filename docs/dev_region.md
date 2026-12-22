@@ -2,7 +2,7 @@
 
 [TOC]
 
-The `Region` module selects atoms by chemical type, by index, or by a geometric shape (sphere, shell, core and shell, box, plane). It answers a single question: _given the current positions, in which zone of this region is each atom?_
+The `Region` module selects atoms by chemical type, by index, or by a geometric shape (sphere, shell, core and shell, a union of core-and-shell balls, box, plane). It answers a single question: _given the current positions, in which zone of this region is each atom?_
 
 ## Why this module exists
 
@@ -24,6 +24,7 @@ subgraph registry["shape registry with auto-discovery"]
 C --> D["Sphere<br>'sphere'"];
 D --> E["Shell<br>'shell'"];
 D --> H["CoreShell<br>'core_shell'<br>labels(): core / shell"];
+C --> U["UnionCoreShell<br>'union_core_shell'<br>labels(): core / shell"];
 C --> F["Box<br>'box'"];
 C --> G["Plane<br>'plane'"];
 end
@@ -33,11 +34,14 @@ end
 pykmc/region/
   region.py             # Region facade
   labels.py             # Label (zones convention), LabelName
+  defect_volume.py      # whole-defect volumes: centres, groups, movable atoms
+  defect_surface.py     # sphere, disc or capsule fitted to one defect
   strategies/
     base.py             # RegionStrategy(Registrable, root=True)
     sphere.py           # Sphere, SphereConfig
     shell.py            # Shell(Sphere), ShellConfig
     core_shell.py       # CoreShell(Sphere), CoreShellConfig
+    union_core_shell.py # UnionCoreShell, UnionCoreShellParams
     box.py              # Box, BoxConfig
     plane.py            # Plane, PlaneConfig
 ```
@@ -86,7 +90,7 @@ idx = region.compute(positions, cell=cell).select("inside")
 - The labels are those of the positions given to the last `compute()` call: call it again whenever the positions change. `select` and `labels` raise a `RuntimeError` if `compute()` has never been called.
 - `atom_types` is required only when the region selects by `types`, otherwise a `ValueError` is raised.
 
-From the input file, `AtomicEnvironment.compute_region` passes the `RegionConfig` (`[inactive_atoms]`/`[frozen_atoms]`) directly to `Region.create(config.region_type, config=config, types=..., indices=..., invert=config.side == "outside")`; `style=None` selects by `types`/`indices` only. From code, `Region.create` with the shape's `Params` dataclass (`SphereParams`, `ShellParams`, `CoreShellParams`, `BoxParams`, `PlaneParams`). Each shape checks its parameters when it is built.
+From the input file, `AtomicEnvironment.compute_region` passes the `RegionConfig` (`[inactive_atoms]`/`[frozen_atoms]`) directly to `Region.create(config.region_type, config=config, types=..., indices=..., invert=config.side == "outside")`; `style=None` selects by `types`/`indices` only. From code, `Region.create` with the shape's `Params` dataclass (`SphereParams`, `ShellParams`, `CoreShellParams`, `UnionCoreShellParams`, `BoxParams`, `PlaneParams`). `core_shell` and `union_core_shell` are available from code only; the input file offers `sphere`, `shell`, `box` and `plane`. Each shape checks its parameters when it is built.
 
 Each call to `compute()` validates every `center_atom` against the current positions. An invalid center raises `IndexError` even if earlier shapes already cover every atom.
 
@@ -124,6 +128,7 @@ The geometry of the active volume lives here; `pykmc/activevolume/active_volume.
 | `sphere` | `center` or `center_atom`, `radius` | `d <= radius` |
 | `shell` | `center` or `center_atom`, `radius`, `inner_radius` | `inner_radius < d <= radius` |
 | `core_shell` | `center` or `center_atom`, `core_radius`, `shell_thickness` | `d <= core_radius + shell_thickness` (`core` / `shell`, see above) |
+| `union_core_shell` | `centres` (n, 3), `core_radius`, `shell_thickness` | within `core_radius + shell_thickness` of any centre (`core` / `shell`) |
 | `box` | `lo`, `hi` | `lo <= x, y, z <= hi` |
 | `plane` | `normal` (`x`, `y`, `z`), `threshold`, `side` (`above`, `below`) | coordinate `>=` (above) or `<=` (below) `threshold` |
 
@@ -131,7 +136,7 @@ For a plane, `side` chooses the half-space and is read by the strategy itself; `
 
 **Periodic boundary conditions.** Without `cell`, shapes use the coordinates as given. With a `(3, 3)` cell, all three cell vectors are periodic by default. Pass a bool for all directions or three flags in cell-vector order. For example, `region.compute(positions, cell=cell, pbc=(True, True, False))` leaves the third direction open.
 
-- `sphere`, `shell` and `core_shell` take the minimum image along periodic vectors only.
+- `sphere`, `shell`, `core_shell` and `union_core_shell` take the minimum image along periodic vectors only.
 - `box` and `plane` wrap positions along periodic vectors only. Define the box or plane inside the cell along those directions.
 
 ## Adding a shape

@@ -91,7 +91,7 @@ and each search and refinement gets its seed from that generator. A stored recor
 before that change ran other draws for the same seed, so a check of it can fail without a
 regression. The default set was re-recorded with 1.0 on 2026-12-18 (`--smoke`, then
 `--update`, then one check of all 21 entries); the large set's five entries still
-predate it and are re-recorded only on Stephen's word. Until then `--dry-check --all`
+predate it and are re-recorded only when a maintainer asks. Until then `--dry-check --all`
 fails the large set's Rust entry, whose old records are held to the re-recorded LAMMPS
 entry. The 1.0 templates ship `[Control] seed = 12345`; the script writes `seed = 0`
 for an unseeded entry, so its pooled runs and retries each draw a new seed.
@@ -187,7 +187,7 @@ majority and stores each seed's frozen move and engine refinement count. A check
 `--dry-check` judge those invariants, never the first barrier or a counter, which are
 stored for reference only, and `--smoke` keeps them too; `--dry-check` wants the same
 step rows in the stored record, and a record without the engine refinement count is missing coverage. Only
-`Ni_fcc_2047at_monovacancy+dimer+partn+frozen` uses it (Stephen, 2026-12-18): under
+`Ni_fcc_2047at_monovacancy+dimer+partn+frozen` uses it: under
 pyKMC 1.0 its seeds select different first events. Every other entry keeps the full
 verdict.
 

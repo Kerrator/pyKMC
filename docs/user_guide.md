@@ -281,7 +281,9 @@ active_volume = True
 rmov = 15
 rbuff = 6
 ```
-When `active_volume = True`, `rmov` and `rbuff` are required and `rmov + rbuff` must be larger than `rcut`. With `active_volume = False` (default), they are ignored. See [Active volumes](active_volumes.md) for details.
+When `active_volume = True`, `rmov` and `rbuff` are required and `rmov + rbuff` must be larger than `rcut`. With `active_volume = False` (default) and `defect_volume_mode = off`, `rmov` and `rbuff` are ignored. A whole-defect mode still reads `rmov`. See [Active volumes](active_volumes.md) for details.
+
+With `defect_volume_mode` on (experimental), other rules replace the ones on this page for the movable atoms, the force region, the default refiner, the pre-relaxation of a refinement and the dimer's margin and angle check: see [Whole-defect volumes](active_volumes.md#whole-defect-volumes-with-python-artn-or-dimer).
 
 To further control the behavior of the selected event search algorithm (style), you must define a separate section matching the algorithm name. For instance, if you choose `style = partn` you must also include a `[pARTn]` section in your INI file to configure specific parameters for the pARTn method. 
 
@@ -420,7 +422,7 @@ volume on and all atoms otherwise, excluding `[frozen_atoms]` in both cases. For
 change this.
 
 Each search gets a task seed drawn from the step's generator, which `seed` in `[Control]` starts, as pARTn and dimer
-searches do, so a run with the same seed finds the same events whatever the number of LAMMPS instances.
+searches do, so a run with the same seed draws the same search seeds whatever the number of LAMMPS instances.
 
 On leaving the basin, the first `nsmooth` pushes blend the last basin push into the first uphill eigenvector.
 With `nsmooth = 0` the pushes follow the eigenvector from the start. The core builds a sequence of perpendicular
@@ -693,8 +695,11 @@ each retained path as the live source energy plus its forward barrier minus
 its relaxed product energy. The `dE asym` column uses that same reverse
 barrier. Both values are computed after sampling. Paths that share a
 reference may have different reverse barriers. With the option off, the
-backward column uses the paired reference event. The `dra_i` and `dra_f`
-columns still describe the reference pair in either mode.
+backward column uses the event's stored reverse, but only if that event starts
+in the atomic environment where this one ends, and ends where it starts.
+Otherwise `dE backward` and `dE asym` are NaN. The `dra_i` column describes the
+reference event in either mode, and `dra_f` its stored reverse under the same
+check.
 
 Copies must agree on the recovered source, saddle and product under periodic
 wrapping with fixed atom identities. Two paths to the same product can have
@@ -702,9 +707,9 @@ different saddles and each contributes a rate. The first occurrence sets a
 group's position in the list. The lowest reference ID, then centre, barrier
 and rate select one member with its own rate and geometry. A chain of
 partial matches, conflicting barriers, energy drops, rates or prefactors,
-or an empty list stops the step before sampling. A placement whose rate
+or an empty list ends the run with an error before sampling. A placement whose rate
 underflows to zero with a valid prefactor is excluded without a
-reconstruction. The step stops only if no positive rate survives. The log
+reconstruction. This ends the run only if no positive rate survives. The log
 records exclusions and the original rows of each retained direction. See the
 [reconstruction tolerances](parameters_details.md#reconstruction-section-mandatory).
 
@@ -713,13 +718,30 @@ minimizations. It does not certify the saddle index or catalogue completeness.
 With the option off, pyKMC retains its usual local duplicate filter and
 reconstruction after the draw.
 
+With the option off, which is the default, pyKMC checks only the event it
+draws. A drawn event that does not connect the expected minima is removed
+and the draw repeated, without keeping the rejected draw's time. Undrawn
+events of that kind still count in the total rate. Waiting times are then
+too short on average. See the
+[known issue](known_issues.md#a-wrong-placement-still-counts-in-the-total-rate)
+for the cause. Copies of one path placed on different central atoms can also
+be counted more than once. The option is experimental and costs more, and the
+run ends with an error, and writes no restart file, if copies of one
+path disagree (by default by more than 0.1 % in rate, `direction_rate_rtol`). Within the limits
+above, turn it on:
+
+- when the time scale or the rates are the result (diffusion coefficients,
+  time spent in a state, rate comparisons);
+- when `pykmc.log` often reports `Reconstruction fails`;
+- for extended defects whose atoms beyond the cutoff move.
+
 ## PSR 
 
 When applying a reference event to a system for refinement, pyKMC performs a point set registration (also known as shape matching) to align the atomic positions from the reference event with the local atomic environment of the atom currently targeted for refinement.
 
 You can define the algorithm to use with the `style` key. _Currently only 'ira' is implemented_.  This is the only mandatory parameter. 
 
-You may also want to adjust the default value of matching_score_thr, which sets the maximum allowed matching score for a successful registration.
+You may also want to adjust the default value of matching_score_thr, which sets the maximum allowed matching score for a successful registration. The default is 0.1 Å; the sample below uses 0.3 Å. A larger value also loosens the check on each executed event, and makes it more likely that a distinct event is lost as a duplicate: see [Known issues](known_issues.md#a-distinct-event-can-be-lost-as-a-duplicate).
 For `style = ira`, the matching score corresponds to the Hausdorff distance between the two point sets.
 
 This gives:
@@ -817,9 +839,9 @@ Random numbers are used to select the events, to choose the atoms on which event
 seed = 12345
 ```
 
-With the default `seed = 0`, pyKMC draws a random seed and writes it in `pykmc.log`, so any run can be replayed afterwards by setting `seed` to that value. The seed must be lower than 2^32-1.
+With the default `seed = 0`, pyKMC draws a random seed and writes it in `pykmc.log`, so any run can be replayed afterwards by setting `seed` to that value. The seed must be at most 2^32-1.
 
-A run is reproduced exactly only with the same seed and the same MPI layout: same number of ranks, same `n_sessions` and same `group_size`. The seed is also saved in the restart file, so a restarted simulation keeps the same random sequence.
+A run can be repeated only with the same resolved seed, the same MPI layout (same number of ranks, `n_sessions` and `group_size`) and the same commit (`Git commit` in `pykmc.log`), and even then rounding differences can change the path. On a restart, `seed = 0` takes the saved seed and any other value replaces it. The seed is also saved in the restart file, so a restarted simulation keeps the same random sequence.
 
 ## Running a simulation
 

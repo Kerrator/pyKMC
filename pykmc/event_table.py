@@ -596,8 +596,8 @@ class ReferenceEventTable:
             )
             environments.append(environment)
         (id_min1,), (id_saddle, id_saddle_backward), (id_min2,) = topology_ids
-        # id_min2 is the backward event_id, also the forward id_final that basin
-        # detection looks the backward event up by
+        # id_min2 is the backward event_id, also the forward id_final that
+        # stored_reverse compares
 
         def build_row(backward: bool) -> pd.Series:
             """Crop one direction around its own mover, keeping the neighbour order."""

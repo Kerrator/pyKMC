@@ -2,9 +2,9 @@
   "notes": [
     "Counter tolerances are measured on the pooled runs of each entry; 'runs' inside a counter says how many. Step-1 state: largest deviation from the median. Force calls per search and refinement attempts: 3 sample standard deviations. The ratchet holds every counter to max(stored tolerance, floor), with the floors of scripts/examples_ratchet.py (COUNTERS, set B since 2026-12-04: energy_1 1e-5 eV, k_ratio_1 1e-3, nmoved_1 2, drmax_1 0.02 A, force_calls_per_search 3, cache_worst_audit_error 2e-4 eV, counts max(1, 5% of the median)). The default set's tolerances were measured under these floors when it was re-recorded with pyKMC 1.0 (2026-12-18); the large set's were measured under the older, smaller floors and are not re-recorded.",
     "Wall times were recorded while other jobs loaded the machine heavily; they mean little, and the ratchet never checks them.",
-    "Before pyKMC 1.0 the four single-vacancy pARTn entries pooled every run of the unchanged code: two recordings (8 and 12 runs) and the check runs kept from a failed check; with 8 runs, a k_tot/k_evt spread and a refinement count from later runs fell outside the tolerances. Since the 1.0 re-record (2026-12-18) the five unseeded entries pool 10 runs each, every run with [Control] seed = 0.",
+    "Before pyKMC 1.0 the four single-vacancy pARTn entries pooled every run of the unchanged code: two recordings (8 and 12 runs) and the check runs kept from a failed check; with 8 runs, a k_tot/k_evt spread and a refinement count from later runs fell outside the tolerances. Since the 1.0 re-record (2026-12-18) the four unseeded entries pool 10 runs each, every run with [Control] seed = 0.",
     "A seeded variant stores each seed's record; 'exact' means two runs of that seed matched on every pykmc.out step row, every count and the total force calls. Its tolerances are measured across the seeds that agree on the first barrier ('runs' = number of seeds). 'platform' and 'exact' are information: a check compares the run with the tolerances on every platform. Entries written since 2026-12-04 also list their 'observations' (seed, first barrier, ranks, platform, kept); older entries without them still load.",
-    "Ni_fcc_4000at_monovacancy+sia has a bimodal step-1 energy: near-degenerate events at the same 0.217 eV barrier end about 1e-3 eV apart. Before pyKMC 1.0 it pooled 17 runs, because 5 gave too narrow a tolerance; since the 1.0 re-record it pools 10. A check that misses energy_1 by about 1e-3 eV is this bimodality: run it again before treating it as a regression.",
+    "Ni_fcc_4000at_monovacancy+sia has a bimodal step-1 energy: near-degenerate events at the same 0.217 eV barrier end about 1e-3 eV apart. Before pyKMC 1.0 it pooled 17 runs, because 5 gave too narrow a tolerance; it is now recorded at seeds 1, 2 and 3. A standard check repeats seed 1.",
     "The 21 default entries were re-recorded with pyKMC 1.0's random numbers (step_rng([Control] seed, step) and task seeds drawn from it) on 2026-12-18, on Linux x86_64 with Open MPI 4.1.6, and a check of all 21 passed there. The large set's five entries still predate 1.0: a given seed no longer takes the path it took when they were recorded, so re-record them, on Stephen's word, before checking them."
   ],
   "smoke": [
@@ -18680,122 +18680,124 @@
     },
     "Ni_fcc_4000at_monovacancy+sia": {
       "steps": 3,
-      "runs": 10,
-      "first_barrier": 0.2173,
-      "searches": 1000,
-      "search_successes": 169,
-      "refinements": 888,
-      "refinement_successes": 888,
+      "runs": 3,
+      "first_barrier": 0.2174,
+      "searches": 400,
+      "search_successes": 69,
+      "refinements": 260,
+      "refinement_successes": 258,
       "counters": {
         "energy_1": {
-          "value": -17794.475547,
-          "tolerance": 0.000265,
-          "runs": 10
+          "value": -17794.4755555,
+          "tolerance": 0.000159,
+          "runs": 3
         },
         "k_ratio_1": {
-          "value": 8.008334,
-          "tolerance": 0.047895,
-          "runs": 10
+          "value": 8.008823,
+          "tolerance": 0.032016,
+          "runs": 3
         },
         "nmoved_1": {
-          "value": 43.0,
+          "value": 43,
           "tolerance": 2.0,
-          "runs": 10
+          "runs": 3
         },
         "drmax_1": {
-          "value": 1.08,
+          "value": 1.07,
           "tolerance": 0.02,
-          "runs": 10
+          "runs": 3
         },
         "force_calls_per_search": {
-          "value": 416.485,
-          "tolerance": 42.332615,
-          "runs": 10
+          "value": 413.84,
+          "tolerance": 15.094811,
+          "runs": 3
         },
         "refinement_attempts": {
-          "value": 84.0,
-          "tolerance": 30.357866,
-          "runs": 10
+          "value": 84,
+          "tolerance": 13.856407,
+          "runs": 3
         },
         "refinements_run": {
-          "value": 24.0,
-          "tolerance": 1.200001,
-          "runs": 10
+          "value": 24,
+          "tolerance": 6.928204,
+          "runs": 3
         }
       },
-      "wall_seconds": 84.8,
+      "wall_seconds": 137.5,
       "observations": [
         {
-          "seed": null,
-          "first_barrier": 0.2173,
-          "ranks": 8,
-          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
-          "kept": true
-        },
-        {
-          "seed": null,
+          "seed": 1,
           "first_barrier": 0.2174,
           "ranks": 8,
           "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
           "kept": true
         },
         {
-          "seed": null,
-          "first_barrier": 0.2175,
-          "ranks": 8,
-          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
-          "kept": true
-        },
-        {
-          "seed": null,
+          "seed": 2,
           "first_barrier": 0.2173,
           "ranks": 8,
           "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
           "kept": true
         },
         {
-          "seed": null,
-          "first_barrier": 0.2173,
-          "ranks": 8,
-          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
-          "kept": true
-        },
-        {
-          "seed": null,
+          "seed": 3,
           "first_barrier": 0.2172,
           "ranks": 8,
           "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
           "kept": true
-        },
-        {
-          "seed": null,
+        }
+      ],
+      "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
+      "seeds": {
+        "1": {
           "first_barrier": 0.2174,
-          "ranks": 8,
-          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
+          "record": {
+            "rows": [
+              "1 7.216474e-13 7.216474e-13 -17794.4755555 0.2173730 0 2.229939e-03 1.787946e-02 1.08 7.58 41",
+              "2 2.859597e-12 3.581245e-12 -17794.4753279 0.2174616 0 2.222312e-03 1.784519e-02 1.08 7.68 43",
+              "3 5.629354e-12 9.210599e-12 -17794.4750301 0.2174450 0 2.223738e-03 1.794022e-02 1.08 7.58 41"
+            ],
+            "searches": 100,
+            "search_successes": 19,
+            "refinements": 84,
+            "refinement_successes": 84,
+            "force_calls": 41909
+          },
           "kept": true
         },
-        {
-          "seed": null,
+        "2": {
           "first_barrier": 0.2173,
-          "ranks": 8,
-          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
+          "record": {
+            "rows": [
+              "1 8.734574e-12 8.734574e-12 -17794.4753967 0.2173342 0 2.233292e-03 1.788604e-02 1.07 7.67 43",
+              "2 4.881259e-11 5.754717e-11 -17794.4755079 0.2164375 0 2.312114e-03 1.792176e-02 1.07 7.66 43",
+              "3 4.937523e-11 1.069224e-10 -17794.4753587 0.2176953 0 2.202308e-03 1.788632e-02 1.08 7.59 41"
+            ],
+            "searches": 100,
+            "search_successes": 12,
+            "refinements": 84,
+            "refinement_successes": 84,
+            "force_calls": 41384
+          },
           "kept": true
         },
-        {
-          "seed": null,
-          "first_barrier": 0.2174,
-          "ranks": 8,
-          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
-          "kept": true
-        },
-        {
-          "seed": null,
-          "first_barrier": 0.2175,
-          "ranks": 8,
-          "platform": "Linux x86_64, Python 3.12.3, LAMMPS (22 Jul 2025 - Update 3), mpirun (Open MPI) 4.1.6, 8 ranks",
+        "3": {
+          "first_barrier": 0.2172,
+          "record": {
+            "rows": [
+              "1 9.294483e-12 9.294483e-12 -17794.4756130 0.2172419 2 2.241279e-03 1.787825e-02 1.07 7.67 43",
+              "2 2.604065e-12 1.189855e-11 -17794.1454393 0.3921189 0 2.586368e-06 1.786239e-02 0.89 7.15 50",
+              "3 5.524772e-14 1.195380e-11 -17794.4756607 0.0134402 7 5.945858e+00 1.228262e+01 0.93 6.97 44"
+            ],
+            "searches": 200,
+            "search_successes": 38,
+            "refinements": 92,
+            "refinement_successes": 90,
+            "force_calls": 81806
+          },
           "kept": true
         }
-      ]
+      }
     },
     "Ni_fcc_4000at_monovacancy+sia+py_artn": {
       "steps": 3,

@@ -459,7 +459,7 @@ def test_sampler_law_is_the_chain_law(name):
         cdf = sum(sampler.cdf_exit(t, e)[0] for e in range(X.shape[1]))
         np.testing.assert_allclose(cdf, 1.0 - survival, rtol=1e-10, atol=1e-14)
         flux = alpha @ scipy.linalg.expm(Q * t) @ X
-        dt = t * 1e-6
+        dt = t * 1e-4  # smaller steps cancel digits; larger ones add truncation
         dcdf = np.array(
             [
                 (sampler.cdf_exit(t + dt, e) - sampler.cdf_exit(t - dt, e))[0]

@@ -104,7 +104,7 @@ FORMAT = "superbasin-entry/1"
 KB = 8.617333262e-5  # eV/K
 GRADES = ("incomplete", "provisional", "complete", "invalid")
 # The grade that may advance the KMC clock. Whether `provisional` may too
-# (slicing record, review point 2) is owed Stephen's ruling.
+# is not yet ruled.
 CLOCK_GRADES = ("complete",)
 # Grades whose clock use is not ruled: reported as "unruled", never True.
 UNRULED_GRADES = ("provisional",)
@@ -301,7 +301,7 @@ class SuperbasinEntry:
         """Return whether the grade may advance the clock: True, False or ``"unruled"``.
 
         True only for `CLOCK_GRADES`; ``"unruled"`` for `UNRULED_GRADES`
-        (owed Stephen's ruling); False otherwise. A grade, not a decision
+        (not yet ruled); False otherwise. A grade, not a decision
         about any one observation.
         """
         if self.status in CLOCK_GRADES:

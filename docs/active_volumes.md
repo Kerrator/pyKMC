@@ -71,23 +71,26 @@ site and launch support fixed. Use a radial Python ARTn push or Dimer
 `start = local` with the support inside every movable set. Dimer
 `start = region` draws over the entire movable set.
 
-A site outside all components uses a sphere of radius `rmov` around
-that site or `defect_volume_radius` if `rmov` is absent. Python ARTn
+A site that is not one of the defect's centres, such as an atom added by
+`neighbors_add`, uses a sphere of radius `rmov` around that site, or
+`defect_volume_radius` if `rmov` is absent. This holds even inside a group's
+movable volume; see the
+[known issue](known_issues.md#a-barrier-found-with-one-set-of-moving-atoms-can-be-refined-with-another). Python ARTn
 evaluates that sphere with full-cell forces. Dimer uses its local system.
 This applies to every site when the classifier reports no centres.
 
 ### Search count
 
 The default `search_budget = legacy` draws `nsearch` sites for each new
-environment. With a whole-defect mode enabled, set `search_budget = scaled`
-and specify both `C_ref` and `B_max` as positive integer counts in
+environment. With a whole-defect mode enabled, you can set `search_budget = scaled`;
+it needs both `C_ref` and `B_max` as positive integer counts in
 `[EventSearch]`. These names are case sensitive.
 
 For a physical component with `C` centres and at least one eligible site
 with a new environment, the total request count is
 
 ```text
-max(legacy_count, min(B_max, ceil(nsearch * sqrt(max(1, C / C_ref)))))
+max(legacy_count, min(B_max, ceil(sqrt(nsearch**2 * max(C, C_ref) / C_ref))))
 ```
 
 All legacy requests retain their order and seeds, even if they exceed
@@ -136,8 +139,9 @@ Active Volumes (AV) are used by the event searches and refinements when `active_
 - `rbuff`: thickness (Angstrom) of the fixed buffer around the movable atoms.
 
 The total radius of the AV is `rmov + rbuff`. If one of them is missing, the input file is refused. With
-`active_volume = False` (default), no AV is used and `rmov` and `rbuff` are ignored, so the AV can be switched off
-without removing them.
+`active_volume = False` (default) and `defect_volume_mode = off`, no AV is used and `rmov` and `rbuff` are ignored,
+so the AV can be switched off without removing them. A whole-defect mode still reads `rmov`. See also the
+[known issue](known_issues.md#a-barrier-found-with-one-set-of-moving-atoms-can-be-refined-with-another) on barriers refined with other moving atoms.
 
 Example:
 

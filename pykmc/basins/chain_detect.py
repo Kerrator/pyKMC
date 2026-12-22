@@ -1,6 +1,6 @@
 """Detect-only chain lookup at basin detection (`[Basin] style = chain_detect_placeholder`).
 
-PLACEHOLDER style name, awaiting Stephen's choice.
+Placeholder style name; it may change.
 
 When the KMC loop detects a basin, :meth:`ChainDetector.observe` looks the
 selected event's site up in a :class:`~pykmc.basins.chain_key.ChainStore`
@@ -20,8 +20,8 @@ to the "log" logger:
   step), so no run stream moves. Only a verified match with a full footprint
   and a single-cluster assessment is a ``hit``; anything else is a
   ``candidate``. Two fields are logged: ``grade_may_advance_clock`` (True
-  for a ``complete`` entry, ``unruled`` for ``provisional``, owed Stephen's
-  ruling, False otherwise) and ``verified_hit_on_complete_grade``, True only
+  for a ``complete`` entry, ``unruled`` for ``provisional``, not yet
+  ruled, False otherwise) and ``verified_hit_on_complete_grade``, True only
   when every detection check passes: verified reference rows, full
   footprint, single-cluster assessment, a ``complete`` grade and a finite
   exit time. It is not a clock decision: the entry's validity domain

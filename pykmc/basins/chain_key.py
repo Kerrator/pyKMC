@@ -55,7 +55,7 @@ from ..utils.geometry import minimum_image
 from .chain_solver import SuperbasinEntry
 from .truncated import UNCACHEABLE, chain_is_cacheable
 
-KEY_RADIUS = 10.0  # A, ruled by Stephen, 7 Dec 2026
+KEY_RADIUS = 10.0  # A, ruled 7 Dec 2026
 # A cubic starting turn pairs the key within this (A) before it is refitted:
 # well under half a nearest-neighbour distance in a metal (about 1.2 A).
 TURN_SEARCH_BOUND = 0.5

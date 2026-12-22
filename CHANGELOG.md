@@ -4,6 +4,29 @@ All notable changes to pyKMC are listed in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Event searches with the dimer method (`[EventSearch] style = dimer`) and with Python ARTn (`style = py_artn`), which can also refine events (`refine_style = py_artn`).
+- Event cache (`[EventCache]`) and a second recycling rule (`[EventRecycling] style = shell_displacement`).
+- Experimental: whole-defect volumes (`[EventSearch] defect_volume_mode`) with a scaled search budget (`search_budget = scaled`), local basins (`[Experimental] local_basins`), HTST prefactors (`[RateConstant] style = htst`) and directional selection (`[Reconstruction] preselect_directions`).
+
+### Changed
+
+The same input and seed can take another path than in 1.0.0.
+
+- Reconstruction: a drawn event is also rejected when atoms outside the cutoff do not return to their start.
+- Reconstruction also moves atoms outside `rcut` whose refined saddle displacement exceeds `[Reconstruction] saddle_disp_thr`.
+- Reconstruction, bias distances and displacement recycling respect open axes.
+- pARTn refinement retries start from a fresh pARTn state.
+- Active-volume pARTn refinement relaxes the reference minimum first, and frozen atoms keep their current positions in refinement.
+- A step ends the run on a non-positive or non-finite total rate or a non-finite wait.
+- Basins: with the bisection solver, the exit state is drawn from the flux into each exit at the exit time.
+- Basins: only an event's own stored reverse counts as its way back. If it is not known, no basin starts from that event.
+- `pykmc.events`: `dE backward`, `dE asym` and `dra_f` are `NaN` when the reverse is not known (only `dra_f` with directional selection).
+- `pykmc.info`: also holds the number of refinements run and one record per search.
+
 ## [1.0.0] - 2026-12-17
 
 First public release.

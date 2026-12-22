@@ -1,5 +1,5 @@
 # Vacancy and <110> self-interstitial dumbbell in bcc Fe (12 x 12 x 12 cells).
-# This is the Xu benchmark cell used as fe_sia in Pub 8.
+# This is the Xu benchmark cell.
 [Control]
 initial_config = ./initial_config.xyz
 n_steps = 100

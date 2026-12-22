@@ -124,18 +124,19 @@ shell_thr = 0.005
 When an event is refined, its active row stores the atoms within `rcut` of the central atom (the central atom included) and their positions at that moment.
 At the end of each step the row is recycled if every one of those atoms is still closer than `shell_thr` to its stored position (periodic minimum image), and dropped otherwise.
 The executed event is always dropped.
+Step 6 above applies here too: a pair that loses one row is dropped whole, even when the shells of its other rows did not move.
 
 - **No distance to tune per defect.** An event with a long-ranged displacement field moves the shells of rows further away, and those rows are dropped; a compact event leaves nearby rows alone. `distance_thr` and `movement_thr` are not used.
 - **Shifts add up.** The stored positions are those of the refinement, not of the previous step. A row carried over many steps is dropped once its shell has drifted by `shell_thr` in total, however small each step's shift was.
 - **`shell_thr`** is the one parameter (default 0.005 Å). A smaller value recycles less and keeps the recycled barriers closer to freshly refined ones. It is far below the 0.02 Å `movement_thr` of the displacement rule on purpose: a shell atom that shifts by a few thousandths of an ångström already changes a refined barrier by a few meV.
 
-To check a value, proceed as for `distance_thr` below: compare against a run with `recycle = False`.
+To check a value, proceed as for `distance_thr` above: compare against a run with `recycle = False`.
 
 ## Interactions with other features
 
 - **Basins.** When the selected event triggers a basin super-event, recycling is suspended for that step: the super-event moves many atoms, so the active table is cleared entirely and the next step refines everything. Recycling resumes on the following ordinary step.
-- **Active volumes.** Recycling applies no special handling to active volumes; recycled rows are used as they are. This combination has not been validated.
-- **Reconstruction.** A recycled event is reconstructed at selection time like any other active event. A failed reconstruction is handled exactly as for a freshly refined event: it is logged, the active event is removed, the selection is repeated, and the underlying reference event is dropped from the catalogue.
+- **Active volumes.** Recycling applies no special handling to per-atom active volumes; recycled rows are used as they are. This combination was measured only for bulk vacancies farther apart than `distance_thr` (see [Best practices](best_practices.md#event-recycling)). A whole-defect volume (`defect_volume_mode`) refuses `recycle = True`.
+- **Reconstruction.** A recycled event is reconstructed at selection time like any other active event. A failed reconstruction is handled exactly as for a freshly refined event: it is logged, the active event is removed, the selection is repeated, and the underlying reference event is dropped from the catalogue, unless only atoms outside `rcut` were off or a minimization gave a non-finite value.
 
 ## Extending
 

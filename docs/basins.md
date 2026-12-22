@@ -16,15 +16,14 @@ basin = True
 energy_thr = 0.1
 ```
 
-*Note: currently only one basin-handling strategy is implemented.
-The `[Basin]` section is intended for future extensions when multiple algorithms (e.g., FTPA, MRT, local basins, …) will be available.*
+*Note: local basins are experimental and off by default: see `[Experimental] local_basins` in the [parameter reference](parameters_details.md).*
 
 ---
 
 ## General Idea
 
-During a KMC step, if the selected event has both forward and backward barriers lower than `energy_thr`, a `Basin` object is created.
-It explores the basin, computes the exit time, and determines the exit state.
+During a KMC step, a `Basin` object is created if the selected event's barrier and the barrier of its own stored reverse are both lower than `energy_thr`. If the reverse is [not known](known_issues.md#a-reverse-link-can-name-the-wrong-event), no basin starts and the step stays an ordinary KMC step. The log reports the first such case, and the count at the end. Inside a basin, the state such an event leads to counts as an exit, unless that state is already in the basin.
+The `Basin` object explores the basin, computes the exit time, and determines the exit state.
 Once finished, the selected event in the KMC loop is replaced with the basin event.
 
 FIGURE
@@ -41,9 +40,9 @@ Column meaning:
 * **event_connexion**: ID of the event that takes `state → state_connexion`
 * **central_atom**: atom index on which the event must be applied
 * **sym**: symmetry index of the event
-* **transient**: whether `state_connexion` is transient or not
+* **transient**: whether `state_connexion` is transient or not. A new state is transient only if the event that reaches it passes the same test as the start of a basin. An event whose reverse is not known therefore leads to an exit, unless its end state is already in the basin (see [Known issues](known_issues.md#a-reverse-link-can-name-the-wrong-event))
 * **dE_forward / k_forward**: barrier and rate from `state` to `state_connexion`
-* **dE_backward / k_backward**: barrier and rate from `state_connexion` back to `state`
+* **dE_backward / k_backward**: barrier and rate from `state_connexion` back to `state` (NaN when the reverse is not known)
 
 _Note: Pandas Dataframe were choosen for fast querying and sorting, and it can easily be converted to a graph for analysis and characterization._
 
@@ -74,11 +73,11 @@ The `Basin` object uses two additional components:
 4. **Selector step**:
 
    * build matrix ( M ), solve ( P = e^{-Mt} P_0 )
-   * use bisection to find ( t_{\text{exit}} ) and the exit state
+   * use bisection to find ( t_{\text{exit}} ), then draw the exit state in proportion to the flux into each exit at that time
 5. Build the result and return it to the KMC loop
 6. Replace the initially chosen KMC event with the basin event
 
 
-The basin process may fail during PSR, refinement, reconstruction, or exit-time calculation.
+The basin process may fail during PSR, refinement, reconstruction or exit-time calculation, or when no exit can be drawn.
 If a failure occurs, the basin returns an `Err`, and the originally selected KMC event is applied instead.
 

@@ -2,7 +2,7 @@
 
 [TOC]
 
-A pyKMC run is driven by a single integer seed, `[Control] seed`. Running the same input twice with the same seed, the same MPI layout and the same code version gives the same trajectory. All seeding logic lives in `pykmc/rng.py`.
+A pyKMC run is driven by a single integer seed, `[Control] seed`. Running the same input twice with the same seed, the same MPI layout and the same commit (`Git commit` in `pykmc.log`) gives the same trajectory, unless rounding differences change it (see [Limits](#limits)). On a restart, `seed = 0` takes the saved seed and any other value replaces it. All seeding logic lives in `pykmc/rng.py`.
 
 ## Why this module exists
 
@@ -58,7 +58,7 @@ The `None` default (a fresh unseeded generator) keeps the class usable on its ow
 
 ### 2. Send a seed to the engine, not the generator
 
-A task executed by the engine (search, refinement) receives an integer seed drawn on the submitting side. `EventSearch.execute` draws one per search, in request order, whatever the strategy, and the strategy forwards it (pARTn as `zseed`, the dimer and Python ARTn as `seed`):
+A task executed by the engine (search, refinement) receives an integer seed drawn on the submitting side. `EventSearch.execute` draws one per search, in request order, whatever the strategy, and the strategy forwards it (pARTn as `zseed`, the dimer and Python ARTn as `seed`). The extra searches of a scaled budget are the exception: their seeds come from child stream 1 (see above).
 
 ```python
 requests = [
@@ -98,7 +98,7 @@ On restart, `KMC._get_seed()` reuses the saved seed when the input has `seed = 0
 
 ## Limits
 
-Exact reproduction requires the same seed **and** the same MPI layout: number of ranks, `n_sessions` and `group_size`. The engine sums forces in an order that depends on its domain decomposition. Floating-point additions are not associative, so a different layout gives differences at the last bit, which a minimization or a saddle search can amplify into a different event.
+Repeating a run requires the same resolved seed, the same commit (`Git commit` in `pykmc.log`) **and** the same MPI layout: number of ranks, `n_sessions` and `group_size`. The engine sums forces in an order that depends on its domain decomposition. Floating-point additions are not associative, so a different layout gives differences at the last bit, which a minimization or a saddle search can amplify into a different event.
 
 Reproduction at the bit level is not guaranteed across machines, compilers, LAMMPS versions, or with OpenMP, KOKKOS or GPU acceleration.
 

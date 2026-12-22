@@ -63,7 +63,7 @@
   </details>
 - **`seed`** : `int`, default = `0`
   <details><summary>Description</summary>
-  Seed of the random number generator (event selection, choice of the atoms searched, basin exit, and the pARTn zseed of each search and refinement). 0 draws a random seed, which is written in the log so the run can be replayed. A run is reproduced exactly with the same seed, the same MPI layout (number of ranks, n_sessions, group_size) and the same code version. The seed has to be lower than 2^32-1.
+  Seed of the random number generator (event selection, choice of the atoms searched, basin exit, and the pARTn zseed of each search and refinement). 0 draws a random seed, which is written in the log so the run can be replayed. Repeating a run needs the same resolved seed, the same MPI layout (number of ranks, n_sessions, group_size) and the same commit, and rounding can still change the path. On a restart, 0 takes the saved seed and any other value replaces it. The seed has to be at most 2^32-1.
   </details>
 - **`disp_thr`** : `float`, default = `0.05`
   <details><summary>Description</summary>
@@ -79,7 +79,7 @@
   </details>
 - **`recycle`** : `bool`, default = `False`
   <details><summary>Description</summary>
-  Recycle non-perturbed events from the previous KMC step instead of re-searching them. Requires an [EventRecycling] section.
+  Recycle non-perturbed events from the previous KMC step instead of refining them again. Requires an [EventRecycling] section.
   </details>
 - **`bias`** : `bool`, default = `False`
   <details><summary>Description</summary>
@@ -149,7 +149,7 @@
   </details>
 - **`C_ref`** : `int`, optional
   <details><summary>Description</summary>
-  Reference number of defect centres for the scaled budget. The target grows as nsearch times the square root of the centre count divided by C_ref, rounded up and never below nsearch before the cap.
+  Reference number of defect centres for the scaled budget. For a component of C centres the target is ceil(sqrt(nsearch**2 * max(C, C_ref) / C_ref)), never below nsearch before the cap.
   </details>
 - **`B_max`** : `int`, optional
   <details><summary>Description</summary>
@@ -193,7 +193,7 @@
   </details>
 - **`rmov`** : `float`, optional
   <details><summary>Description</summary>
-  Active volume: radius (in Angstrom) of the movable atoms around the central atom. Also the default defect volume radius and the fallback radius outside a defect.
+  Active volume: radius (in Angstrom) of the movable atoms around the central atom. Also the default defect volume radius, and the sphere radius for a site that is not one of a defect's centres.
   </details>
 - **`rbuff`** : `float`, optional
   <details><summary>Description</summary>
@@ -704,7 +704,7 @@
 
 - **`local_basins`** : `bool`, default = `False`
   <details><summary>Description</summary>
-  Permit the local-basin keys of [Basin]: chain lookup (style = chain_detect_placeholder, chain_detect_base_style), max_states, solver, max_failed_fraction, explore_atoms, whole_defect_volume_placeholder, d_exit, one_event_placeholder and one_event_truncate_cap. Without it a [Control] basin run explores and solves as it did before local basins. Its bisection solver draws the exit state from the flux at the exit time, with or without the key.
+  Permit the local-basin keys of [Basin]: chain lookup (style = chain_detect_placeholder, chain_detect_base_style), max_states, solver, max_failed_fraction, explore_atoms, whole_defect_volume_placeholder, d_exit, one_event_placeholder and one_event_truncate_cap. Without it a [Control] basin run explores and solves as it did before local basins, except that the backward barrier is that of the event's own stored reverse. Its bisection solver draws the exit state from the flux at the exit time, with or without the key.
   </details>
 - **`adaptive_basins`** : `bool`, default = `False`
   <details><summary>Description</summary>
@@ -777,7 +777,7 @@
   </details>
 - **`shell_thr`** : `float`, default = `0.005`
   <details><summary>Description</summary>
-  Angstroms. Used by style = shell_displacement: an event is recycled while every atom within rcut of its central atom is closer than this (PBC-aware minimum-image) to where it was when the event was refined.
+  Angstroms. Used by style = shell_displacement: an event can be recycled while every atom within rcut of its central atom is closer than this (PBC-aware minimum-image) to where it was when the event was refined.
   </details>
 
 ---

@@ -109,8 +109,8 @@ class ControlConfig(BaseModel):
             "Seed of the random number generator (event selection, choice of the atoms "
             "searched, basin exit, and the pARTn zseed of each search and refinement). "
             "0 draws a random seed, which is written in the log so the run can be "
-            "replayed. A run is reproduced exactly with the same seed, the same MPI "
-            "layout (number of ranks, n_sessions, group_size) and the same code version. The seed has to be lower than 2^32-1."
+            "replayed. Repeating a run needs the same resolved seed, the same MPI "
+            "layout (number of ranks, n_sessions, group_size) and the same commit, and rounding can still change the path. On a restart, 0 takes the saved seed and any other value replaces it. The seed has to be at most 2^32-1."
         ),
     )
 
@@ -128,7 +128,7 @@ class ControlConfig(BaseModel):
 
     recycle: Optional[bool] = Field(
         default=False,
-        description="Recycle non-perturbed events from the previous KMC step instead of re-searching them. Requires an [EventRecycling] section.",
+        description="Recycle non-perturbed events from the previous KMC step instead of refining them again. Requires an [EventRecycling] section.",
     )
 
     bias: Optional[bool] = Field(
@@ -242,8 +242,8 @@ class EventSearchConfig(BaseModel):
         default=None,
         gt=0,
         description="Reference number of defect centres for the scaled budget. "
-        "The target grows as nsearch times the square root of the centre count "
-        "divided by C_ref, rounded up and never below nsearch before the cap.",
+        "For a component of C centres the target is "
+        "ceil(sqrt(nsearch**2 * max(C, C_ref) / C_ref)), never below nsearch before the cap.",
     )
     B_max: Optional[int] = Field(
         default=None,
@@ -296,7 +296,7 @@ class EventSearchConfig(BaseModel):
         default=None,
         gt=0.0,
         description="Active volume: radius (in Angstrom) of the movable atoms around the central atom. "
-        "Also the default defect volume radius and the fallback radius outside a defect.",
+        "Also the default defect volume radius, and the sphere radius for a site that is not one of a defect's centres.",
     )
 
     rbuff: Optional[float] = Field(
@@ -1065,7 +1065,7 @@ class PSRConfig(BaseModel):
 
     matching_score_thr: float = Field(
         default=0.1,
-        description="Maximum value of the matching score of the algorithm used.",
+        description="Maximum value of the registration score. Reconstruction also uses it, in Angstrom, as the largest allowed distance of an atom from the expected start (whole cell) and end (stored neighbours).",
     )
 
 
@@ -1320,8 +1320,8 @@ class BasinConfig(BaseModel):
     style: Literal["global", "global/reconstruction", "chain_detect_placeholder"] = (
         Field(
             default="global",
-            description="Basin style used. `chain_detect_placeholder` (PLACEHOLDER "
-            "name, awaiting Stephen's choice): detect only. At basin detection the "
+            description="Basin style used. `chain_detect_placeholder` (placeholder "
+            "name; it may change): detect only. At basin detection the "
             "stored chains of `chain_detect_entries` are looked up and the outcome "
             "is logged (`basin hit`, `basin miss`, `basin refused`) with the exit "
             "and time the chain would give; nothing in the run changes, and the "
@@ -1391,7 +1391,7 @@ class BasinConfig(BaseModel):
 
     whole_defect_volume_placeholder: bool = Field(
         default=False,
-        description="PLACEHOLDER name, awaiting Stephen's choice. Off by default. "
+        description="Placeholder name; it may change. Off by default. "
         "When True, at basin entry the whole-defect union (one sphere per atom "
         "the classifier labels noncrystal, before neighbors_add, radius "
         "[EventSearch] rmov) is computed once and held. It limits which central "
@@ -1416,7 +1416,7 @@ class BasinConfig(BaseModel):
 
     one_event_placeholder: bool = Field(
         default=False,
-        description="PLACEHOLDER name, awaiting Stephen's choice. Off by default. "
+        description="Placeholder name; it may change. Off by default. "
         "When True, each basin the trigger selects is drawn once and held as "
         "one live event. A trigger on a separate defect holds another basin; "
         "the earliest fires and the others keep their draw. A basin is not "
@@ -1427,7 +1427,7 @@ class BasinConfig(BaseModel):
     )
     one_event_clock_placeholder: Optional[Literal["rate", "queue"]] = Field(
         default=None,
-        description="PLACEHOLDER name and values, awaiting Stephen's choice. "
+        description="Placeholder name and values; they may change. "
         "No default. Required when one_event_placeholder is True, and the run "
         "refuses to start without it. 'rate': the basin is a BKL row of rate "
         "1/tau. 'queue': the basin holds the absolute exit time formed_at + tau.",
@@ -1518,7 +1518,7 @@ class EventRecyclingConfig(BaseModel):
     )
     shell_thr: float = Field(
         default=0.005,
-        description="Angstroms. Used by style = shell_displacement: an event is recycled while every atom within rcut of its central atom is closer than this (PBC-aware minimum-image) to where it was when the event was refined.",
+        description="Angstroms. Used by style = shell_displacement: an event can be recycled while every atom within rcut of its central atom is closer than this (PBC-aware minimum-image) to where it was when the event was refined.",
         gt=0.0,
     )
 
@@ -1949,7 +1949,7 @@ class ExperimentalConfig(BaseModel, extra="forbid"):
         "(style = chain_detect_placeholder, chain_detect_base_style), max_states, solver, "
         "max_failed_fraction, explore_atoms, whole_defect_volume_placeholder, "
         "d_exit, one_event_placeholder and one_event_truncate_cap. Without it a [Control] basin run "
-        "explores and solves as it did before local basins. Its bisection solver draws "
+        "explores and solves as it did before local basins, except that the backward barrier is that of the event's own stored reverse. Its bisection solver draws "
         "the exit state from the flux at the exit time, with or without the key.",
     )
     adaptive_basins: bool = Field(

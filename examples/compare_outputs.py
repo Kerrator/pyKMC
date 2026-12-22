@@ -5,8 +5,8 @@ Run it from an example directory after the simulation:
     python ../compare_outputs.py
 
 It compares pykmc.out, pykmc.events and pykmc.info with the files in
-expected_outputs/. The two runs only match with the same seed and the same MPI
-layout (number of ranks and n_sessions). Wall and CPU times are not compared.
+expected_outputs/. The two runs only match with the same seed, the same commit and
+the same MPI layout (number of ranks and n_sessions). Wall and CPU times are not compared.
 """
 
 import argparse

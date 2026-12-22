@@ -75,7 +75,7 @@ Each atom has an atomic environment ID computed from its neighbors (see [Atomic 
 
 ### 2. Event searches
 
-For each new environment, `KMC.central_atoms_research` draws `nsearch` atoms having that environment. [`EventSearch.execute`](api/eventsearch.md) runs one pARTn saddle point search around each of these atoms, distributed over the LAMMPS instances. A successful search gives the initial minimum, the saddle point and the final minimum of an event.
+For each new environment, `KMC.central_atoms_research` draws `nsearch` atoms having that environment. With a whole-defect volume and `[EventSearch] search_budget = scaled`, `KMC.search_new_environments` then tops up each defect that has an eligible centre in a new environment but fewer searches than its size calls for (see [Search count](active_volumes.md#search-count)). [`EventSearch.execute`](api/eventsearch.md) runs one saddle point search of the chosen `style` around each of these atoms, distributed over the LAMMPS instances. A successful search gives the initial minimum, the saddle point and the final minimum of an event.
 
 ### 3. Reference event table
 
@@ -93,7 +93,7 @@ The valid events are stored as generic events, with the atomic environment of th
 `ReferenceEventTable.has_id_subset_table` selects the reference events whose environment is present in the current configuration. [`Refinement.execute`](api/refinement.md) applies each of them to every atom that has this environment:
 
 - [`PointSetRegistration`](api/point_set_registration.md) finds the rotation, translation and permutation that map the reference event onto the local neighborhood of the atom. The symmetric variants of the event are generated the same way.
-- Events that contribute most to the total rate (`refine_thr`) are refined: pARTn converges the saddle point again in the current configuration, so the barrier includes the local elastic deformation.
+- Events that contribute most to the total rate (`refine_thr`) are refined: the refiner converges the saddle point again in the current configuration, so the barrier includes the local elastic deformation.
 - Other events keep the barrier of the reference event.
 
 The results form the [`ActiveEventTable`](api/event_table.md) of the step. With event recycling, the active events that the previous step did not affect are kept instead of being refined again (see [Event Recycling](recycling.md)).
@@ -122,11 +122,11 @@ $$
 
 in ps, written in seconds in `pykmc.out`.
 
-[`Reconstruction.reconstruct`](api/reconstruction.md) checks that the selected event really happens in the current configuration. Starting from the saddle point, it pushes the atoms toward each minimum, minimizes, and compares the result with the expected initial and final positions. If the reconstruction fails, the event is removed, its reference event is removed from the reference table, its environment is removed from the visited environments so that it will be searched again, and another event is selected.
+[`Reconstruction.reconstruct`](api/reconstruction.md) checks that the selected event really happens in the current configuration. Starting from the saddle point, it pushes the atoms toward each minimum, minimizes, and compares the result with the expected initial and final positions. If it fails, the event is removed from the list of the step and another one is drawn. If the start is wrong inside `rcut`, or the end is wrong on the stored neighbours, its reference event is also removed after the draw, with its linked reverse unless another event still uses it, and only its own environment is searched again. If only atoms outside `rcut` are off, or a minimization gave a non-finite value, the reference event stays.
 
 ### 6. Basin acceleration
 
-When `basin` is enabled and the selected event is part of a basin of low barriers ([`DetectorThreshold`](api/basins.md)), `BasinsGenericEvents.execute` explores the states of the basin, computes the exit time and selects an exit event. The system then leaves the basin through that event instead of flickering between its states. See [Basins](basins.md).
+When `basin` is enabled and the selected event and its own stored reverse both have barriers below `energy_thr` ([`DetectorThreshold`](api/basins.md)), `BasinsGenericEvents.execute` explores the states of the basin, computes the exit time and selects an exit event. The system then leaves the basin through that event instead of flickering between its states. See [Basins](basins.md).
 
 ### 7. Apply the event
 

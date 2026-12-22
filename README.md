@@ -107,7 +107,7 @@ mpirun -n 8 python -m pykmc -in input.in
 python ../compare_outputs.py
 ```
 
-`compare_outputs.py` compares `pykmc.out`, `pykmc.events` and `pykmc.info` with the reference in `expected_outputs/`. The two runs match only with the same seed and the same MPI layout as the reference (8 ranks, `n_sessions = 7`). pyKMC appends to its output files, so remove them before running the example again.
+`compare_outputs.py` compares `pykmc.out`, `pykmc.events` and `pykmc.info` with the reference in `expected_outputs/`. The two runs match only with the same seed, the same commit (`Git commit` in `pykmc.log`) and the same MPI layout as the reference (8 ranks, `n_sessions = 7`). The reference of this example was made with `v1.0.0-rc1`. This version also writes each search to `pykmc.info`, so the script always reports that file as different. Check instead that the run reaches step 10 and that the barriers `Ea(eV)` in `pykmc.out` are close to the reference ones. pyKMC appends to its output files, so remove them before running the example again.
 
 ## How to cite
 
