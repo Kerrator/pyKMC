@@ -142,6 +142,8 @@ class KMC:
         self.event_cache: EventCache | AdaptiveCache | None = None
         # Hooks of the experimental features turned on; none by default.
         self.hooks = HookChain(step_hooks(config))
+        # Basin checks that found a low forward barrier but no known reverse.
+        self.basin_reverse_not_known = 0
         self.hooks.attach(self)
         # The recycler decides what to carry over between KMC steps at
         # end-of-step; with no recycler the active table is cleared each
@@ -436,6 +438,8 @@ class KMC:
                     True,
                 )
             )
+            if getattr(detector, "reverse_not_known", 0):
+                self._note_reverse_not_known()
             hooked_dt = self.hooks.basin_step(
                 step,
                 total_time,
@@ -1696,8 +1700,25 @@ class KMC:
             seed=self.seed,
         )
 
+    def _note_reverse_not_known(self) -> None:
+        """Count a basin check refused because the reverse is not known; log the first."""
+        self.basin_reverse_not_known = getattr(self, "basin_reverse_not_known", 0) + 1
+        if self.basin_reverse_not_known == 1:
+            self.loggers.info(
+                "log",
+                "\t :=> No basin: the selected event's stored reverse is not known "
+                "(its end labels do not swap with the event's), so the step stays an "
+                "ordinary KMC step. Later cases are counted and reported at the end.",
+            )
+
     def _close(self) -> None:
         """Close the simulation."""
+        refused = getattr(self, "basin_reverse_not_known", 0)
+        if refused:
+            self.loggers.info(
+                "log",
+                f":=> Basin checks refused because the reverse was not known: {refused}",
+            )
         self.loggers.info("log", ":=> End of simulation")
         self.manager.shutdown()
         sys.exit()

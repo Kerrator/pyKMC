@@ -1103,12 +1103,14 @@ def test_directional_selection(monkeypatch: pytest.MonkeyPatch) -> None:
         k=[1.0, 2.0, 1.0001, 4.0, 3.0],
     )
     rows.at[1, "energy_barrier"] = 0.42
+    # 10, 7 and 8 run a -> c and share the reverse 11 (c -> a).
     kmc.reference_table.table = pd.DataFrame(
         dict(
             idx_ref=[10, 7, 8, 11],
             idx_backward=[11, 11, 11, 7],
             energy_barrier=[0.5, 0.5, 0.5, 0.08],
-            event_id=["z", "a", "b", "c"],
+            event_id=["a", "a", "a", "c"],
+            id_final=["c", "c", "c", "a"],
             dra=[0.2, 0.2, 0.2, 0.3],
         )
     )

@@ -14,6 +14,7 @@ from .result import (
     EventsInfo,
 )
 from .psr import PSRError
+from .event_table import stored_reverse_ids
 from typing import TYPE_CHECKING, Any
 import math
 import numpy as np
@@ -308,9 +309,8 @@ def info_active_events(
         zip(idx_ref, reference_table.table["event_id"].values, strict=True)
     )
     mapping_dra = dict(zip(idx_ref, reference_table.table["dra"].values, strict=True))
-    mapping_backward = dict(
-        zip(idx_ref, reference_table.table["idx_backward"].values, strict=True)
-    )
+    # Only a stored reverse whose end labels swap counts; any other gives NaN.
+    mapping_backward = stored_reverse_ids(reference_table.table, reference_events)
 
     # get info applying mapping
     # Defensive: KMC.run evicts active rows whose reference event was purged, so
@@ -375,18 +375,19 @@ def info_basin_events(
     # Needed mapping to extract reference table info
     idx_ref = reference_table.table["idx_ref"].values
     mapping_dra = dict(zip(idx_ref, reference_table.table["dra"].values, strict=True))
-    mapping_backward = dict(
-        zip(idx_ref, reference_table.table["idx_backward"].values, strict=True)
-    )
+    # Only a stored reverse whose end labels swap counts; any other gives NaN.
+    mapping_backward = stored_reverse_ids(reference_table.table, reference_events)
     mapping_energy = dict(
         zip(idx_ref, reference_table.table["energy_barrier"].values, strict=True)
     )
 
     # Apply mapping
     dra_i = np.array([mapping_dra[ref] for ref in reference_events])
-    backward_events = np.array([mapping_backward[ref] for ref in reference_events])
-    dE_backward = np.array([mapping_energy[ref] for ref in backward_events])
-    dra_f = np.array([mapping_dra[ref] for ref in backward_events])
+    backward_events = np.array(
+        [mapping_backward.get(ref, -1) for ref in reference_events]
+    )
+    dE_backward = np.array([mapping_energy.get(ref, np.nan) for ref in backward_events])
+    dra_f = np.array([mapping_dra.get(ref, np.nan) for ref in backward_events])
 
     dE_asym = np.abs(dE_forward - dE_backward)
 

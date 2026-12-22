@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Iterable
 
 import pandas as pd
 from .rate_constant import RateConstant, RateRequest
@@ -33,6 +33,56 @@ from .utils.geometry import (
 if TYPE_CHECKING:
     from .event_recycling import Recycling
     from .log import LogKMC
+
+
+def _swapped(ends: tuple, other: tuple) -> bool:
+    """Return whether ``other`` (start, end) labels are ``ends`` reversed."""
+    return bool(other[0] == ends[1] and other[1] == ends[0])
+
+
+def stored_reverse(table: pd.DataFrame, row: pd.Series) -> pd.Series | None:
+    """Return the row that ``row``'s ``idx_backward`` names, if it can be ``row``'s reverse.
+
+    The stored link counts only when the linked row starts where ``row`` ends and
+    ends where it starts (topology labels; positions are not compared). Otherwise
+    the reverse is not known: no link, a link to a missing row, or a link whose
+    labels do not swap. A row with the same label at both ends passes against any
+    row with that label, itself included.
+
+    Only readers use this. The link itself is left as stored, because it also
+    keeps its target in the catalogue when events are removed (:meth:`remove`).
+    """
+    idx = row.get("idx_backward")
+    if idx is None or pd.isna(idx):
+        return None
+    match = table[table["idx_ref"] == int(idx)]
+    if len(match) != 1:
+        return None
+    reverse = match.iloc[0]
+    ends = (row["event_id"], row["id_final"])
+    return (
+        reverse if _swapped(ends, (reverse["event_id"], reverse["id_final"])) else None
+    )
+
+
+def stored_reverse_ids(table: pd.DataFrame, refs: Iterable) -> dict[int, int]:
+    """Map each ``idx_ref`` in ``refs`` to its stored reverse, as :func:`stored_reverse` decides.
+
+    References whose reverse is not known are left out.
+    """
+    ids = table["idx_ref"].astype(int)
+    ends = dict(
+        zip(ids, zip(table["event_id"], table["id_final"], strict=True), strict=True)
+    )
+    links = dict(zip(ids, table["idx_backward"], strict=True))
+    found = {}
+    for ref in {int(r) for r in refs if not pd.isna(r)}:
+        link = links.get(ref)
+        if link is None or pd.isna(link) or int(link) not in ends:
+            continue
+        if _swapped(ends[ref], ends[int(link)]):
+            found[ref] = int(link)
+    return found
 
 
 def _concat_ranges(starts: np.ndarray, sizes: np.ndarray) -> np.ndarray:

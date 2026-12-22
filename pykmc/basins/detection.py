@@ -4,6 +4,8 @@ from abc import ABC, abstractmethod
 import pandas as pd
 from typing import Optional
 
+from ..event_table import stored_reverse
+
 
 class Detector(ABC):
     """Abstract base class for basin detection algorithms."""
@@ -15,7 +17,14 @@ class Detector(ABC):
 
 
 class DetectorThreshold(Detector):
-    """Basin detection based on an energy threshold."""
+    """Basin detection based on an energy threshold.
+
+    ``reverse_not_known`` counts the calls that found a forward barrier below the
+    threshold but no known reverse, so returned False for that reason.
+    """
+
+    def __init__(self) -> None:
+        self.reverse_not_known = 0
 
     def detect(
         self,
@@ -27,8 +36,10 @@ class DetectorThreshold(Detector):
         """Check if the current configuration is in a basin.
 
         Returns True if the active event's barrier is below `energy_threshold`
-        and if a corresponding backward event in the reference table also
-        has a barrier below this threshold.
+        and its stored reverse (``idx_backward``) also has a barrier below this
+        threshold. The reverse counts only if its end labels are swapped with the
+        event's (:func:`pykmc.event_table.stored_reverse`). With no known reverse
+        there is no basin, and the step goes on as an ordinary KMC step.
 
         Parameters
         ----------
@@ -69,18 +80,9 @@ class DetectorThreshold(Detector):
             else:
                 pds_generic_event_forward = pds_selected_active_event
 
-            # all possible generic backward events
-            df_backward_events = df_reference_table[
-                df_reference_table["event_id"] == pds_generic_event_forward["id_final"]
-            ]
-
-            # Should always have one (reversibility)
-            if df_backward_events.empty:
-                raise ValueError(
-                    "Basin detection: No backward event for the selected active event."
-                )
-
-            # Check if at least one backward event has a low energy barrier
-            dE_backward = df_backward_events["energy_barrier"].min()
-
-            return dE_backward < energy_threshold
+            # The event's own stored reverse, not any event leaving its end state.
+            reverse = stored_reverse(df_reference_table, pds_generic_event_forward)
+            if reverse is None:
+                self.reverse_not_known += 1
+                return False
+            return bool(reverse["energy_barrier"] < energy_threshold)

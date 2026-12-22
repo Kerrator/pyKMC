@@ -853,3 +853,25 @@ def test_event_series_matches_full_system_neighbors_list(
     assert [bwd["event_id"], bwd["id_saddle"], bwd["id_final"]] == ids[::-1]
     assert np.array_equal(fwd["initial_positions"], min1[forward])
     assert np.array_equal(bwd["initial_positions"], min2[backward])
+
+
+def test_two_purges_keep_the_catalogue_and_its_rate() -> None:
+    """Two removals leave the rows, links and summed rate that the pair rule gives.
+
+    Reverse links also keep their targets in the catalogue, so a reader-side check
+    must leave them alone. The values were recorded before that check was added.
+
+    Gap: no ratchet entry removes references twice in one run.
+    """
+    links = {0: ("B", "D", 0), 1: ("C", "E", 4), 2: ("C", "B", 3), 3: ("E", "E", 1), 4: ("E", "E", -1)}  # fmt: skip
+    table = ReferenceEventTable.__new__(ReferenceEventTable)
+    table.table = pd.DataFrame(
+        [
+            dict(idx_ref=i, event_id=s, id_final=e, idx_backward=b, k=float(i + 1))
+            for i, (s, e, b) in links.items()
+        ]  # fmt: skip
+    )
+    for removed, kept, k_sum in [(4, {0: 0, 1: 3, 2: 3, 3: 1}, 10.0), (2, {0: 0, 1: 3, 3: 1}, 7.0)]:  # fmt: skip
+        assert table.remove([removed]) == {removed}
+        assert dict(zip(table.table["idx_ref"], table.table["idx_backward"], strict=True)) == kept  # fmt: skip
+        assert table.table["k"].sum() == pytest.approx(k_sum)

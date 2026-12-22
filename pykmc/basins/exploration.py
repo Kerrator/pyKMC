@@ -6,6 +6,8 @@ from pykmc import Config, ReferenceEventTable
 from typing import TYPE_CHECKING
 from .connectivity import StatesConnectivity, BasinStatesConnectivity
 from .detection import DetectorThreshold
+from ..event_table import stored_reverse
+import numpy as np
 import pandas as pd
 
 if TYPE_CHECKING:
@@ -107,16 +109,15 @@ class BasinGenericEventExplorer(Explorer):
             l_atoms = state.environment.get_atoms_with_id(df_event["event_id"])
             if self.explore_atoms is not None:
                 l_atoms = [at for at in l_atoms if at in self.explore_atoms]
-            # Find backward info
-            backward_idx = self.reference_table.table.loc[idx].at["idx_backward"]
-            dE_backward = self.reference_table.table[
-                self.reference_table.table["idx_ref"] == backward_idx
-            ]["energy_barrier"].values[0]
-            #            dE_backward = self.reference_table.table.loc[backward_idx].at["energy_barrier"]
-            k_backward = self.reference_table.table[
-                self.reference_table.table["idx_ref"] == backward_idx
-            ]["k"].values[0]
-            # k_backward = self.reference_table.table.loc[backward_idx].at["k"]
+            # Backward info: the reverse the detector uses; NaN when not known
+            reverse = stored_reverse(
+                self.reference_table.table, self.reference_table.table.loc[idx]
+            )
+            if reverse is None:
+                dE_backward, k_backward = np.nan, np.nan
+            else:
+                dE_backward = reverse["energy_barrier"]
+                k_backward = reverse["k"]
             ref_event = self.reference_table.table.loc[idx].at["idx_ref"]
 
             # Loop over all atoms on which we can apply the event :
