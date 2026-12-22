@@ -109,8 +109,8 @@ class ControlConfig(BaseModel):
             "Seed of the random number generator (event selection, choice of the atoms "
             "searched, basin exit, and the pARTn zseed of each search and refinement). "
             "0 draws a random seed, which is written in the log so the run can be "
-            "replayed. A run is reproduced exactly with the same seed and the same MPI "
-            "layout (number of ranks, n_sessions, group_size). The seed has to be lower than 2^32-1."
+            "replayed. A run is reproduced exactly with the same seed, the same MPI "
+            "layout (number of ranks, n_sessions, group_size) and the same code version. The seed has to be lower than 2^32-1."
         ),
     )
 
@@ -1361,8 +1361,9 @@ class BasinConfig(BaseModel):
     solver: Optional[Literal["auto", "bisection", "mfpt"]] = Field(
         default=None,
         description="Exit-time solver. Unset: 'auto' with [Experimental] "
-        "local_basins, otherwise bisection with the absorbed-probability exit "
-        "draw. 'bisection' samples the first-passage time "
+        "local_basins, otherwise bisection. After bisection the exit state is drawn "
+        "in proportion to the flux into each exit at the exit time, with or without "
+        "local_basins. 'bisection' samples the first-passage time "
         "from exp(-Mt). 'mfpt' draws an exponential exit time of mean "
         "sum(Q^-1 p0) and weights exits by the occupation times. 'auto' uses mfpt "
         "when the chain is stiff (fastest transient rate over fastest absorbing "
@@ -1948,7 +1949,8 @@ class ExperimentalConfig(BaseModel, extra="forbid"):
         "(style = chain_detect_placeholder, chain_detect_base_style), max_states, solver, "
         "max_failed_fraction, explore_atoms, whole_defect_volume_placeholder, "
         "d_exit, one_event_placeholder and one_event_truncate_cap. Without it a [Control] basin run "
-        "explores, solves and draws its exit as it did before local basins.",
+        "explores and solves as it did before local basins. Its bisection solver draws "
+        "the exit state from the flux at the exit time, with or without the key.",
     )
     adaptive_basins: bool = Field(
         default=False,

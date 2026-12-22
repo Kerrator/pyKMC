@@ -63,7 +63,7 @@
   </details>
 - **`seed`** : `int`, default = `0`
   <details><summary>Description</summary>
-  Seed of the random number generator (event selection, choice of the atoms searched, basin exit, and the pARTn zseed of each search and refinement). 0 draws a random seed, which is written in the log so the run can be replayed. A run is reproduced exactly with the same seed and the same MPI layout (number of ranks, n_sessions, group_size). The seed has to be lower than 2^32-1.
+  Seed of the random number generator (event selection, choice of the atoms searched, basin exit, and the pARTn zseed of each search and refinement). 0 draws a random seed, which is written in the log so the run can be replayed. A run is reproduced exactly with the same seed, the same MPI layout (number of ranks, n_sessions, group_size) and the same code version. The seed has to be lower than 2^32-1.
   </details>
 - **`disp_thr`** : `float`, default = `0.05`
   <details><summary>Description</summary>
@@ -704,7 +704,7 @@
 
 - **`local_basins`** : `bool`, default = `False`
   <details><summary>Description</summary>
-  Permit the local-basin keys of [Basin]: chain lookup (style = chain_detect_placeholder, chain_detect_base_style), max_states, solver, max_failed_fraction, explore_atoms, whole_defect_volume_placeholder, d_exit, one_event_placeholder and one_event_truncate_cap. Without it a [Control] basin run explores, solves and draws its exit as it did before local basins.
+  Permit the local-basin keys of [Basin]: chain lookup (style = chain_detect_placeholder, chain_detect_base_style), max_states, solver, max_failed_fraction, explore_atoms, whole_defect_volume_placeholder, d_exit, one_event_placeholder and one_event_truncate_cap. Without it a [Control] basin run explores and solves as it did before local basins. Its bisection solver draws the exit state from the flux at the exit time, with or without the key.
   </details>
 - **`adaptive_basins`** : `bool`, default = `False`
   <details><summary>Description</summary>

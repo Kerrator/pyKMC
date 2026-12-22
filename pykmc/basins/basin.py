@@ -112,10 +112,11 @@ class BasinsGenericEvents:
         self.config = config  # Config object with basins parameters
         # random generator for exit selection and refinement seeds
         self.rng = rng if rng is not None else np.random.default_rng()
-        # Without [Experimental] local_basins the basin explores, refines, solves
-        # and draws as it did before local basins: a failed state or refinement
+        # Without [Experimental] local_basins the basin explores, refines and
+        # solves as it did before local basins: a failed state or refinement
         # ends the basin, rows are neither recounted nor collapsed, and the exit
-        # is the first row into the drawn state.
+        # is the first row into the drawn state. After a bisection solve the
+        # exit state is drawn from the flux at the exit time on both paths.
         self._legacy = not enabled(config, "local_basins")
         # refined saddle per (from_state, exit_state), the last row refined wins
         self._pair_saddles: dict[tuple[int, int], np.ndarray] = {}
@@ -457,9 +458,7 @@ class BasinsGenericEvents:
         solver = self.config.basin.solver
         if solver is None:
             solver = "bisection" if self._legacy else "auto"
-        self.selector = FPTASelector(
-            solver=solver, flux_draw=not self._legacy, rng=self.rng
-        )
+        self.selector = FPTASelector(solver=solver, rng=self.rng)
         self._frozen = None
         if self.config.frozen_atoms is not None:
             # No basin state or refined saddle may move one

@@ -27,7 +27,7 @@ class FPTASelector:
         1. Build the full generator matrix.
         2. Construct a reduced generator matrix where all absorbing states are collapsed into a single effective absorbing state.
         3. Use a numerical solver to compute the exit time from the reduced system.
-        4. Given the exit time, compute the probability distribution over the original absorbing states and select the exit state.
+        4. Select the exit state. After bisection: in proportion to the flux into each original absorbing state at the exit time. After MFPT: in proportion to the rates times the expected residence times.
 
     Attributes
     ----------
@@ -48,16 +48,12 @@ class FPTASelector:
     def __init__(
         self,
         solver: str = "bisection",
-        flux_draw: bool = False,
         rng: np.random.Generator | None = None,
     ) -> None:
 
         self.M_abs = None  # Absorbing Markov chain generator matrix
         self.M_abs_reduced = None  # Reduced absorbing markoc chain generator matrix
         self.solver = solver  # "auto", "bisection" or "mfpt"
-        # True draws the exit from the flux at t_exit (#301). False keeps the
-        # absorbed probability p(t_exit), as runs without local basins do.
-        self.flux_draw = flux_draw
         self.solver_used = None  # solver that produced the last t_exit
         self._occupation = None  # MFPT occupation weights, set when mfpt was used
         self.rng = rng if rng is not None else np.random.default_rng()
@@ -82,7 +78,7 @@ class FPTASelector:
         -------
         Result[BasinSelectorOutput, ErrorInfo]
             - Ok(BasinSelectorOutput(t_exit, exit_state) ) on success.
-            - Err(ErrorInfo) if exit time solver failed or no exit remains.
+            - Err(ErrorInfo) if exit time solver failed or no exit can be drawn.
         """
         # Number of transient states
         n_transient_states = len(set(connectivity_table.df["state"]))
@@ -106,7 +102,8 @@ class FPTASelector:
             return Err(
                 ErrorInfo(
                     type=ErrorType.BASIN_NO_VIABLE_EXIT,
-                    message="every absorbing exit is excluded from the exit draw",
+                    message="no exit to draw: every absorbing exit is excluded "
+                    "or has no flux at the exit time",
                 )
             )
 
@@ -253,8 +250,9 @@ class FPTASelector:
         -------
         int or None
             Index of the absorbing state selected (matching the original
-            numbering of the full matrix M_abs), or None when the exclusions
-            leave no probability to draw from.
+            numbering of the full matrix M_abs), or None when no exit has a
+            positive finite weight: every exit is excluded, or the flux at
+            ``t_exit`` is zero.
         """
         n_transient = len(self.M_abs_reduced) - 1
         if self._occupation is not None:
@@ -272,29 +270,33 @@ class FPTASelector:
             # compute P = ext(-Mt)p0
             p = solve_master_equation(self.M_abs, t_exit, p0)
 
-            if self.flux_draw:
-                # Exit given T = t_exit: the flux into each absorbing state at
-                # t_exit, sum_i k_(i->j) p_i(t_exit). The probability already
-                # absorbed by t_exit (p[n_transient:]) also counts earlier exits.
-                p_transient = np.maximum(np.real(p[:n_transient]), 0.0)
-                p_absorbing = (
-                    np.abs(self.M_abs[n_transient:, :n_transient]) @ p_transient
-                )
-            else:
-                # Select only absorbing state
-                p_absorbing = p[n_transient:]
+            # Exit given T = t_exit: the flux into each absorbing state at
+            # t_exit, sum_i k_(i->j) p_i(t_exit). The probability already
+            # absorbed by t_exit (p[n_transient:]) also counts earlier exits.
+            p_transient = np.maximum(np.real(p[:n_transient]), 0.0)
+            # Only the shares matter. Scaling by the largest keeps a tiny rate
+            # times a tiny probability from rounding to zero.
+            largest = np.max(p_transient)
+            if largest > 0:
+                p_transient = p_transient / largest
+            p_absorbing = np.abs(self.M_abs[n_transient:, :n_transient]) @ p_transient
         if excluded_states:
             for j in excluded_states:
                 if 0 <= j - n_transient < len(p_absorbing):
                     p_absorbing[j - n_transient] = 0.0
-            if not np.sum(p_absorbing) > 0:
-                return None
+        total = np.sum(p_absorbing)
+        if not (np.isfinite(total) and total > 0):
+            return None
         # asjust so sum gives 1
-        p_absorbing = p_absorbing / np.sum(p_absorbing)
+        p_absorbing = p_absorbing / total
 
-        # choose exit state
+        # choose exit state: the first bin whose cumulative share is above r2,
+        # so an exit with no share is never drawn, even for r2 = 0
         p_absorbing_cumul = np.cumsum(p_absorbing)
         r2 = self.rng.random()
-        state_exit = np.searchsorted(p_absorbing_cumul, r2)
+        state_exit = min(
+            np.searchsorted(p_absorbing_cumul, r2, side="right"),
+            np.flatnonzero(p_absorbing)[-1],
+        )
 
         return state_exit + len(self.M_abs_reduced) - 1

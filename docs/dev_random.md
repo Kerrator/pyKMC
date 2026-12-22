@@ -2,7 +2,7 @@
 
 [TOC]
 
-A pyKMC run is driven by a single integer seed, `[Control] seed`. Running the same input twice with the same seed and the same MPI layout gives the same trajectory. All seeding logic lives in `pykmc/rng.py`.
+A pyKMC run is driven by a single integer seed, `[Control] seed`. Running the same input twice with the same seed, the same MPI layout and the same code version gives the same trajectory. All seeding logic lives in `pykmc/rng.py`.
 
 ## Why this module exists
 
