@@ -267,3 +267,59 @@ def test_saved_rows_keep_their_central_atom_inside_the_volume(tmp_path):
     assert centrals == {0}
     assert centrals <= volume_ids
     assert set(rows["central_atom"].astype(int)) == centrals
+
+
+@pytest.mark.parametrize("local", [False, True])
+@pytest.mark.parametrize("affected", [0, 1])
+def test_basin_expansion_refuses_unchecked_placements(monkeypatch, local, affected):
+    """Refuse even an incomplete interior state before a draw or a live hold.
+
+    Gap: smoke inputs do not expand through two labelled minima with different
+    counts of symmetry copies or test a centre outside the held volume.
+    """
+    config = _basin_config(None)
+    config.experimental = SimpleNamespace(local_basins=local)
+    config.basin.one_event_placeholder = False
+    frame = pd.DataFrame(
+        [
+            dict(
+                event_id=start,
+                id_final=end,
+                idx_ref=i,
+                idx_backward=1 - i,
+                energy_barrier=0.1,
+                k=1.0,
+                sym_native=1,
+                sym_matrix=[np.eye(3)] * (2 if affected == i else 1),
+            )
+            for i, (start, end) in enumerate([("a", "b"), ("b", "a")])
+        ]
+    )
+    basin = BasinsGenericEvents(config, _Table(frame), set(), None, None)
+    init = basin._initialize
+
+    def start(system):
+        init(system)
+        # First exercise the legitimate native-only subvolume.
+        off_site = _Labels(["ab"[affected], "bulk", "ab"[1 - affected]])
+        assert basin.explorer.explore(SimpleNamespace(environment=off_site)) is None
+        assert list(basin.explorer.get_connectivity_table().central_atom) == [2]
+        basin.explorer.clear()
+        basin.states[0].environment = _Labels(["bulk", "bulk", "a"])
+        basin.states[1] = StateData(
+            system=system,
+            environment=_Labels(["bulk", "bulk", "b"]),
+            neighbors_list=basin.states[0].neighbors_list,
+        )
+
+    monkeypatch.setattr(basin, "_initialize", start)
+    system = _entry_system()
+    before = system.positions.copy()
+    result = basin.execute(system)
+    assert not result.is_ok()
+    assert f"state {affected} reference {affected}" in result.err_value().message
+    assert basin.explored_states == list(range(affected))
+    assert not basin.cacheable and basin.closed_entry is None
+    assert basin.connectivity_table is None
+    assert basin.explorer.get_connectivity_table().empty
+    np.testing.assert_allclose(system.positions, before, atol=1e-12, rtol=0)

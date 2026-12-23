@@ -1,5 +1,7 @@
 """Module for detecting unique symmetry of an atomic environment based on atomic displacements."""
 
+from typing import Any
+
 import ira_mod
 import numpy as np
 
@@ -79,3 +81,55 @@ def unique_symmetries(
     # associated permutation :
     sym_perm = np.array([np.arange(nat)] + [sym.perm[i] for i in unique_sym_index])
     return sym_matrix, sym_perm
+
+
+def added_symmetries(
+    initial_positions: np.ndarray,
+    saddle_positions: np.ndarray,
+    final_positions: np.ndarray,
+    sym_matrix: np.ndarray,
+    sym_perm: np.ndarray,
+    thr: float,
+    types: list = None,
+    origin: np.ndarray = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Append the copies SOFI finds within `thr` that no kept copy already makes.
+
+    The copies in `sym_matrix` and `sym_perm` are kept as they are, in order.
+    An operation of the start found within `thr` is added when every kept copy
+    differs from it by more than `thr` on some atom, in the saddle or in the
+    final displacements: different saddles to one end are different paths.
+    """
+    nat = len(initial_positions)
+    typ = list(types) if types is not None else nat * [1]
+    sym = ira_mod.SOFI().compute(nat, typ, initial_positions, thr, origin=origin)
+    saddle = saddle_positions - initial_positions
+    final = final_positions - initial_positions
+
+    def path(matrix: np.ndarray, perm: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        return (saddle @ matrix.T)[perm], (final @ matrix.T)[perm]
+
+    def near(a: np.ndarray, b: np.ndarray) -> bool:
+        return np.linalg.norm(a - b, axis=1).max() <= thr
+
+    kept = [path(m, p) for m, p in zip(sym_matrix, sym_perm, strict=True)]
+    matrices, perms = list(sym_matrix), list(sym_perm)
+    for matrix, perm in zip(sym.matrix, sym.perm, strict=True):
+        new = path(matrix, perm)
+        if any(near(new[0], s) and near(new[1], f) for s, f in kept):
+            continue
+        kept.append(new)
+        matrices.append(matrix)
+        perms.append(perm)
+    return np.array(matrices), np.array(perms)
+
+
+def native_copies(event: Any) -> int:
+    """Return how many of a catalogue row's copies were made at `sym_thr`.
+
+    Those come first. Copies after them are the ones `[IRA] added_copies` makes.
+    """
+    native = event.get("sym_native")
+    if native is None or native != native:  # absent, or NaN
+        return len(event["sym_matrix"])
+    return int(native)

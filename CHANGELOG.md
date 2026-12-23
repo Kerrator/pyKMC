@@ -15,6 +15,7 @@ All notable changes to pyKMC are listed in this file. The format follows
 ### Added
 
 - `[Control] refine_all` refines every placement whatever `refine_thr`, as a slow reference to compare a run with.
+- `[IRA] added_copies` (off by default) also places each refined event along the symmetries found within `[PSR] matching_score_thr`. Each added copy is refined, reconstructed on the live minimum before the draw and dropped if it fails or repeats a kept placement. A basin that would need added copies is left as an ordinary draw.
 - Event searches with the dimer method (`[EventSearch] style = dimer`) and with Python ARTn (`style = py_artn`), which can also refine events (`refine_style = py_artn`).
 - Event cache (`[EventCache]`) and a second recycling rule (`[EventRecycling] style = shell_displacement`).
 - Experimental: whole-defect volumes (`[EventSearch] defect_volume_mode`) with a scaled search budget (`search_budget = scaled`), local basins (`[Experimental] local_basins`), HTST prefactors (`[RateConstant] style = htst`) and directional selection (`[Reconstruction] preselect_directions`).

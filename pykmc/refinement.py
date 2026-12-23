@@ -14,6 +14,7 @@ from .atomic_environment import AtomicEnvironment, frozen_atom_indices
 from .manager import Manager
 from .rng import draw_seed
 from .py_artn import RefineResult
+from .symmetries import native_copies
 from .eventsearch import state_defect_volumes
 from .eventsearch.strategies.py_artn import (
     py_artn_force_options,
@@ -124,12 +125,15 @@ def map_reference_event(
         )
 
     displacement = dfevent.at["final_positions"] - initial
+    native = native_copies(dfevent)  # an added copy is never cached
     finals = [
         onto_site(
             initial + geometry.transform_positions(displacement, sym_matrix, 0, perm)
         )
         for sym_matrix, perm in zip(
-            dfevent.at["sym_matrix"], dfevent.at["sym_perm"], strict=False
+            dfevent.at["sym_matrix"][:native],
+            dfevent.at["sym_perm"][:native],
+            strict=False,
         )
     ]
     return onto_site(initial.copy()), finals
@@ -319,6 +323,9 @@ class Refinement:
         one is used if None.
     defect_volumes : DefectVolumes, optional
         The relaxed state's shared search selections.
+    added_rng : numpy.random.Generator, optional
+        Draws the seeds of the added symmetry copies, so the other placements
+        draw as they do without them. `rng` if None.
 
     """
 
@@ -333,6 +340,7 @@ class Refinement:
         event_cache: "EventCache | AdaptiveCache | None" = None,
         rng: np.random.Generator | None = None,
         defect_volumes: "DefectVolumes | None" = None,
+        added_rng: np.random.Generator | None = None,
     ) -> None:
         self.config = config
         self.loggers = loggers
@@ -341,6 +349,16 @@ class Refinement:
         self.atomic_environment = atomic_environment
         self.manager = manager
         self.rng = rng if rng is not None else np.random.default_rng()
+        self.added_rng = added_rng if added_rng is not None else self.rng
+        # Directional selection has its own checks and takes no added copy
+        self.place_added = bool(
+            getattr(getattr(config, "ira", None), "added_copies", False)
+            and not getattr(
+                getattr(config, "reconstruction", None), "preselect_directions", False
+            )
+        )
+        # (site, event) pairs with added copies
+        self.added_pairs: set[tuple[int, int]] = set()
         if is_adaptive_cache(event_cache):
             self.adaptive, self.event_cache = event_cache, None
         else:
@@ -431,7 +449,7 @@ class Refinement:
         while k_thr > 0:
             k = df_reference_events["k"].to_numpy(dtype=float)
             refs = df_reference_events["idx_ref"].to_numpy(dtype=int)
-            copies = np.array([len(m) for m in df_reference_events["sym_matrix"]])
+            copies = [self._copies(row) for _, row in df_reference_events.iterrows()]
             under = k < k_thr
             carried = Counter(int(ref) for _, ref in existing_pairs)
             held = Counter(
@@ -461,6 +479,12 @@ class Refinement:
                 df_reference_events.loc[again], total_energy, existing_pairs, cut, total
             )
             k_thr = cut
+
+    def _copies(self, dfevent: pd.Series) -> int:
+        """Return how many copies of an event may be placed on one atom."""
+        if self.place_added:
+            return len(dfevent["sym_matrix"])
+        return native_copies(dfevent)
 
     @staticmethod
     def _reference_of(result: Result[EventRefinementOutput, ErrorInfo]) -> int | None:
@@ -513,7 +537,10 @@ class Refinement:
             self.event_cache.release()
 
         if self.adaptive is not None:
-            self.adaptive.guard_channels(list(future_context.values()), self.manager)
+            self.adaptive.guard_channels(
+                [ctx for ctx in future_context.values() if not ctx.get("added")],
+                self.manager,
+            )
             # A later failure can withdraw an earlier warm start. Resolve
             # the complete batch before finalizing any result for selection.
             for future in all_futures:
@@ -572,6 +599,7 @@ class Refinement:
             if res.is_ok():
                 res.ok_value().min2_positions = ctx["min2_positions"]
                 res.ok_value().num_reference_event = ctx["num_reference_event"]
+                res.ok_value().added = ctx.get("added", False)
                 # The saddle covers the whole system. Outside rcut, keep the
                 # atoms it displaces, so the executed event moves them as well.
                 outer_atoms, saddle_displacements = self._displaced_outer_atoms(
@@ -608,6 +636,7 @@ class Refinement:
                     res.is_ok()
                     and self.event_cache is not None
                     and res.ok_value().refined == "T"
+                    and not ctx.get("added", False)
                 ):
                     self.event_cache.store(
                         int(ctx["num_reference_event"]),
@@ -941,9 +970,20 @@ class Refinement:
             elif self._frozen is not None:
                 held = np.isin(neighbor_list, self._frozen)
 
+            native = native_copies(dfevent)
+            if self.place_added and native < len(dfevent.at["sym_matrix"]):
+                # Built again next step, never carried
+                self.added_pairs.add((int(at_idx), int(dfevent["idx_ref"])))
             for copy, (sym_matrix, perm_matrix) in enumerate(
                 zip(dfevent.at["sym_matrix"], dfevent.at["sym_perm"], strict=False)
             ):
+                # An added copy is placed only if its event is refined. It stays
+                # outside the caches and is checked before the draw
+                # (ActiveEventTable.remove_duplicates).
+                added = copy >= native
+                if added and (not self.place_added or dfevent.at["k"] < k_thr):
+                    break
+                rng = self.added_rng if added else self.rng
                 ###=> Apply symmetries to displacements
                 new_displacement_saddle = geometry.transform_positions(
                     displacement_saddle, sym_matrix, 0, perm_matrix
@@ -1009,7 +1049,7 @@ class Refinement:
                     )
 
                 else:  # we refine
-                    if self.event_cache is not None:
+                    if self.event_cache is not None and not added:
                         self._store_searched(
                             at_idx,
                             dfevent,
@@ -1046,7 +1086,7 @@ class Refinement:
                             )
                         )
                     elif self.config.eventsearch.refine_style == "py_artn":
-                        if self.adaptive is not None:
+                        if self.adaptive is not None and not added:
                             from .adaptive_cache import AdaptiveTrial, Placement
 
                             copy_info = Placement(
@@ -1067,7 +1107,7 @@ class Refinement:
                         f = submit_py_artn_refine(
                             self.manager,
                             self.config,
-                            self.rng,
+                            rng,
                             at_idx,
                             current_positions.copy(),
                             self.system.cell,
@@ -1092,7 +1132,7 @@ class Refinement:
                             ],
                             rmov=self.config.eventsearch.rmov,
                             rbuff=self.config.eventsearch.rbuff,
-                            zseed=draw_seed(self.rng),
+                            zseed=draw_seed(rng),
                         )  # send copy not reference !
                     else:
                         # add a job to manager queue
@@ -1102,7 +1142,7 @@ class Refinement:
                             positions=self.system.positions.copy(),
                             types=self.system.types.copy(),
                             saddle_idx=neighbors.copy(),
-                            zseed=draw_seed(self.rng),
+                            zseed=draw_seed(rng),
                         )  # send copy not reference !
                     if hit is None:
                         self.n_run += 1
@@ -1118,6 +1158,8 @@ class Refinement:
                     "neighbors": neighbors.copy(),
                     "shell_positions": current_positions[neighbors].copy(),
                 }
+                if added:
+                    future_context[f]["added"] = True
                 if self.adaptive is not None:
                     future_context[f]["central_atom"] = int(at_idx)
                 if adaptive is not None:
@@ -1192,17 +1234,14 @@ class Refinement:
         -------
         tuple[int, np.ndarray]
             The number of placements, and the number of each event: atoms with its
-            environment times its symmetric copies.
+            environment times its symmetric copies, added ones included.
 
         """
         placements = np.array(
             [
-                len(self.atomic_environment.get_atoms_with_id(event_id)) * len(copies)
-                for event_id, copies in zip(
-                    df_reference_events["event_id"],
-                    df_reference_events["sym_matrix"],
-                    strict=True,
-                )
+                len(self.atomic_environment.get_atoms_with_id(row["event_id"]))
+                * self._copies(row)
+                for _, row in df_reference_events.iterrows()
             ],
             dtype=int,
         )

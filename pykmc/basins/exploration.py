@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from .connectivity import StatesConnectivity, BasinStatesConnectivity
 from .detection import DetectorThreshold
 from ..event_table import stored_reverse
+from ..symmetries import native_copies
 import numpy as np
 import pandas as pd
 
@@ -23,7 +24,7 @@ class Explorer(ABC):
     """Abstract class for basin exploration algorithms."""
 
     @abstractmethod
-    def explore(self) -> bool:
+    def explore(self) -> str | None:
         """Explore the basins."""
         pass
 
@@ -64,7 +65,7 @@ class BasinGenericEventExplorer(Explorer):
 
     def explore(
         self, state: "StateData", state_index: int = 0, start_index: int = 1
-    ) -> None:
+    ) -> str | None:
         """
         Explore a state and fill its connectivity table from generic events.
 
@@ -86,7 +87,8 @@ class BasinGenericEventExplorer(Explorer):
 
         Returns
         -------
-        None
+        str or None
+            A reason to keep the ordinary draw, or None on success.
         """
         # Find all applicable events on the state
         df_applicable_events = self.reference_table.has_id_subset_table(
@@ -109,6 +111,16 @@ class BasinGenericEventExplorer(Explorer):
             l_atoms = state.environment.get_atoms_with_id(df_event["event_id"])
             if self.explore_atoms is not None:
                 l_atoms = [at for at in l_atoms if at in self.explore_atoms]
+            # The explorer has no live placement and endpoint test. Neither a
+            # native-only subset nor all unverified copies form a valid clock.
+            # Check the held volume at every state, including the interior.
+            native = native_copies(df_event)
+            if len(l_atoms) and native < len(df_event["sym_matrix"]):
+                self.clear()
+                return (
+                    f"state {state_index} reference {df_event['idx_ref']} has "
+                    "added copies requiring live checks"
+                )
             # Backward info: the reverse the detector uses; NaN when not known
             reverse = stored_reverse(
                 self.reference_table.table, self.reference_table.table.loc[idx]
@@ -122,8 +134,7 @@ class BasinGenericEventExplorer(Explorer):
 
             # Loop over all atoms on which we can apply the event :
             for at in l_atoms:
-                # Loop over symmetries :
-                for i in range(len(df_event.at["sym_matrix"])):
+                for i in range(native):
                     # for each symmetries add connectivity in table
                     self.connectivity_table.add_connectivity(
                         state=state_index,
@@ -140,6 +151,7 @@ class BasinGenericEventExplorer(Explorer):
 
                     # update count
                     count += 1
+        return None
 
     def get_connectivity_table(self) -> pd.DataFrame:
         """

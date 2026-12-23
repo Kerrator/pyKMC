@@ -16,6 +16,7 @@ from math import ceil, sqrt
 from typing import TYPE_CHECKING
 from .result import (
     Err,
+    Ok,
     EventSearchOutput,
     KMCLoopInfo,
     ErrorInfo,
@@ -231,6 +232,14 @@ class KMC:
                 )
                 self.loggers.warning("log", message)
                 print(f"WARNING {message}", file=sys.stderr)
+        if (
+            self.config.ira is not None
+            and self.config.ira.added_copies
+            and self.config.reconstruction.preselect_directions
+        ):
+            self.loggers.warning(
+                "log", "[IRA] added_copies: left out with preselect_directions"
+            )
         experiments = experiments_in_use(self.config)
         if experiments:
             self.loggers.warning(
@@ -282,6 +291,8 @@ class KMC:
         for step in range(last_step, nkmc_steps + last_step):
             start_real = time.time()
             self.rng = step_rng(self.seed, step)
+            # The refinements of added copies draw from their own stream
+            self.added_rng = np.random.default_rng([self.seed, step, 1])
             if is_adaptive_cache(self.event_cache):
                 # The adaptive cache's comparison sampling has its own stream of
                 # the step, so it shifts none of the step's other draws.
@@ -363,6 +374,7 @@ class KMC:
             # rows from the previous step are already present.
             self.add_active_events(refinement.get_successes_results())
             active_table = self.active_table
+            active_table.incomplete |= getattr(refinement, "added_pairs", set())
 
             self.hooks.before_selection(total_time)
             if self.config.reconstruction.preselect_directions:
@@ -370,13 +382,7 @@ class KMC:
                 # or the valid copy of a placement before either is checked.
                 decision = self._select_direction(active_table)
             else:
-                active_table.remove_duplicates(self.system.cell, self.neighbors_list)
-                self.loggers.info(
-                    "log",
-                    "\t :=> {} active events after removing duplicates.".format(
-                        len(active_table.table)
-                    ),
-                )
+                self._deduplicate(active_table)
                 decision = self.reconstruction(active_table)
 
             # == Update System ==
@@ -982,6 +988,23 @@ class KMC:
         )
         return results_is_valid_events
 
+    def _deduplicate(self, active_table: ActiveEventTable) -> None:
+        """Remove repeated placements before the rates are summed."""
+        active_table.remove_duplicates(
+            self.system.cell,
+            self.neighbors_list,
+            reconstruct=partial(self._reconstruction_active_event, before_draw=True),
+            positions=self.system.positions,
+            pbc=self.system.pbc,
+            log=partial(self.loggers.info, "log"),
+        )
+        self.loggers.info(
+            "log",
+            "\t :=> {} active events after removing duplicates.".format(
+                len(active_table.table)
+            ),
+        )
+
     def execute_refinements(
         self,
         df_reference_events: pd.DataFrame,
@@ -1014,6 +1037,7 @@ class KMC:
             event_cache=self.event_cache,
             rng=self.rng,
             defect_volumes=self.defect_volumes,
+            added_rng=getattr(self, "added_rng", None),
         )
         # refinement.execute(df_reference_events, self.potential_energy)
         refinement.execute(
@@ -1291,10 +1315,15 @@ class KMC:
         active_table: ActiveEventTable,
         check_exterior: bool = True,
         check_source: bool = True,
+        before_draw: bool = False,
     ) -> Result[ReconstructionOutput, ErrorInfo]:
         if self.system is None:
             raise RuntimeError("Initialize the system before reconstruction")
         event = active_table.table.loc[idx_selected_event]
+        checked = event.get("checked")
+        if isinstance(checked, ReconstructionOutput):
+            # Reconstructed on this very minimum before the draw
+            return Ok(checked)
         central_atom = event.at["atom_index"]
         # The stored positions follow the neighbors order of the step the event was
         # refined in. A recycled event must use that order: the current list holds
@@ -1347,8 +1376,11 @@ class KMC:
             pbc=self.system.pbc,
             check_exterior=check_exterior,
             check_source=check_source,
+            # where a missed end went, for the check before the draw only
+            **({"keep_landing": True} if before_draw else {}),
         )
-        if result.is_ok() and is_adaptive_cache(self.event_cache):
+        # A check before the draw executes nothing: the adaptive cache is not told
+        if not before_draw and result.is_ok() and is_adaptive_cache(self.event_cache):
             source = event.get("cache_source")
             warm = isinstance(source, str) and source == "adaptive"
             key = event.get("cache_guard_id")
@@ -1406,7 +1438,8 @@ class KMC:
         starts from the cached one, so it carries the error of that hit.
 
         Nothing is stored, and the case is counted, when the executed row is
-        ineligible (``hit``, ``recycled``, or ``unrefined``); when the backward row
+        ineligible (``hit``, ``recycled``, ``unrefined`` or ``added``, an added
+        copy of `[IRA] added_copies`); when the backward row
         is not identified: the row or its backward row is gone (``no_row``), the
         backward row does not register at that atom or none of its copies leads
         back within `[PSR] matching_score_thr` (``no_match``), or more than one
@@ -1433,6 +1466,10 @@ class KMC:
         """
         cache = self.event_cache
         assert cache is not None and not is_adaptive_cache(cache)
+        if executed.get("added") is True:
+            # Its saddle need not be the one a native copy of the reverse finds
+            cache.reverse_not_stored("added")
+            return
         if executed.at["refined"] == "T":
             source = "reverse"
         elif executed.at["refined"] == "C" and cache.reverse_from_hits:

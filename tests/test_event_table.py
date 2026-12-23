@@ -1,7 +1,9 @@
 """Unit tests for full-colour typing in the reference event table."""
 
+import concurrent.futures
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -9,12 +11,16 @@ import pandas as pd
 import pytest
 
 from pykmc import Config, NeighborsList, System, constants
+from pykmc.config import BasinConfig
 from pykmc.dimer import _minimum_image
 from pykmc.environments.graph_nauty import graph
 from pykmc.event_table import ActiveEventTable, ReferenceEventTable
 from pykmc.eventsearch import EventSearch
+from pykmc.kmc import KMC
 from pykmc.psr import PointSetRegistration
 from pykmc.rate_constant import RateConstantError, RateConstantOutput, RateRequest
+from pykmc.reconstruction import Reconstruction
+from pykmc.refinement import Refinement
 from pykmc.result import (
     Err,
     ErrorInfo,
@@ -22,6 +28,7 @@ from pykmc.result import (
     EventRefinementOutput,
     EventSearchOutput,
     Ok,
+    ReconstructionOutput,
 )
 from pykmc.search_rules import move_atom
 
@@ -875,3 +882,206 @@ def test_two_purges_keep_the_catalogue_and_its_rate() -> None:
         assert table.remove([removed]) == {removed}
         assert dict(zip(table.table["idx_ref"], table.table["idx_backward"], strict=True)) == kept  # fmt: skip
         assert table.table["k"].sum() == pytest.approx(k_sum)
+
+
+def _ni100(top_vacancy: bool) -> tuple[np.ndarray, int, list[np.ndarray]]:
+    """A Ni(100) slab with an adatom, or without it and with a top-layer vacancy.
+
+    Returns the positions, the atom that hops and its hops (one, into the vacancy).
+    """
+    d, a = 3.52 / np.sqrt(2), 3.52
+    x = [[(i + k % 2 / 2) * d, (j + k % 2 / 2) * d, -k * a / 2] for k in range(6) for i in range(-5, 6) for j in range(-5, 6)]  # fmt: skip
+    x = np.array(x + [[d / 2, d / 2, a / 2 - 0.1]]) + 40.0
+    if top_vacancy:
+        x = np.delete(x, [60, len(x) - 1], axis=0)  # atom 60 sat at (0, 0) on top
+        return x, 70, [np.array([-d, 0, 0])]  # atom 70 at (d, 0) hops into it
+    return x, len(x) - 1, [np.array(v) for v in ([d, 0, 0], [-d, 0, 0], [0, d, 0], [0, -d, 0])]  # fmt: skip
+
+
+def _pushed(x: np.ndarray, m: int, source: list[float], size: float) -> np.ndarray:
+    """Push the atoms away from a point near atom m, by at most `size` within rcut."""
+    q = x - (x[m] + np.array(source))
+    field = q / np.linalg.norm(q, axis=1, keepdims=True) ** 3
+    field -= field[m]
+    return x + size * field / np.linalg.norm(field[np.linalg.norm(x - x[m], axis=1) < 6.25], axis=1).max()  # fmt: skip
+
+
+def _searched(config: Config, x: np.ndarray, m: int, hops, saddles, cell) -> ReferenceEventTable:  # fmt: skip
+    """A table after the searches of atom m along `hops`, through `saddles`."""
+    table = ReferenceEventTable(config, make_rate_constant(config))
+    found = []
+    for hop, saddle in zip(hops, saddles, strict=True):
+        s, f = x.copy(), x.copy()
+        s[m], f[m] = x[m] + saddle, x[m] + hop
+        found.append(EventSearchOutput(central_atom_index=m, min1_positions=x.copy(), saddle_positions=s, min2_positions=f, dE_forward=0.45, dE_backward=0.45, move1_atom_index=m, move2_atom_index=m, types=["Ni"] * len(x), cell=cell))  # fmt: skip
+    table.add_events(found)
+    return table
+
+
+def _placed(config: Config, table: ReferenceEventTable, x: np.ndarray, m: int, cell) -> tuple[list, System, NeighborsList]:  # fmt: skip
+    """Place the table on atom m, with a refinement that finds the saddle it starts from."""
+    system = System(types=np.array(["Ni"] * len(x)), positions=x.copy(), cell=cell, pbc=np.array([True] * 3))  # fmt: skip
+    nl = NeighborsList(system, config.atomicenvironment.rnei, config.atomicenvironment.rcut)  # fmt: skip
+
+    def refine(**job: object) -> concurrent.futures.Future:
+        future = concurrent.futures.Future()
+        future.set_result(Ok(EventRefinementOutput(job["central_atom_idx"], job["positions"].copy(), 0.45, refined="T")))  # fmt: skip
+        return future
+
+    quiet = SimpleNamespace(info=lambda *_: None, progress_bar=lambda *_: None)
+    refinement = Refinement(config, quiet, system, nl, SimpleNamespace(get_atoms_with_id=lambda _: [m]), SimpleNamespace(partn_refine=refine))  # fmt: skip
+    refinement.execute(table.table, 0.0)
+    return refinement.get_successes_results(), system, nl
+
+
+def _offered(config: Config, table: ReferenceEventTable, x: np.ndarray, m: int, cell, case: str = "", reverse: bool = False) -> list:  # fmt: skip
+    """Saddle and end of atom m for each row the default step keeps from the copies placed on m.
+
+    `_placed` puts the copies on m, and `Reconstruction` decides on minima that land at
+    each mapped end.
+    "failed check": the first added copy lands 0.3 A from its end. "measured ends": the predicted ends of
+    even and odd references are 0.12 A apart, and every measured end lands on the
+    same place and also moves an outer atom 0.2 A. "failing twin", "rejected
+    draw" and "other hop": the predicted end of every native row is 0.25 A from
+    where it lands, on its own hop; with "other hop" it also has the saddle of an
+    added copy. Returns the paths, the table
+    and the reconstruction. With `reverse`, the copies come in the reverse order.
+    """
+    rows, system, nl = _placed(config, table, x, m, cell)
+    nb = np.asarray(nl.get_neighbors("rcut", m))
+    k = int(np.flatnonzero(nb == m)[0])
+    outer = np.argsort(np.linalg.norm(x - x[m], axis=1))[len(nb) : len(nb) + 1]  # nearest outside rcut  # fmt: skip
+
+    active = ActiveEventTable(config, make_rate_constant(config))
+    active.add_events(rows[::-1] if reverse else rows, table)
+
+    def shift(row: pd.Series) -> np.ndarray:
+        """How far the predicted end of a row is from where it lands."""
+        if case == "measured ends":
+            return np.array([0.0, 0.0, 0.06 if row["num_reference_event"] % 2 else -0.06])  # fmt: skip
+        return np.array([0.0, 0.0, 0.25 * (case in ("failing twin", "rejected draw", "other hop") and row.get("added") is not True)])  # fmt: skip
+
+    for i in range(len(active.table)):
+        active.table.at[i, "final_positions"][k] += shift(active.table.loc[i])
+    if case == "other hop":  # the native takes the saddle of the added copy of one hop
+        native = int(np.flatnonzero(active.table["added"].ne(True))[0])
+        other = min(np.flatnonzero(active.table["added"].eq(True)), key=lambda i: tuple(np.round(active.table.at[i, "final_positions"][k], 3)))  # fmt: skip
+        active.table.at[native, "saddle_positions"] = active.table.at[other, "saddle_positions"].copy()  # fmt: skip
+
+    def full(local: np.ndarray) -> np.ndarray:
+        out = x.copy()
+        out[nb] = local
+        return out
+
+    calls = []
+
+    def reconstruct(i: int, active: ActiveEventTable) -> Ok | Err:
+        row = active.table.loc[i]
+        calls.append(i)
+        end = full(row["final_positions"])
+        end[m] += [0.0, 0.0, 0.3 * (case == "failed check" and len(calls) == 1)] - shift(row)  # fmt: skip
+        end[outer] += [0.0, 0.0, 0.2 * (case == "measured ends")]
+        minima = iter([(x.copy(), 0.0), (end, 0.0)])
+        manager = SimpleNamespace(group_minimize_with_results=lambda **_: next(minima))
+        return Reconstruction(config, manager, types=["Ni"] * len(x)).reconstruct(x[nb], row["final_positions"], full(row["saddle_positions"]), cell, config.psr.matching_score_thr, nb, outer_atoms=outer, outer_min1_positions=x[outer], keep_landing=True)  # fmt: skip
+
+    active.remove_duplicates(cell, SimpleNamespace(), reconstruct=reconstruct, positions=x, log=lambda _: None)  # fmt: skip
+    return [(r["saddle_positions"][k] - x[m], r["final_positions"][k] - x[m]) for _, r in active.table.iterrows()], active, reconstruct  # fmt: skip
+
+
+@pytest.mark.parametrize("case", ["distorted adatom", "old catalogue", "vacancy neighbour", "saddles to one end", "failed check", "measured ends", "failing twin", "rejected draw", "other hop"])  # fmt: skip
+def test_each_hop_is_offered_once_with_added_copies(case: str, tmp_path: Path) -> None:
+    """With `added_copies` every hop of a symmetric site is offered once, whichever site the catalogue saw.
+
+    A hop first found where the neighbours are pushed by 0.02 A, a catalogue saved
+    without the added copies, a hop beside a vacancy, four saddles to one end, and
+    an added copy whose check fails: only that copy is left out. With "measured
+    ends", the catalogue saved without the added copies, predicted ends 0.12 A
+    apart and a measured end that moves an outer atom no prediction moves. With
+    "failing twin", that catalogue again, and every native row misses its end
+    though it lands on its hop: the added copy of the same hop takes its place
+    for the step.
+    With "rejected draw", the first hop, whose native row fails and has no added
+    copy of the same hop: it stays, is drawn first, refused and purged, and the
+    redraw takes another hop; with "other hop", the same though an added copy
+    has its saddle, as their ends differ. Each step is drawn as the run draws it.
+
+    Gap: the ratchet examples never store an event first found at a distorted site.
+    """
+    config = Config.from_ini_file("./tests/data/input.in")
+    config.atomicenvironment.rcut, config.atomicenvironment.rnei = 6.25, 3.0
+    cell = np.diag([80.0] * 3)
+    x, m, hops = _ni100(top_vacancy=case == "vacancy neighbour")
+    pushed = _pushed(x, m, [9.3, 4.1, 3.0], 0.02)
+    saddles = [h / 2 for h in hops]
+    if case == "saddles to one end":
+        x = pushed = 15 + np.array([[0, 0, 0], [1.6, 1.6, -1.6], [-1.6, 1.6, -1.6], [1.6, -1.6, -1.6], [-1.6, -1.6, -1.6], [0, 0, -3.2]])  # fmt: skip
+        m, cell, hops, saddles = 0, np.diag([30.0] * 3), [np.array([0, 0, 1.15])], [np.array([0.35, 0, 0.575])]  # fmt: skip
+        config.atomicenvironment.rcut, config.atomicenvironment.rnei = 5.0, 2.95
+    if case in ("old catalogue", "measured ends", "failing twin"):
+        config.ira.added_copies = False
+        rows = [_searched(config, _pushed(x, m, p, 0.02), m, hops, saddles, cell).table for p in ([9.3, 4.1, 3.0], [-7.5, 0, 0])]  # fmt: skip
+        old = pd.concat(rows, ignore_index=True).assign(idx_ref=lambda t: t.index, idx_backward=lambda t: t.index)  # fmt: skip
+        old.to_pickle(tmp_path / "old.pickle")
+        config.control.reference_table = str(tmp_path / "old.pickle")
+    config.ira.added_copies = True
+    if case in ("old catalogue", "measured ends", "failing twin"):
+        table = ReferenceEventTable(config, make_rate_constant(config))
+    else:
+        table = _searched(config, pushed, m, hops, saddles, cell)
+    before = table.table.copy()
+    expected = [4] if case == "saddles to one end" else [1] * len(hops)
+    for site in (pushed, x):
+        offered, active, reconstruct = _offered(config, table, site, m, cell, case)
+        if case == "failed check":  # one hop is left out, at this site only
+            expected = [0, 1, 1, 1]
+        ends = [sum(np.linalg.norm(end - h) < 0.5 for _, end in offered) for h in hops]
+        assert (sorted(ends), len(offered)) == (sorted(expected), sum(expected)), case
+        saddles = {tuple(np.round(s, 1)) for s, _ in offered}
+        assert len(saddles) == len(offered) - (case == "other hop")
+        flipped, *_ = _offered(config, table, site, m, cell, case, reverse=True)
+        assert len(flipped) == len(offered) and all(min(np.abs(np.r_[a, b] - np.r_[c, d]).max() for c, d in offered) < 1e-9 for a, b in flipped)  # fmt: skip
+        sim = KMC.__new__(KMC)  # the draw of a step, with this table
+        sim.hooks, sim.loggers = SimpleNamespace(select=lambda _: None), SimpleNamespace(info=lambda *_: None)  # fmt: skip
+        sim.rng, sim.bias, sim.event_cache, sim.reference_table = np.random.default_rng(3), None, None, table  # fmt: skip
+        sim._reconstruction_active_event = lambda i, t, fresh=reconstruct: Ok(t.table.loc[i]["checked"]) if isinstance(t.table.loc[i].get("checked"), ReconstructionOutput) else fresh(i, t)  # fmt: skip
+        k = active.table["k"].iloc[0]  # every row here has the same barrier
+        done, _, ktot, _, purges, _ = sim.reconstruction(active)
+        rejected = case in ("rejected draw", "other hop")  # seed 3 draws row 0 first
+        assert (done.is_ok(), purges, len(active.table)) == (True, [0] * rejected, sum(expected) - rejected)  # fmt: skip
+        assert ktot == pytest.approx(k * len(active.table))
+    pd.testing.assert_frame_equal(table.table, before)
+
+
+def test_added_copies_follow_the_refined_events() -> None:
+    """An added copy is placed if its event is refined, always with `refine_all`, and with any [Basin] style.
+
+    Beside an event that is 1e6 times faster at the same atom the hop keeps its
+    stored barrier, so only its native copy is placed.
+    Gap: no example has a slow event whose only valid directions are added copies.
+    """
+    config = Config.from_ini_file("./tests/data/input.in")
+    config.atomicenvironment.rcut, config.atomicenvironment.rnei = 6.25, 3.0
+    config.ira.added_copies = True
+    cell = np.eye(3) * 80
+    x, m, hops = _ni100(top_vacancy=False)
+    pushed = _pushed(x, m, [9.3, 4.1, 3.0], 0.02)
+    hop = _searched(config, pushed, m, hops[:1], [hops[0] / 2], cell)
+    assert len(_placed(config, hop, x, m, cell)[0]) == len(hop.table) * len(hops)
+    config.basin = BasinConfig(style="global", energy_thr=0.5)
+    config.control.basin = True
+    assert len(_placed(config, hop, x, m, cell)[0]) == len(hop.table) * len(hops)
+
+    slow = hop.table
+    fast = slow.assign(idx_ref=slow["idx_ref"] + 10, k=slow["k"] * 1e6)
+    hop.table = pd.concat([slow, fast], ignore_index=True)
+    for everything in (False, True):
+        config.control.refine_all = everything
+        rows = [
+            (row.added, row.refined)
+            for row in _placed(config, hop, x, m, cell)[0]
+            if row.num_reference_event in set(slow["idx_ref"])
+        ]
+        native = [(False, "T" if everything else "F")]
+        added = [(True, "T")] * (len(hops) - 1) if everything else []
+        assert sorted(rows) == sorted((native + added) * len(slow))

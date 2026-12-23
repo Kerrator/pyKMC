@@ -53,6 +53,7 @@ class Reconstruction:
         pbc: bool | np.ndarray = True,
         check_exterior: bool = True,
         check_source: bool = True,
+        keep_landing: bool = False,
     ) -> Result[ReconstructionOutput, ErrorInfo]:
         """Reconstruct an event from a saddle point.
 
@@ -103,6 +104,9 @@ class Reconstruction:
             displacement exit turns this off: the cell is only partly restored,
             so the basin loop checks every reconstruction atom against the
             saved transient instead.
+        keep_landing : bool, optional
+            On a miss of the expected end, also give where it landed, as a
+            `ReconstructionOutput` in ``ErrorInfo.variables["landing"]``.
 
         Returns
         -------
@@ -214,7 +218,20 @@ class Reconstruction:
                         message="did not retreive expected final minimum : delr2 = {}".format(
                             delr2
                         ),
-                        variables={"delr2": delr2},
+                        variables={"delr2": delr2}
+                        | (
+                            {
+                                "landing": ReconstructionOutput(
+                                    min1_positions=min1_pos,
+                                    saddle_positions=saddle_positions,
+                                    min2_positions=min2_pos,
+                                    min2_etot=min2_etot,
+                                    min1_etot=min1_etot,
+                                )
+                            }
+                            if keep_landing
+                            else {}
+                        ),
                     )
                 )
 

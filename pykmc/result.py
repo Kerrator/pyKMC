@@ -176,6 +176,8 @@ class EventRefinementOutput:
         Key of the endpoint comparison for this specific placement and step.
     shell_positions : Optional[np.ndarray]
         Positions of the `neighbors` atoms in the state the event was refined in.
+    added : bool
+        The copy is one of those `[IRA] added_copies` makes, checked before the draw.
     """
 
     central_atom_index: int
@@ -192,6 +194,7 @@ class EventRefinementOutput:
     shell_positions: Optional[np.ndarray] = None
     cache_entry_id: Optional[int] = None
     cache_guard_id: Optional[int] = None
+    added: bool = False
 
 
 @dataclass

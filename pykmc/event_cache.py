@@ -1673,7 +1673,8 @@ class EventCache:
         lead back from the new minimum) or ``"ambiguous"`` (more than one copy does). Or
         ``"energy"`` (reverse barrier further from the row's than `refined_energy_thr`),
         ``"hit"`` (C row, `reverse_from_hits` off), ``"recycled"`` (RT), ``"unrefined"``
-        (F), ``"basin"``, or ``"not_finite"`` under the eligible `source` (``"reverse"``
+        (F), ``"added"`` (an added copy), ``"basin"``, or ``"not_finite"`` under the
+        eligible `source` (``"reverse"``
         or ``"reverse_hit"``).
         """
         self.counts[f"{source}_not_stored_{reason}"] += 1

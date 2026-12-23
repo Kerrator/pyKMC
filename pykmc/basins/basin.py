@@ -1139,11 +1139,18 @@ class BasinsGenericEvents:
 
             # Ensure full state to explore
             self._ensure_full(to_explore)
-            self.explorer.explore(
+            refusal = self.explorer.explore(
                 state=self.states[to_explore],
                 state_index=self.current_state,
                 start_index=last_state_connectivity,
             )
+            if refusal:
+                # No partial connectivity can be solved, held, exported or saved.
+                self.cacheable = False
+                self.connectivity_table = None
+                self.export_refusal = refusal
+                self._info(f"Basin left as an ordinary draw. {refusal}.")
+                return self._refused_build()
             self.n_explored += 1
 
             # to_explore has been explored :

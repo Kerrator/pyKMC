@@ -675,6 +675,10 @@
   <details><summary>Description</summary>
   Threshold in terms of the Hausdorff distance. If an operation returns a distance value beyond sym_thr, then SOFI will not consider that operation as a symmetry operation.
   </details>
+- **`added_copies`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  Also copy each event by the symmetries SOFI finds within `[PSR] matching_score_thr`, where no copy made at `sym_thr` has both its saddle and its end within that distance. An event first found at a slightly distorted site then keeps all its directions. A loaded catalogue gets its copies again. An added copy is placed only if `[Control] refine_thr` or `refine_all` refines its event. It is refined, reconstructed on the live minimum before the draw, and dropped if that fails or if its saddle and end repeat a kept row. A stored placement of the same hop that fails its reconstruction is left out for that step without a purge. A basin whose explored states need added copies is left as an ordinary draw. `[Reconstruction] preselect_directions` leaves them out.
+  </details>
 
 ---
 

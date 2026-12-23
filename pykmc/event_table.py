@@ -13,7 +13,7 @@ from scipy.spatial import cKDTree
 from .environments.graph_nauty import graph
 from .system import System
 from .neighbors_list import NeighborsList
-from .symmetries import unique_symmetries
+from .symmetries import added_symmetries, unique_symmetries
 from .result import (
     Result,
     ErrorInfo,
@@ -22,8 +22,11 @@ from .result import (
     ErrorType,
     EventSearchOutput,
     EventRefinementOutput,
+    ReconstructionOutput,
 )
 from .psr import PointSetRegistration
+from ase.geometry import wrap_positions
+
 from .utils.geometry import (
     compute_delr,
     per_atom_displacement,
@@ -31,6 +34,8 @@ from .utils.geometry import (
 )
 
 if TYPE_CHECKING:
+    from typing import Callable
+
     from .event_recycling import Recycling
     from .log import LogKMC
 
@@ -635,8 +640,20 @@ class ReferenceEventTable:
                 types=local_types if full else None,
                 origin=source[key],
             )
+            native = len(sym_matrix)
+            if self.config.ira.added_copies:
+                sym_matrix, sym_perm = added_symmetries(
+                    initial,
+                    saddle,
+                    final,
+                    sym_matrix,
+                    sym_perm,
+                    self.config.psr.matching_score_thr,
+                    types=local_types if full else None,
+                    origin=source[key],
+                )
             mover = np.where(neighbors == key)[0][0]
-            return pd.Series(
+            row = pd.Series(
                 {
                     "idx_ref": -1,
                     "event_id": start_id,
@@ -656,6 +673,9 @@ class ReferenceEventTable:
                     "dra": np.linalg.norm(initial[mover] - saddle[mover]),
                 }
             )
+            if self.config.ira.added_copies:
+                row["sym_native"] = native  # the copies before it are made at sym_thr
+            return row
 
         return build_row(backward=False), build_row(backward=True)
 
@@ -673,6 +693,7 @@ class ReferenceEventTable:
         """
         if self.config.control.reference_table is not None:
             self.table = pd.read_pickle(self.config.control.reference_table)
+            self._remake_added_copies()
         else:
             self.table = pd.DataFrame(
                 {
@@ -694,6 +715,41 @@ class ReferenceEventTable:
                     "dra": pd.Series(dtype="float64"),
                 }
             )
+
+    def _remake_added_copies(self) -> None:
+        """Drop a loaded table's added copies, then add them again if `added_copies` is on."""
+        table = self.table
+        if "sym_native" in table.columns:
+            native = table["sym_native"].astype(int)
+            for column in ("sym_matrix", "sym_perm"):
+                table[column] = [
+                    c[:n] for c, n in zip(table[column], native, strict=True)
+                ]
+            table = table.drop(columns="sym_native")
+        if self.config.ira.added_copies:
+            full = self.config.atomicenvironment.atom_coloring_mode == "full"
+            copies = [
+                added_symmetries(
+                    row["initial_positions"],
+                    row["saddle_positions"],
+                    row["final_positions"],
+                    row["sym_matrix"],
+                    row["sym_perm"],
+                    self.config.psr.matching_score_thr,
+                    # An older catalogue may have no types or move atom
+                    types=list(row["types"])
+                    if full and row.get("types") is not None
+                    else None,
+                    origin=None
+                    if pd.isna(row.get("move_atom_idx"))
+                    else row["initial_positions"][int(row["move_atom_idx"])],
+                )
+                for _, row in table.iterrows()
+            ]
+            table["sym_native"] = [len(c) for c in table["sym_matrix"]]
+            table["sym_matrix"] = [matrix for matrix, _ in copies]
+            table["sym_perm"] = [perm for _, perm in copies]
+        self.table = table
 
     def remove(self, idx_refs: list[int]) -> set[int]:
         """Remove the events with ``idx_ref`` in ``idx_refs`` and their backward events.
@@ -805,6 +861,9 @@ class ActiveEventTable:
         # the rows the recycler selects between KMC steps. If None, the table
         # is cleared at the end of each step (matching prior behavior).
         self.recycler = recycler
+        # (site, event) pairs built again next step instead of carried: those with
+        # added copies, and those that lost a placement to one
+        self.incomplete: set[tuple[int, int]] = set()
 
         if event_dataframe is not None:
             if not isinstance(event_dataframe, pd.DataFrame):
@@ -840,6 +899,7 @@ class ActiveEventTable:
         attached, clear the table (matches the prior end-of-step
         `del active_table` behavior).
         """
+        incomplete, self.incomplete = self.incomplete, set()
         if self.recycler is None:
             self.table = self.table.iloc[0:0].reset_index(drop=True)
         else:
@@ -858,6 +918,9 @@ class ActiveEventTable:
             if len(self.table) > 0:
                 refined = self.table["refined"].isin(["T", "RT"])
                 self.table = self.table.loc[refined].reset_index(drop=True)
+            if len(self.table) > 0 and incomplete:
+                whole = [pair not in incomplete for pair in self._pairs()]
+                self.table = self.table.loc[whole].reset_index(drop=True)
             # A pair that loses a row in this prune is dropped whole:
             # `Refinement.execute` skips every symmetric copy of a carried pair,
             # so the lost copy would be missing from the next step's table and
@@ -1012,6 +1075,8 @@ class ActiveEventTable:
                 "refined": event_refinement_output.refined,
             }
         )
+        if event_refinement_output.added:
+            dfactive["added"] = True
         return dfactive
 
     def remove(self, ind: int | list[int]) -> None:
@@ -1139,9 +1204,31 @@ class ActiveEventTable:
         return duplicates
 
     def remove_duplicates(
-        self, cell: np.ndarray, neighbors_list: NeighborsList = None
+        self,
+        cell: np.ndarray,
+        neighbors_list: NeighborsList = None,
+        reconstruct: Callable[[int, ActiveEventTable], Result] | None = None,
+        positions: np.ndarray | None = None,
+        log: Callable[[str], None] | None = None,
+        pbc: bool | np.ndarray = True,
     ) -> None:
-        """Loop over all active events in the DataFrame, check if there are duplicates by computing delr."""
+        """Loop over all active events in the DataFrame, check if there are duplicates by computing delr.
+
+        Rows of added copies (``[IRA] added_copies``) take no part. They are
+        checked afterwards, one by one, by :meth:`_check_added`, with
+        ``reconstruct`` on the live ``positions``.
+        """
+        added = self.table.get("added", pd.Series(dtype=object)).eq(True)
+        if added.any():
+            aside = self.table.loc[added]
+            self.table = self.table.loc[~added].reset_index(drop=True)
+            self.remove_duplicates(cell, neighbors_list)
+            if any(x is None for x in (reconstruct, positions, neighbors_list, log)):
+                raise ValueError("Added copies need a check on the live minimum")
+            self._check_added(
+                aside, reconstruct, (positions, cell, pbc), neighbors_list, log
+            )
+            return
         duplicates = []
         # 1. Check duplicates on central atoms : to be sure
         # Sub dataframes with events grouped by central_atom and dE
@@ -1206,6 +1293,180 @@ class ActiveEventTable:
                 )
 
         self.remove(duplicates)
+
+    def _check_added(
+        self,
+        added: pd.DataFrame,
+        reconstruct: Callable[[int, ActiveEventTable], Result],
+        live: tuple[np.ndarray, np.ndarray, bool | np.ndarray],
+        neighbors_list: NeighborsList,
+        log: Callable[[str], None],
+    ) -> None:
+        """Append the added copies that hold on the live minimum and repeat no kept hop.
+
+        The copies are taken in a fixed order (catalogue event, site, barrier,
+        saddle), whatever order they came in. Each is reconstructed on the live
+        minimum and dropped if that fails or returns to the start. Each kept row
+        around it whose saddle is within `[PSR] matching_score_thr` of its own is
+        reconstructed too, for the comparison only. If it lands with saddle and end
+        within the limit, the copy repeats it and is dropped. If it misses its own
+        end but lands there all the same, it is the same hop failing: a native row
+        then leaves the table for this step, with no purge, and the copy takes its
+        place. No other row is changed.
+        """
+        positions, cell, pbc = live
+        thr = self.config.psr.matching_score_thr
+        self._regions: dict[int, np.ndarray] = {}
+
+        def rank(row: pd.Series) -> tuple:
+            arrays = [row["saddle_positions"], row["final_positions"]]
+            if isinstance(row["outer_atoms"], np.ndarray):
+                arrays += [row["outer_atoms"], row["outer_saddle_displacements"]]
+            return (
+                int(row["num_reference_event"]),
+                int(row["atom_index"]),
+                float(row["energy_barrier"]),
+                *(np.round(np.asarray(a, float), 6).tobytes() for a in arrays),
+            )
+
+        order = sorted(range(len(added)), key=lambda i: rank(added.iloc[i]))
+        start = len(self.table)
+        self.table = pd.concat([self.table, added.iloc[order]], ignore_index=True)
+        if "checked" not in self.table.columns:
+            self.table["checked"] = pd.Series([None] * len(self.table), dtype=object)
+        landed: dict[int, tuple[ReconstructionOutput | None, bool]] = {}
+
+        def delr(a: np.ndarray, b: np.ndarray) -> float:
+            return compute_delr(a, b, cell, pbc)
+
+        def landing(label: int) -> tuple[ReconstructionOutput | None, bool]:
+            """Where a row's path ends, and whether its reconstruction passed."""
+            checked = self.table.at[label, "checked"]
+            if isinstance(checked, ReconstructionOutput):
+                return checked, True
+            if label not in landed:  # for this comparison only
+                result = reconstruct(label, self)
+                if result.is_ok():
+                    landed[label] = result.ok_value(), True
+                else:  # only a missed end says where it went
+                    found = (result.err_value().variables or {}).get("landing")
+                    landed[label] = found, False
+            return landed[label]
+
+        def where(label: int) -> str:
+            return "site {} of reference {}".format(
+                self.table.at[label, "atom_index"],
+                self.table.at[label, "num_reference_event"],
+            )
+
+        kept, dropped = list(range(start)), []
+        for label in range(start, len(self.table)):
+            result = reconstruct(label, self)
+            path = result.ok_value() if result.is_ok() else None
+            reason, failing = None, []
+            if path is None:
+                reason = result.err_value().message
+            elif delr(positions, path.min2_positions) <= thr:
+                reason = "it returns to the start"
+            else:
+                ids = self._saddle_atom_ids(label, neighbors_list)
+                self.table.at[label, "checked"] = path
+                self.table.at[label, "final_positions"] = path.min2_positions[ids]
+                for other in self._around(label, kept, neighbors_list):
+                    atoms = np.union1d(
+                        self._region(label, neighbors_list),
+                        self._region(other, neighbors_list),
+                    )
+                    saddle = self._saddle_on(other, atoms, live, neighbors_list)
+                    if delr(path.saddle_positions[atoms], saddle) >= thr:
+                        continue
+                    found, passed = landing(other)
+                    if found is None or not (
+                        delr(path.saddle_positions, found.saddle_positions) < thr
+                        and delr(path.min2_positions, found.min2_positions) < thr
+                    ):
+                        continue  # another hop, or a failure that says nothing
+                    if not passed:  # a native row: added rows hold a checked path
+                        failing.append(other)
+                        continue
+                    reason = "same hop as the row at " + where(other)
+                    break
+            if reason is not None:
+                log(f"\t :=> Added copy at {where(label)} dropped: {reason}")
+                dropped.append(label)
+                continue
+            kept.append(label)
+            for other in failing:
+                log(
+                    f"\t :=> Placement at {where(other)} left out for this step: it "
+                    f"fails its reconstruction and the added copy at {where(label)} "
+                    "takes its place"
+                )
+                kept.remove(other)
+                dropped.append(other)
+                self.incomplete.add(
+                    (
+                        int(self.table.at[other, "atom_index"]),
+                        int(self.table.at[other, "num_reference_event"]),
+                    )
+                )
+        added_dropped = sum(label >= start for label in dropped)
+        self.remove(dropped)
+        log(
+            "\t :=> {} of {} added copies kept".format(
+                len(added) - added_dropped, len(added)
+            )
+        )
+
+    def _region(self, label: int, neighbors_list: NeighborsList) -> np.ndarray:
+        """Return the atoms a row's path is given on: its neighbours and outer atoms."""
+        if label not in self._regions:
+            atoms = np.asarray(self._saddle_atom_ids(label, neighbors_list), dtype=int)
+            outer = self.table.at[label, "outer_atoms"]
+            if isinstance(outer, np.ndarray) and len(outer) > 0:
+                atoms = np.union1d(atoms, outer)
+            self._regions[label] = atoms
+        return self._regions[label]
+
+    def _around(
+        self, label: int, kept: list[int], neighbors_list: NeighborsList
+    ) -> list[int]:
+        """Return the kept rows centred in the region of ``label``, or with it in theirs."""
+        centers = self.table["atom_index"].to_numpy()
+        mine = set(self._region(label, neighbors_list).tolist())
+        return [
+            other
+            for other in kept
+            if centers[other] in mine
+            or centers[label] in set(self._region(other, neighbors_list).tolist())
+        ]
+
+    def _saddle_on(
+        self,
+        label: int,
+        atoms: np.ndarray,
+        live: tuple[np.ndarray, np.ndarray, bool | np.ndarray],
+        neighbors_list: NeighborsList,
+    ) -> np.ndarray:
+        """Return the row's saddle on ``atoms`` as it is installed on the live minimum."""
+        checked = self.table.at[label, "checked"]
+        if isinstance(checked, ReconstructionOutput):
+            return checked.saddle_positions[atoms]
+        positions, cell, pbc = live
+        saddle = positions[atoms].copy()
+        at = pd.Index(self._saddle_atom_ids(label, neighbors_list)).get_indexer(atoms)
+        inside = at >= 0
+        stored = np.asarray(self.table.at[label, "saddle_positions"])
+        saddle[inside] = stored[at[inside]]
+        outer = self.table.at[label, "outer_atoms"]
+        if isinstance(outer, np.ndarray) and len(outer) > 0:
+            saddle[pd.Index(atoms).get_indexer(outer)] = positions[outer] + np.asarray(
+                self.table.at[label, "outer_saddle_displacements"]
+            )
+        # as System.update_positions installs it: wrapped, negatives at 0
+        saddle = wrap_positions(saddle, cell, pbc=pbc)
+        saddle[saddle < 0] = 0
+        return saddle
 
     def save(self, outfile: str = "active_table.pickle") -> None:
         """Save the reference event table to a pickle file.
