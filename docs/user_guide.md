@@ -265,12 +265,16 @@ its step, in search order. A record holds the central atom and what the search r
 `partn`), its seed, the failure reason of a failed search, the energies of the initial minimum, the saddle and the
 final minimum (eV), the force calls up to the saddle (or the failure) and after it, the curvature at the saddle
 (eV/Å²), and the unstable mode at the saddle, a unit vector pointing from the initial minimum to the saddle,
-written as one row `[atom, x, y, z]` per atom with a non-zero component. A successful search has no failure
-reason. With `verbosity = 2` the log also has one line per search, with the mode's three largest atoms; with
+written as one row `[atom, x, y, z]` per atom whose vector is at least 1 % of the longest one. The other atoms are
+left out and the rows are not rescaled. In 6,295 records of saved runs the rows held at least 98.6 % of the squared
+mode, but the rule sets no such limit. A left-out atom can still move a little, and the full vector cannot be rebuilt
+from the file. A successful search has no failure reason.
+With `verbosity = 2` the log also has one line per search, with the mode's largest atoms, at most three; with
 `verbosity = 0` no record is written. pARTn reports the seed of the search (drawn from the step's generator), and as curvature and mode
-its last Lanczos eigenvalue and vector, not recomputed at the converged saddle. With every atom movable the mode
-has a row for every atom, so each successful search adds about 50 bytes per atom to the info file. These records
-are not read back by pyKMC: the reference table and restart files do not change.
+its last Lanczos eigenvalue and vector, not recomputed at the converged saddle. The number of rows depends on how
+far the event spreads, not on the number of movable atoms: usually tens to a few hundred, about 50 bytes each. A mode
+that spreads over the cell, as for a dislocation loop with every atom movable, can still have a thousand rows or more.
+These records are not read back by pyKMC: the reference table and restart files do not change.
 
 For large systems, event searches and refinements can be performed in an active volume around the central atom instead of the full system, by setting `active_volume = True` together with `rmov` (radius of the movable atoms) and `rbuff` (thickness of the fixed buffer around them):
 ```INI

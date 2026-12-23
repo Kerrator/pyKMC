@@ -297,6 +297,10 @@ def test_rules_import_without_lammps_or_partn() -> None:
 def _searches() -> tuple[list[int], list]:
     mode = np.zeros((5, 3))
     mode[3] = [0.123456789, -0.5, 0.0]
+    mode[2] = [0.0, 0.2, 0.0]
+    # Just above and just below 1 % of the longest, then numerical noise.
+    mode[0] = [0.0, 0.0, 0.006]
+    mode[4] = [0.005, 0.0, 0.0]
     mode[1] = [0.0, 0.0, 1e-7]
     ok = add_search_details(
         _result(0.01, 2.0),

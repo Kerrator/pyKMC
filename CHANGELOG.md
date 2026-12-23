@@ -9,6 +9,7 @@ All notable changes to pyKMC are listed in this file. The format follows
 ### Fixed
 
 - XYZ trajectories are written by rank zero alone. The writer no longer starts an ASE broadcast that the workers can mistake for a pyKMC message.
+- A refinement that ends in an invalid minimum is counted in `pykmc.info`. The count used a missing key and would have stopped the run.
 
 ### Added
 
@@ -29,7 +30,7 @@ The same input and seed can take another path than in 1.0.0.
 - Basins: with the bisection solver, the exit state is drawn from the flux into each exit at the exit time.
 - Basins: only an event's own stored reverse counts as its way back. If it is not known, no basin starts from that event.
 - `pykmc.events`: `dE backward`, `dE asym` and `dra_f` are `NaN` when the reverse is not known (only `dra_f` with directional selection).
-- `pykmc.info`: also holds the number of refinements run and one record per search.
+- `pykmc.info`: also holds the number of refinements run and one record per search. The record's mode lists only the atoms whose vector is at least 1 % of the longest one.
 
 ## [1.0.0] - 2026-12-17
 

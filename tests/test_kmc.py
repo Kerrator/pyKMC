@@ -117,13 +117,13 @@ def test_kmc_logs_one_line_per_search_at_verbosity_2_and_no_records_at_0(
     assert records == info_event_search_records(*_searches())
     # Each line: its atom, backend and seed, the reason, the energies, the
     # curvature, the force calls up to the saddle (or failure) + after it, and
-    # the mode's atoms by row norm (atom 3, 0.515, then atom 1).
+    # the mode's three largest atoms by row norm.
     assert lines == [
         (
             "log",
             "\t :=> Search atom 4 (dimer, seed 7): saddle -9.400000 eV, initial "
             "-10.000000 eV, final -9.800000 eV, curvature -2.0000 eV/A^2, force "
-            "calls 100 + 50, mode 3 0.515, 1 0.000",
+            "calls 100 + 50, mode 3 0.515, 2 0.200, 0 0.006",
         ),
         (
             "log",

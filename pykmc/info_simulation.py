@@ -25,6 +25,12 @@ if TYPE_CHECKING:
     from .kmc import KMC
 import pandas as pd
 
+# A search record keeps the atoms whose mode vector is at least this fraction of
+# the longest one, without the numerical noise a full-cell search leaves on every
+# atom. In 6,295 records of saved runs the rows held at least 98.6 % of the
+# squared mode, but the rule sets no such limit.
+MODE_ROW_FRACTION = 0.01
+
 
 def info_atomic_environments(
     kmc: "KMC",
@@ -104,8 +110,9 @@ def info_event_search_records(
 
     Pair each central atom with one result. Omit unset fields, including
     ``failure_reason`` on success. The info file needs no NumPy YAML tags.
-    For the unstable mode, store one ``[atom, x, y, z]`` row per nonzero vector
-    in atom order, with components rounded to six significant digits.
+    For the unstable mode, store one ``[atom, x, y, z]`` row per atom whose vector
+    is at least ``MODE_ROW_FRACTION`` of the longest one, in atom order, with
+    components rounded to six significant digits. Drop zero rows; keep NaN rows.
     """
     records = []
     for central_atom, result in zip(central_atoms, results, strict=True):
@@ -121,9 +128,13 @@ def info_event_search_records(
                 continue
             if name == "mode":
                 mode = np.asarray(value, dtype=float)
+                norms = np.linalg.norm(mode, axis=1)
+                # Written so that a NaN row is kept and a broken search stays visible.
+                longest = np.fmax.reduce(norms, initial=0.0)
+                kept = (norms != 0.0) & ~(norms < MODE_ROW_FRACTION * longest)
                 record[name] = [
                     [int(atom)] + [float(f"{v:.6g}") for v in mode[atom]]
-                    for atom in np.flatnonzero(np.any(mode != 0.0, axis=1))
+                    for atom in np.flatnonzero(kept)
                 ]
             elif name in ("backend", "failure_reason"):
                 record[name] = str(value)
@@ -144,7 +155,8 @@ def event_search_log_line(record: dict[str, Any]) -> str:
     """Format one record from :func:`info_event_search_records` for the log.
 
     Show up to three mode rows by decreasing norm, keeping input order on
-    ties. The info file holds the complete sparse mode.
+    ties. The order holds for a finite mode; a NaN row can disturb it. The
+    info file holds every row of the record.
     """
     label = [record["backend"]] if "backend" in record else []
     if "seed" in record:
@@ -272,7 +284,7 @@ def info_refinements(
                 case ErrorType.REFINEMENT_INVALID_ENERGY_BARRIER:
                     n_fails["invalid_dE"]["n"] += 1
                 case ErrorType.REFINEMENT_INVALID_MINIMA:
-                    n_fails["invalid_min"]["n"] += 1
+                    n_fails["invalid_minima"]["n"] += 1
                 case ErrorType.REFINEMENT_INVALID_SADDLE:
                     # Reported only when it occurs, so the default report keeps
                     # its fields.

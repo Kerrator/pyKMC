@@ -1,5 +1,6 @@
 """Check plain search records and the info-file round trip."""
 
+import numpy as np
 import pytest
 import yaml
 
@@ -13,6 +14,7 @@ from pykmc.result import (
     Ok,
     ReferenceEventSearchInfo,
 )
+from pykmc.search_rules import add_search_details
 from .test_search_rules import _searches
 
 
@@ -28,11 +30,12 @@ def _plain(value: object) -> bool:
 def test_records_hold_plain_values_and_the_sparse_mode(
     read_back_from_info_file: bool,
 ) -> None:
-    """Records hold plain values and the sparse mode, and the info file keeps them after the step's other lines; a step without searches adds no key.
+    """Records hold plain values and the mode of the atoms that move, and the info file keeps them after the step's other lines; a step without searches adds no key.
 
-    Gap: the ratchet reads force calls and success counts from the info file,
-    never a failed search's reason or energies, or where the records sit in the
-    step.
+    Gap: the examples ratchet reads force calls and success counts from the info
+    file and, with ``record_saddles``, each dimer search's saddle energy, also of
+    a failed one. It never checks which atoms the mode lists, a failed search's
+    reason, or where the records sit in the step.
     """
     records = info_event_search_records(*_searches())
     if read_back_from_info_file:
@@ -64,7 +67,12 @@ def test_records_hold_plain_values_and_the_sparse_mode(
         "force_calls": 100,
         "force_calls_endpoints": 50,
         "curvature": -2.0,
-        "mode": [[1, 0.0, 0.0, 1e-07], [3, 0.123457, -0.5, 0.0]],
+        # Atoms 4 (0.97 % of the longest vector) and 1 (noise) are left out.
+        "mode": [
+            [0, 0.0, 0.0, 0.006],
+            [2, 0.0, 0.2, 0.0],
+            [3, 0.123457, -0.5, 0.0],
+        ],
     }
     assert records[1] == {
         "central_atom": 0,
@@ -86,6 +94,17 @@ def test_records_hold_plain_values_and_the_sparse_mode(
         "curvature": -1.0,
     }
     assert records[3] == {"central_atom": 1}
+    # A zero mode gives no row; a NaN row is kept.
+    zero = add_search_details(_searches()[1][3], mode=np.zeros((5, 3)))
+    assert info_event_search_records([1], [zero]) == [{"central_atom": 1, "mode": []}]
+    broken = add_search_details(_searches()[1][3], mode=np.diag([0.001, np.nan, 1.0]))
+    rows = info_event_search_records([1], [broken])[0]["mode"]
+    assert [row[0] for row in rows] == [1, 2]
+    # Exactly 1 % of the longest is kept; just less is not, though it rounds to it.
+    lengths = np.array([[0.25], [0.0025], [0.0024999999]])
+    edge = add_search_details(_searches()[1][3], mode=lengths * [1.0, 0.0, 0.0])
+    rows = info_event_search_records([1], [edge])[0]["mode"]
+    assert [row[0] for row in rows] == [0, 1]
     assert list(records[0]) == ["central_atom", *SEARCH_DETAIL_FIELDS[:1]] + [
         "seed",
         "e_initial",
@@ -96,6 +115,19 @@ def test_records_hold_plain_values_and_the_sparse_mode(
         "curvature",
         "mode",
     ]
+
+
+def test_invalid_minimum_remains_a_logged_failure():
+    """An invalid minimum increments its own failure count without stopping the step.
+
+    Gap: the example runs do not force this failure during refinement.
+    """
+    failure = Err(
+        ErrorInfo(type=ErrorType.REFINEMENT_INVALID_MINIMA, message="Invalid minimum")
+    )
+    info = info_refinements([failure])
+    step = yaml.safe_load(KMCLoopInfo(step=1, refinements_info=info).output_msg())
+    assert step["refinements_info"]["n_fails"]["invalid_minima"]["n"] == 1
 
 
 # The refinement failure fields every step report carried before invalid
