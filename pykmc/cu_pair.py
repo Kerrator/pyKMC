@@ -8,7 +8,9 @@ See docs/cu_frenkel_pairs.md.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 
@@ -167,6 +169,46 @@ def code_digest() -> str:
     return digest.hexdigest()
 
 
+def native_libraries() -> dict[str, dict[str, str] | None]:
+    """Return the path and SHA-256 of the LAMMPS, pARTn and IRA libraries in use.
+
+    They are looked up as their Python modules do, without loading them. None
+    marks one that is not found there.
+    """
+
+    def folder(module: str) -> Path | None:
+        spec = importlib.util.find_spec(module)
+        return Path(spec.origin).parent if spec and spec.origin else None
+
+    def first(module: str, library: str) -> Path | None:
+        base = folder(module)
+        if base is None:
+            return None
+        found = (
+            path
+            for place in ("../lib", "lib", ".")
+            for suffix in ("so", "dylib")
+            for path in sorted((base / place).glob(f"{library}.{suffix}"))
+        )
+        return next(found, None)
+
+    artn = os.environ.get("ARTN_LIB")
+    paths = dict(
+        lammps=first("lammps", "liblammps"),
+        partn=Path(artn) if artn else first("pypARTn", "libartn-lmp"),
+        ira=first("ira_mod", "libira"),
+    )
+    return {
+        name: dict(
+            path=str(path.resolve()),
+            sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        )
+        if path is not None and path.is_file()
+        else None
+        for name, path in paths.items()
+    }
+
+
 class CuPairRun:
     """Record accepted steps, and classify the outcome apart from the exit code."""
 
@@ -203,6 +245,8 @@ class CuPairRun:
         self._refine: Callable | None = None
         self._tight: dict[int, tuple[np.ndarray, float] | None] = {}
         self.rejected: list[dict] = []
+        # The two numbers of the last draw, for the choice and for the wait
+        self.uniforms: list[float] = []
         self.filters: list[dict[str, Any]] = []
         # The failed placements of the step, and what became of each
         self.settled: list[dict[str, Any]] = []
@@ -218,6 +262,7 @@ class CuPairRun:
             run_number=c.cu_pair_run_id,
             pykmc_version=__version__,
             code_sha256=code_digest(),
+            libraries=native_libraries(),
             seed=c.seed,
             temperature_K=rate.T,
             k0_ps_inv=rate.k0,
@@ -1115,6 +1160,7 @@ class CuPairRun:
             time_s=float(draw.time_s),
             total_rate_ps_inv=float(draw.total_rate),
             selected=int(draw.selected),
+            uniforms=self.uniforms,
             candidates=candidates,
             audit=self.review,
             rejected=self.rejected,

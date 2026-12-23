@@ -1,74 +1,125 @@
 # Cu Frenkel pair recombination
 
 This guide runs one vacancy and one interstitial in a full periodic Cu cell until they recombine.
-It covers installation, a check, the production command and what to report. The checks, warnings and
-file formats are described in [Cu Frenkel Pairs](../../docs/cu_frenkel_pairs.md).
+It covers installation, a check, the run command and what to report. The checks, warnings and file
+formats are described in [Cu Frenkel Pairs](../../docs/cu_frenkel_pairs.md).
 
-## 1. Install
+**The settings are under validation.** No capture time or volume from this version has been compared
+with an independent method yet.
 
-Install pyKMC from this checkout, LAMMPS (`stable_22Jul2025_update3`) and IRA (`3cb0c299`) as in the
-[main README](../../README.md#requirements). Use one MPI for all of them. Build pARTn from this
-revision instead of `v1.1.0`, because the default driver needs its `fire/artn` minimizer:
+## 1. Install on Linux
+
+You need git, CMake 3.20 or later, GCC with gfortran, an MPI with its compiler wrappers, BLAS and
+LAPACK, and Python 3.10 or later with its headers. Use one MPI for everything. Run these commands in
+one shell. Change only the first line.
 
 ```bash
-git clone -b fixes-for-devel https://gitlab.com/Kerrator/artn-plugin.git cu-partn
-cd cu-partn
-git checkout 2ec928087073330cf2891244dd2b80409e956b78
-./configure --with-lammps "LAMMPS_PATH=/path/to/lammps/build"
-make lmplib "CXX=mpicxx -std=c++17"
-export ARTN_LIB="$PWD/lib/libartn-lmp.so"
-export PYTHONPATH="$PWD/interface:$PYTHONPATH"
+export CU_ROOT="$HOME/cu-fp"
+export CC=mpicc
+mkdir -p "$CU_ROOT" && cd "$CU_ROOT"
+python3 -m venv env
+source "$CU_ROOT/env/bin/activate"
+
+# pyKMC, this branch
+git clone -b SK/cu-frenkel-pairs https://github.com/Kerrator/pyKMC.git
+git -C pyKMC rev-parse HEAD            # keep this with your results
+pip install --no-binary mpi4py mpi4py
+pip install -e "$CU_ROOT/pyKMC"
+
+# LAMMPS
+git clone -b stable_22Jul2025_update3 --depth 1 https://github.com/lammps/lammps.git
+cmake -S lammps/cmake -B lammps/build -DBUILD_SHARED_LIBS=on -DLAMMPS_EXCEPTIONS=on \
+  -DPKG_MANYBODY=on -DPKG_EXTRA-COMPUTE=on -DPKG_PLUGIN=on -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_COMPILER=mpicxx -DCMAKE_C_COMPILER=mpicc -DCMAKE_Fortran_COMPILER=mpif90 \
+  -DPython_EXECUTABLE="$CU_ROOT/env/bin/python"
+cmake --build lammps/build -j 8
+cmake --build lammps/build --target install-python
+
+# pARTn, a fork with the fire/artn minimizer. It takes the place of v1.1.0
+git clone -b fixes-for-devel https://gitlab.com/Kerrator/artn-plugin.git
+git -C artn-plugin checkout 2ec928087073330cf2891244dd2b80409e956b78
+cmake -S artn-plugin -B artn-plugin/build -DWITH_LAMMPS=ON \
+  -DLAMMPS_PATH="$CU_ROOT/lammps/build" -DARTN_INSTALL_PYTHON=ON \
+  -DCMAKE_CXX_FLAGS_INIT="-std=c++17"
+cmake --build artn-plugin/build -j 8
+cmake --install artn-plugin/build
+
+# IRA
+git clone https://github.com/mammasmias/IterativeRotationsAssignments.git
+git -C IterativeRotationsAssignments checkout 3cb0c299e2e664f8131948b90f9926869d42459c
+pip install ./IterativeRotationsAssignments
 ```
 
-Set the last two variables in every shell or job. From the pyKMC checkout, run once per machine:
+In every new shell or job, load the same MPI and run:
+
+```bash
+export CU_ROOT="$HOME/cu-fp" OMP_NUM_THREADS=1
+source "$CU_ROOT/env/bin/activate"
+unset ARTN_LIB PYTHONPATH              # an older pARTn or IRA could hide this one
+cd "$CU_ROOT/pyKMC"
+```
+
+Once per machine, check both drivers:
 
 ```bash
 python examples/Cu_FP/check_stack.py
 ```
 
-It compares the imported pyKMC with this checkout and looks for every native feature. It must end
-with `All checks passed.`
+It compares the imported pyKMC with this checkout, looks for every native feature of `fire/artn` and
+`next_displ`, and prints the digests of the libraries. It must end with `All checks passed.` It runs
+no force call. The next step does.
 
-## 2. One-step check
+## 2. One-step check of each driver
 
 ```bash
-export OMP_NUM_THREADS=1
-python scripts/prepare_cu_pair.py cu-demo --demo far --temperature 500 --k0 1.0 --seed 1 --run-id 0 --steps 1
-(cd cu-demo && mpirun -n 5 python -m pykmc -in input.in)
-python scripts/collect_cu_pairs.py --out cu-demo-check cu-demo
+for driver in fire/artn next_displ; do
+  name="cu-demo-${driver%/*}"
+  python scripts/prepare_cu_pair.py "$name" --demo far --temperature 500 --k0 1.0 --seed 1 --run-id 0 --steps 1 --driver "$driver"
+  (cd "$name" && mpirun -n 5 python -m pykmc -in input.in)
+  python scripts/collect_cu_pairs.py --out "$name-check" "$name"
+done
 ```
 
-`--k0 1.0` and the built-in start are for this check only. In `cu-demo-check/all_runs.csv` expect
+`--k0 1.0` and the built-in start are for this check only. In each `all_runs.csv` expect
 `status = step_limit`, `steps = 1` and no flagged, warned or rejected draw. In `cu_pair_steps.jsonl`
 expect `distinct_directions = 8`, four rotations with none missing, translations near 0.098 eV,
 rotations near 0.232 eV and a total rate near 0.85 ps⁻¹. The hold itself depends on the ranks.
 
-## 3. Production
+## 3. Runs
 
 ```bash
+K0=...                                 # your prefactor for this temperature, in 1/ps
 python scripts/prepare_cu_pair.py runs/500K-001 --initial start.xyz \
   --temperature 500 --k0 "$K0" --seed 101 --run-id 1
 (cd runs/500K-001 && mpirun -n 5 python -m pykmc -in input.in)
 ```
 
+- `start.xyz` is an extended XYZ file of 4n³ Cu atoms in a cubic periodic cell, one of them displaced
+  from a vacancy to an interstitial. The axes lie along x, y and z, and an ideal lattice site must be
+  at the origin. `--sia-data cell.lmp --vacancy-seed 17` deletes one atom of a relaxed LAMMPS cell with
+  one interstitial instead.
 - `--k0` is the constant prefactor in ps⁻¹ for this temperature. There is no default.
 - Give every run a new directory, its own MPI group, seed and run number. Runs cannot restart.
-- More workers (`--sessions`) are the simplest speed-up. Keep the number fixed within a set.
-- `--sia-data cell.lmp --vacancy-seed 17` deletes one atom of a relaxed interstitial cell instead.
+- `--sessions` is the number of workers, one less than the ranks. Keep it fixed within a set.
 - **Prepare every input again with this script.** Do not reuse old inputs, catalogues or
   `refine_thr` values. `refine_thr` is now a share of the summed rate: at most 0.01 % of the
   final list may be left at stored barriers. It cannot count exits that were never found.
 
+**A run stops as `unresolved` if its list of exits is in doubt.** No time passes in that step. See
+`held_step` in `cu_pair.json`. Keep the whole folder, and report it with the others.
+
 **Before each temperature,** measure the hop barrier and rate of a lone interstitial with the same
-settings. The volume formula needs them.
+settings. The volume formula needs them. The script prepares pairs only. The input of
+`examples/Cu_fcc_2049at_sia` holds a lone interstitial to start from.
 
 | Option | Default | Use |
 |---|---|---|
 | `--driver` | `fire/artn` | `fire` is the plain control. `next_displ` is experimental, needs atoms of one mass and has lost saddles near 5.4 eV in Fe. Use one driver for a whole set |
-| `--refine-all` | off | Reference run that places every copy. Compare its candidates with a normal run from the same start |
-| `--unique-all` | off | Also drops valid copies of one path near the vacancy. Not yet checked on saved states |
 | `--skin` | 0.5 | Neighbour skin in Å. `default` keeps LAMMPS's own 2.0 Å. Use one value for a whole set |
-| `--refine-attempts` | 5 | 1 is faster. Not yet checked with `fire/artn` |
+| `--refine-attempts` | 5 | Tries per refinement. Fewer has not been checked with `fire/artn` |
+| `--refine-all` | off | Reference run that places every copy. Compare its candidates with a normal run from the same start |
+| `--unique-all` | off | Removes verified copies of one path at any separation. Without it such a list stops the run |
+| `--no-hold` | off | For tests: draw from a list in doubt, and flag it |
 
 ## 4. Collect and report
 
@@ -76,22 +127,22 @@ settings. The volume formula needs them.
 python scripts/collect_cu_pairs.py --out results-500K runs/500K-*/
 ```
 
-Add `--bulk-barrier-eV` for the volume. **Stop and inspect a run on any flag or warning.** Never drop
-a flagged or capped run: long runs are flagged most often, so dropping them biases the mean. The
-estimate of a temperature is withheld while a run is flagged or unfinished.
+Add `--bulk-barrier-eV` for the volume. **Inspect every flag and warning.** Never drop a flagged,
+unresolved or capped run: long runs stop most often, so dropping them biases the mean. The estimate of
+a temperature is withheld while a run is flagged, unresolved or unfinished.
 
-Send back `all_runs.csv`, `summary.csv`, the three `cu_pair*` files of each run, the seeds, and the
-list of every planned start.
+Send back the pyKMC revision, `all_runs.csv`, `summary.csv`, every `cu_pair*` file of each run, the
+seeds, and the list of every planned start.
 
 ## Known limits
 
-- Two valid copies of one path near the vacancy both count, unless `--unique-all` is set.
-- An atom that crosses the 9 Å shell can hide the way back of a hop. `lost_return` reports it, and
-  there is no cure yet.
+- An atom that crosses the 9 Å shell can hide the way back of a hop. The run then stops as
+  `unresolved`. There is no cure yet.
+- An on-site rotation can count once or twice, because its saddle is nearly flat. The record names each
+  case (`audit.close_saddles`, `audit.merged`). At 500 K one such row carries about 0.5 % of the rate.
 - A distant interstitial and one with the vacancy just outside its 9 Å shell share a label. Capture
   events are therefore tried, and fail, at distant sites. A capture could also be missed because the
   label was searched before.
 - At 700 K the 0.098 eV barrier is only 1.6 kT. The method assumes the pair settles between jumps, so
   compare with molecular dynamics before trusting 600 to 700 K.
-- These settings were tested on single states and short runs. No capture time or volume from this
-  version has been validated.
+- These settings were tested on single states and short runs only.

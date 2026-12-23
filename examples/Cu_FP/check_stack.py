@@ -51,11 +51,11 @@ def check_input(driver: str) -> None:
     control = Config.from_ini_file("input.in").control
     if not (control.cu_check_paths and control.cu_unique_fast):
         raise SystemExit("The preparation script left a check off")
-    print("Potential and default input: ok")
+    print(f"Potential and default input with {driver}: ok")
 
 
-def check_native(driver: str) -> None:
-    """Start IRA, LAMMPS and pARTn, and look for the features the driver uses."""
+def check_native(drivers: list[str]) -> None:
+    """Start IRA, LAMMPS and pARTn, and look for the features the drivers use."""
     from mpi4py import MPI
 
     import ira_mod
@@ -78,18 +78,25 @@ def check_native(driver: str) -> None:
         plugin = Path(artn.lib._name)
         sim.command(f"plugin load {plugin}")
         styles = [("pair", "eam/alloy"), ("compute", "cna/atom"), ("fix", "artn")]
-        if driver == "fire/artn":
-            styles.append(("minimize", driver))
+        if "fire/artn" in drivers:
+            styles.append(("minimize", "fire/artn"))
         missing = [name for kind, name in styles if not sim.has_style(kind, name)]
-        if driver == "next_displ":
+        if "next_displ" in drivers:
             names = ("next_displ", "fire_set", "clean")
             missing += [n for n in names if not callable(getattr(artn, n, None))]
         if missing:
-            raise SystemExit(f"Missing with driver {driver}: {', '.join(missing)}")
-        print(f"LAMMPS {sim.version()} and {plugin}: ok with driver {driver}")
-        print(f"pARTn plugin SHA-256 {digest(plugin)}")
+            raise SystemExit(f"Missing in {plugin}: {', '.join(missing)}")
+        print(f"LAMMPS {sim.version()} and {plugin}: ok with {', '.join(drivers)}")
     finally:
         sim.close()
+    from pykmc.cu_pair import native_libraries
+
+    for name, library in native_libraries().items():
+        if library is None:
+            raise SystemExit(f"The record of a run would not find the {name} library")
+        print(f"{name} SHA-256 {library['sha256']} {library['path']}")
+        if name == "partn" and library["sha256"] != digest(plugin):
+            raise SystemExit(f"The record would name another plugin than {plugin}")
 
 
 def main() -> None:
@@ -97,15 +104,21 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    drivers = ["fire/artn", "fire", "next_displ"]
-    parser.add_argument("--driver", choices=drivers, default="fire/artn")
+    parser.add_argument(
+        "--driver",
+        nargs="+",
+        choices=["fire/artn", "fire", "next_displ"],
+        default=["fire/artn", "next_displ"],
+        help="drivers to check (fire/artn next_displ)",
+    )
     args = parser.parse_args()
     check_sources()
     start = Path.cwd()
     with TemporaryDirectory() as folder:
         os.chdir(folder)
         try:
-            check_input(args.driver)
+            for driver in args.driver:
+                check_input(driver)
             check_native(args.driver)
         finally:
             os.chdir(start)

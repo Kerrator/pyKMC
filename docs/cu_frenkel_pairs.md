@@ -121,10 +121,10 @@ A failed placement is either an event that does not apply at that atom, or an ex
 The record cannot tell which. A stored capture event is tried at every distant interstitial with the
 same 9 Å environment and fails there, so a steady number of failures is normal.
 
-pARTn tries a refinement up to five times, each with a new seed. `--refine-attempts 1` stops after
-the first try, which shortens every step that has failed placements. It is safe only if a later try
-never rescues an exit. That has not been checked with the default driver, nor within 7.5 Å of the
-vacancy, so five stays the default. Runs with a different number are not pooled.
+pARTn tries a refinement up to five times, each with a new seed. `--refine-attempts` sets another
+number. Fewer tries are safe only if a later one never rescues an exit. That has not been checked with
+the default driver, nor within 7.5 Å of the vacancy, so five stays the default. Runs with a different
+number are not pooled.
 
 To test what the cut leaves out, prepare the same start twice, with and without `--refine-all`. That
 option refines every placement and places every added copy. Compare the candidates of the same step.
@@ -142,8 +142,8 @@ with different values are not pooled.
 
 | File | Content |
 |---|---|
-| `cu_pair.json` | Settings, code digest, outcome, clock, last two holds and barriers |
-| `cu_pair_steps.jsonl` | One line per accepted step: geometry before the event, hold in ps, every candidate with its rate, the selected one, `audit`, `rejected`, `placements` |
+| `cu_pair.json` | Settings, digests of the Python sources and of the LAMMPS, pARTn and IRA libraries, outcome, clock, last two holds and barriers |
+| `cu_pair_steps.jsonl` | One line per accepted step: geometry before the event, hold in ps, every candidate with its rate, the selected one, the two random numbers of the draw, `audit`, `rejected`, `placements` |
 | `cu_pair_failures.jsonl` | One line per failed placement that was settled or held, with its path |
 | `cu_pair_held.npz` | The minimum of a held step, and the paths of its unresolved candidates |
 | `cu_pair_transition.npz` | The cell before the last event, at its saddle and after it, once the pair closes |
@@ -159,8 +159,9 @@ uses the final list.
 
 ## Collecting runs
 
-`scripts/collect_cu_pairs.py` recomputes every rate, total and clock, checks the input digests and
-keeps every folder it is given. It refuses to pool runs with different code or settings.
+`scripts/collect_cu_pairs.py` recomputes every rate and total. From the recorded random numbers it also
+repeats each choice and each wait. It checks the input digests and keeps every folder it is given. It
+refuses to pool runs with different code, native libraries or settings.
 
 | Table | Content |
 |---|---|

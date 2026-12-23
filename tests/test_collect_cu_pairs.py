@@ -31,6 +31,7 @@ def records(run_id=1, status="recombined", temperature=400.0, k0=1.0):
         status=status,
         steps=1,
         T_last_ps=3.0,
+        libraries=dict(lammps=dict(sha256="l"), partn=dict(sha256="p"), ira=None),
         dT_last_s=3e-12,
         Ea_last_eV=BARRIER,
         recombination_distance_A=6.0,
@@ -50,12 +51,14 @@ def records(run_id=1, status="recombined", temperature=400.0, k0=1.0):
     chosen = dict(atom=11, reference=8, rate_ps_inv=fast, barrier_eV=BARRIER, refined="T")  # fmt: skip
     slow = dict(chosen, atom=9, reference=7, barrier_eV=SLOW, rate_ps_inv=rate(SLOW, temperature, k0))  # fmt: skip
     rest = dict(slow, barrier_eV=0.7, rate_ps_inv=rate(0.7, temperature, k0), refined="F")  # fmt: skip
+    total = fast + slow["rate_ps_inv"] + rest["rate_ps_inv"]
     step = dict(
         step=1,
         dt_ps=3.0,
         time_s=3e-12,
         selected=1,
-        total_rate_ps_inv=fast + slow["rate_ps_inv"] + rest["rate_ps_inv"],
+        uniforms=[0.5, 1 - math.exp(-3.0 * total)],
+        total_rate_ps_inv=total,
         candidates=[slow, chosen, rest],
         audit=dict(
             distant=True,
@@ -128,6 +131,8 @@ def test_an_estimate_needs_every_run_closed_and_unflagged(tmp_path):
     [
         ("step", "selected", 0),
         ("step", "atom", 9),
+        ("step", "uniforms", [0.0, 0.5]),
+        ("step", "uniforms", [1e-6, "same"]),
         ("step", "time_s", 3.0),
         ("step", "total_rate_ps_inv", 1.0),
         ("candidate", "barrier_eV", 0.3),
@@ -154,6 +159,8 @@ def test_a_record_that_contradicts_itself_is_refused(tmp_path, where, key, value
     run, step = records()
     assert collector.read_run(write(tmp_path / "run", run, step))
     target = dict(run=run, step=step, audit=step["audit"], placements=step["placements"], candidate=step["candidates"][0])  # fmt: skip
+    if key == "uniforms":  # another wait, then another choice
+        value = [value[0], step[key][1]] if value[1] == "same" else [0.5, value[1]]
     target[where][key] = value
     with pytest.raises(ValueError):
         collector.read_run(write(tmp_path / "run", run, step))
@@ -208,9 +215,11 @@ def test_runs_are_pooled_only_with_the_same_code_and_settings(tmp_path):
     assert {t: rows[0]["k0_ps_inv"] for t, rows in groups.items()} == {400: 1.0, 500: 1.25}  # fmt: skip
     with pytest.raises(ValueError, match="duplicate"):
         collector.group_runs([a, a])
-    for key, value in (("fire_mode", "next_displ"), ("code_sha256", "other"), ("refine_thr", 0.05)):  # fmt: skip
+    for key, value in (("fire_mode", "next_displ"), ("code_sha256", "other"), ("refine_thr", 0.05), ("partn_sha256", "other")):  # fmt: skip
         run, step = copy.deepcopy(records(2))
         run[key] = value
+        if key == "partn_sha256":
+            run["libraries"]["partn"]["sha256"] = value
         with pytest.raises(ValueError, match=f"mixed settings: {key}"):
             collector.group_runs([a, write(tmp_path / "c", run, step)])
     (a / "input.in").write_text("changed")

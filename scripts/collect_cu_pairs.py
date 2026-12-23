@@ -47,6 +47,9 @@ LEGACY = [
 SETTINGS = (
     "pykmc_version",
     "code_sha256",
+    "lammps_sha256",
+    "partn_sha256",
+    "ira_sha256",
     "fire_mode",
     "neighbor_skin_A",
     "searches_per_label",
@@ -141,6 +144,14 @@ def audit_step(step, index, elapsed, run):
         agree(candidate["rate_ps_inv"], expected, "candidate Arrhenius rate")
     total = math.fsum(c["rate_ps_inv"] for c in candidates)
     agree(step["total_rate_ps_inv"], total, "total_rate_ps_inv")
+    choice, wait = (number(u, "uniform") for u in step["uniforms"])
+    if max(choice, wait) >= 1:
+        raise ValueError("a random number of the draw is not below 1")
+    agree(step["dt_ps"], -math.log(1 - wait) / total, "dt_ps against its random number")
+    below = math.fsum(c["rate_ps_inv"] for c in candidates[:selected])
+    above = below + chosen["rate_ps_inv"]
+    if not below * (1 - 1e-9) <= choice * total <= above * (1 + 1e-9):
+        raise ValueError("the random number of the draw selects another event")
     return elapsed
 
 
@@ -296,6 +307,10 @@ def read_run(folder):
     row.update(
         zip(PEAKS, peaks, strict=True),
         potential_sha256=inputs["Cu01.eam.alloy"],
+        **{
+            f"{name}_sha256": (run["libraries"][name] or {}).get("sha256")
+            for name in ("lammps", "partn", "ira")
+        },
         initial_sha256=inputs["initial_config.xyz"],
         perfect_crystal=int(run["status"] == "recombined"),
     )

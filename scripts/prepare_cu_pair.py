@@ -1,7 +1,9 @@
 """Prepare a new run directory for one Cu Frenkel pair. It starts no simulation.
 
     python scripts/prepare_cu_pair.py runs/500K-001 --initial start.xyz \\
-        --temperature 500 --k0 1.2869 --seed 101 --run-id 1
+        --temperature 500 --k0 "$K0" --seed 101 --run-id 1
+
+K0 is the constant prefactor in ps^-1 that you chose for this temperature.
 
 The defaults are the recommended settings. See examples/Cu_FP/README.md.
 """
@@ -248,7 +250,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--refine-attempts",
         type=int,
         default=5,
-        help="tries per refinement (5). 1 is faster, and not yet checked with fire/artn",
+        help="tries per refinement (5). Fewer can lose an exit that a later try finds",
     )
     add("--refine-thr", type=float, default=0.9999, help="rate to refine (0.9999)")
     add(

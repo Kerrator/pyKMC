@@ -10,7 +10,7 @@ import pytest
 from ase.build import bulk
 
 from pykmc.config import Config
-from pykmc.cu_pair import FCC, CuPairRun, Draw
+from pykmc.cu_pair import FCC, CuPairRun, Draw, native_libraries
 from pykmc.event_table import ActiveEventTable
 from pykmc.kmc import KMC
 from pykmc.result import (
@@ -101,6 +101,19 @@ def test_a_capture_keeps_its_frames_and_its_one_hold(filler):
         np.testing.assert_allclose(frames["saddle_A"][1], saddle[1])
     with pytest.raises(FileExistsError):
         CuPairRun(config(), cell)
+
+
+def test_the_record_names_the_partn_library_in_use(tmp_path, monkeypatch):
+    """A rebuilt plugin gives another digest, and a missing one is recorded as missing.
+
+    Gap: the digest of the Python sources is the same with any native build.
+    """
+    plugin = tmp_path / "libartn-lmp.so"
+    monkeypatch.setenv("ARTN_LIB", str(plugin))
+    assert native_libraries()["partn"] is None
+    plugin.write_bytes(b"")
+    empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert native_libraries()["partn"]["sha256"] == empty
 
 
 def test_only_an_observed_closure_counts():

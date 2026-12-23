@@ -1216,6 +1216,9 @@ class KMC:
         l_k = np.array(
             [active_table.table.loc[i].at["k"] for i in range(len(active_table.table))]
         )
+        if self.cu_pair is not None:
+            # From a copy of the generator, so the record can be checked on its own
+            self.cu_pair.uniforms = copy.deepcopy(self.rng).random(2).tolist()
         if self.bias is None:
             idx_selected_event, delta_t, ktot = rejection_free(l_k, rng=self.rng)
         else:
