@@ -31,6 +31,8 @@ FAR_A = 18.0  # from this separation on, all eight translations are expected
 FAR_ENVIRONMENTS = 6  # labels of a cell whose two defects do not overlap
 SAME_A = 0.01  # largest atom distance between two copies of one path
 SAME_EV = 0.001  # and largest difference of their barriers
+RETURN_A = 0.05  # largest atom distance between a hop and its way back
+RETURN_EV = 0.05  # and largest difference of the way back from its expected barrier
 
 
 class Draw(NamedTuple):
@@ -180,6 +182,8 @@ class CuPairRun:
         self.unique_all = c.cu_unique_all
         self.rejected: list[dict] = []
         self.filters: list[dict[str, Any]] = []
+        # The last hop: its start, its saddle and the barrier of its way back
+        self.last_hop: tuple[np.ndarray, np.ndarray, float] | None = None
         self.placements: dict[str, Any] = {}
         self.review: dict[str, Any] = {}
         self.state, _, self.geometry = self.fcc.assign(np.asarray(system.positions))
@@ -208,6 +212,7 @@ class CuPairRun:
             T_last_ps=0.0,
             far_checks=0,
             flagged_draws=0,
+            warned_draws=0,
             rejected_placements=0,
             failed_placements=0,
             removed_paths=0,
@@ -547,6 +552,7 @@ class CuPairRun:
             environments=int(environments),
             fast_rows=len(fast),
             filters=self.filters,
+            warnings=[],
             flagged=any(report["refused"] for report in self.filters),
         )
         if not self.check_paths:
@@ -584,8 +590,89 @@ class CuPairRun:
                 or (distant and (missing or repeated or len(fast) != len(directions)))
             ),
         )
-        if distant and self.check_rotations:
-            self._inspect_rotations(active, before, reconstruct)
+        self._check_return(active, before, reconstruct)
+        if self.check_rotations:
+            if distant:
+                self._inspect_rotations(active, before, reconstruct)
+            else:
+                self._check_slow_exits(active, before, reconstruct)
+
+    def _warn(self, kind: str, rate: float, flagged: bool, **details: Any) -> None:
+        """Report a possible error of the total rate."""
+        self.review["warnings"].append(dict(kind=kind, rate_ps_inv=rate, **details))
+        self.review["flagged"] |= flagged
+
+    def warned_rates(self) -> dict[str, float]:
+        """Return the summed rate of the current warnings, by kind."""
+        rates: dict[str, float] = {}
+        for warning in self.review.get("warnings", ()):
+            kind = warning["kind"]
+            rates[kind] = rates.get(kind, 0.0) + warning["rate_ps_inv"]
+        return rates
+
+    def _check_return(
+        self, active: ActiveEventTable, before: np.ndarray, reconstruct: Callable
+    ) -> None:
+        """Warn if no exit undoes the last hop.
+
+        Its way back leads through the same saddle, over the barrier that the two
+        energies of the hop give. An atom that crosses the 9 A shell of an
+        environment can hide that event.
+        """
+        if self.last_hop is None:
+            return
+        start, saddle, barrier = self.last_hop
+        rows = active.table
+        gaps = (rows.energy_barrier - barrier).abs()
+        for idx in gaps[gaps <= RETURN_EV].sort_values().index:
+            path, _ = self._path(active, idx, before, reconstruct)
+            if (
+                path is not None
+                and self.fcc.gap(path.saddle_positions, saddle) <= RETURN_A
+                and self.fcc.gap(path.min2_positions, start) <= RETURN_A
+            ):
+                return
+        rate = self.data["k0_ps_inv"] * float(
+            np.exp(-max(barrier, 0.0) / (KB * self.data["temperature_K"]))
+        )
+        # As much as refine_thr itself may leave out is no reason to hold a run
+        share = rate / (float(rows.k.sum()) + rate)
+        flagged = share > 1 - self.data["refine_thr"]
+        self._warn("lost_return", rate, flagged, barrier_eV=float(barrier))
+
+    def _check_slow_exits(
+        self, active: ActiveEventTable, before: np.ndarray, reconstruct: Callable
+    ) -> None:
+        """Warn of slower exits near the vacancy that fail.
+
+        A row that fails its reconstruction still counts in the draw, so it is
+        flagged. An event whose refinement failed may simply not apply there.
+        """
+        rows = active.table
+        for idx in rows.index[
+            rows.energy_barrier.between(FAST_EV, ROTATION_EV, "left")
+        ]:
+            path, kind = self._path(active, idx, before, reconstruct)
+            if path is None:
+                row = rows.loc[idx]
+                self._warn(
+                    "slow_exit_unresolved",
+                    float(row["k"]),
+                    True,
+                    reference=int(row["num_reference_event"]),
+                    atom=int(row["atom_index"]),
+                    reason=kind,
+                )
+        for failure in self.placements.get("failed", ()):
+            if FAST_EV <= failure["barrier_eV"] < ROTATION_EV:
+                self._warn(
+                    "slow_exit_not_placed",
+                    failure["rate_ps_inv"] * failure["copies"],
+                    False,
+                    reference=failure["reference"],
+                    atom=failure["atom"],
+                    reason=failure["reason"],
+                )
 
     def _overlaps(self, paths: list) -> list[list[int]]:
         """Return the pairs that share both the saddle and the product, atom by atom."""
@@ -642,7 +729,7 @@ class CuPairRun:
         draw: Draw,
         table: pd.DataFrame,
         before: np.ndarray,
-        saddle: np.ndarray,
+        path: ReconstructionOutput,
         after: np.ndarray,
     ) -> None:
         """Log the final BKL draw, without the rows rejected during reconstruction."""
@@ -684,14 +771,21 @@ class CuPairRun:
         )
         self.data["far_checks"] += int(self.review.get("distant", False))
         self.data["flagged_draws"] += int(self.review.get("flagged", False))
+        self.data["warned_draws"] += int(bool(self.review.get("warnings")))
         self.data["rejected_placements"] += len(self.rejected)
         self.data["failed_placements"] += failed_copies(self.placements)
         self.data["removed_paths"] += sum(len(f["removed"]) for f in self.filters)
         self.review, self.placements, self.rejected = {}, {}, []
         self.filters = []
+        self.last_hop = None
+        if path.min1_etot is not None:
+            reverse = event["barrier_eV"] + path.min1_etot - path.min2_etot
+            self.last_hop = (before.copy(), path.saddle_positions, reverse)
         self.state, ids, geometry = self.fcc.assign(after)
         if self.state == "perfect":
-            self._transition(ids, before, saddle, after, event["refined"])
+            self._transition(
+                ids, before, path.saddle_positions, after, event["refined"]
+            )
         self.geometry = geometry
 
     def _transition(

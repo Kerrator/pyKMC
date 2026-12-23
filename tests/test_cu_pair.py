@@ -81,7 +81,8 @@ def test_a_capture_keeps_its_frames_and_its_one_hold(filler):
     saddle = perfect.copy()
     saddle[1] = [0, 1, 1]
     rows = table(energy_barrier=[0.1], atom_index=[1], num_reference_event=[5])
-    run.accept(Draw(1, 0, 2.5, 0.05, 2.5e-12), rows, cell.positions, saddle, perfect)
+    path = ReconstructionOutput(cell.positions, saddle, perfect, 0.0)
+    run.accept(Draw(1, 0, 2.5, 0.05, 2.5e-12), rows, cell.positions, path, perfect)
     assert run.outcome(False) == "ambiguous"
     run.finish(run.outcome(True))
     row = json.loads(run.summary.read_text())
@@ -236,9 +237,9 @@ def test_a_draw_records_what_was_not_placed():
     run.note_placements(refinement, subset, SimpleNamespace(left_out=left_out))
     run.review = dict(distant=False, flagged=False)
     rows = table(energy_barrier=[0.1])
-    run.accept(
-        Draw(1, 0, 1.0, 0.05, 1e-12), rows, cell.positions, cell.positions, cell.positions
-    )  # fmt: skip
+    x = cell.positions
+    still = ReconstructionOutput(x, x, x, 0.0)
+    run.accept(Draw(1, 0, 1.0, 0.05, 1e-12), rows, x, still, x)
     placements = json.loads(run.steps.read_text())["placements"]
     assert placements["failed"] == [failure | dict(barrier_eV=0.1, rate_ps_inv=0.1)]
     assert placements["left_out"] == left_out
@@ -408,3 +409,62 @@ def test_every_separation_keeps_one_row_per_path_only_on_request(environments):
     assert run.filters[0]["refused"]
     run.unique_all = False
     assert _filtered(run, x, paths, environments, **slow) == [0, 1, 2, 3, 4]
+
+
+def test_a_hop_that_cannot_be_undone_is_reported():
+    """The list after a hop needs an exit through the same saddle to the previous minimum.
+
+    A lost way back is flagged if its share is above what `refine_thr` leaves out.
+    Gap: the audit of near states expects no fixed set of exits, so nothing shows a lost one.
+    """
+    cell, hops, _ = far_pair()
+    run = CuPairRun(config("--no-check-rotations"), cell)
+    x, hop, other = cell.positions, hops[0], hops[1]
+    y = hop.min2_positions
+    # The product lies 0.02 eV lower: 0.12 eV back
+    path = ReconstructionOutput(x, hop.saddle_positions, y, -1.02, min1_etot=-1.0)
+    draw = Draw(1, 0, 1.0, 0.05, 1e-12)
+    back = ReconstructionOutput(y, hop.saddle_positions + 0.01, x, 0.0)
+    elsewhere = ReconstructionOutput(y, hop.saddle_positions, other.min2_positions, 0.0)
+
+    def reviewed(paths, barriers, k):
+        run.accept(draw, table(energy_barrier=[0.1]), x, path, y)
+        rows = SimpleNamespace(table=table(energy_barrier=barriers, k=[k] * len(paths)))
+        run.inspect(rows, y, 12, lambda i, _: Ok(paths[i]))
+        return run.review
+
+    assert reviewed([elsewhere, back], [0.12, 0.13], 0.05)["warnings"] == []
+    lost = reviewed([elsewhere], [0.12], 0.05)
+    (warning,) = lost["warnings"]
+    assert warning["kind"] == "lost_return" and lost["flagged"]
+    assert warning["barrier_eV"] == pytest.approx(0.12)
+    rate = 1.25 * np.exp(-0.12 / (8.6173303e-5 * 500))
+    assert warning["rate_ps_inv"] == pytest.approx(rate)
+    assert run.warned_rates() == {"lost_return": pytest.approx(rate)}
+    slight = reviewed([elsewhere], [0.12], 1e4)
+    assert slight["warnings"] and not slight["flagged"]
+
+
+def test_failing_slow_exits_near_the_vacancy_are_reported():
+    """A slow row that fails still counts in the wait, so it is flagged. A slow event that could not be placed is only listed.
+
+    Gap: the rotation audit covers distant pairs only.
+    """
+    cell, _ = pair()
+    x = cell.positions
+    run = CuPairRun(config(), cell)
+    held = ReconstructionOutput(x, x + 0.1, x, 0.0)
+    lost = Err(ErrorInfo(ErrorType.RECONSTRUCTION_INVALID_MIN2, "missed"))
+
+    def reviewed(outcome, barrier):
+        failure = dict(reference=9, atom=3, copies=2, barrier_eV=barrier, rate_ps_inv=0.01, reason="NO_MATCH")  # fmt: skip
+        run.placements = dict(failed=[failure])
+        rows = SimpleNamespace(table=table(energy_barrier=[0.25]))
+        run.inspect(rows, x, 12, lambda *_: outcome)
+        kinds = [w["kind"] for w in run.review["warnings"]]
+        return kinds, run.review["flagged"]
+
+    assert reviewed(Ok(held), 0.07) == ([], False)
+    assert reviewed(Ok(held), 0.23) == (["slow_exit_not_placed"], False)
+    assert run.warned_rates()["slow_exit_not_placed"] == pytest.approx(0.02)
+    assert reviewed(lost, 0.07) == (["slow_exit_unresolved"], True)

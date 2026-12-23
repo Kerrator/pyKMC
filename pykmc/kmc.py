@@ -415,6 +415,12 @@ class KMC:
                     len(l_ids),
                     partial(self._reconstruction_active_event, before_draw=True),
                 )
+                for kind, rate in self.cu_pair.warned_rates().items():
+                    self.loggers.warning(
+                        "log",
+                        f"Cu Frenkel pair: {kind.replace('_', ' ')}, "
+                        f"{rate:.3g} of {ktot:.3g} ps^-1",
+                    )
             events_info = info_active_events(
                 self.system.types, self.reference_table, active_table
             )
@@ -675,7 +681,7 @@ class KMC:
                     Draw(step, idx_selected_event, delta_t, ktot, total_time),
                     active_table.table,
                     step_start_positions,
-                    result_reconstruction.ok_value().saddle_positions,
+                    result_reconstruction.ok_value(),
                     self.system.positions,
                 )
 

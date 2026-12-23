@@ -34,6 +34,17 @@ the product. Two different saddles that reach one product are two paths. A path 
 its reconstruction fails, and a `source_mismatch` if it does not start at the current minimum. A
 missing, repeated or unresolved path sets `flagged`.
 
+Two more checks cover states where no fixed set of exits is expected. They write to
+`audit.warnings` and to `pykmc.log`, and never change the list.
+
+| Warning | Meaning | Flags the draw |
+|---|---|---|
+| `lost_return` | No exit undoes the last hop through the same saddle. An atom that crosses the 9 Å shell can hide it | If its share of the rate is above `1 - refine_thr` |
+| `slow_exit_unresolved` | A pair closer than 18 Å: a candidate from 0.16 to 0.35 eV fails its reconstruction but still counts in the wait | Yes |
+| `slow_exit_not_placed` | The same pair: an event of that band could not be refined at an atom. It may not apply there | No |
+
+There is no automatic cure for a lost return. Inspect the state before using the clock of that run.
+
 ## Repeated paths
 
 Two catalogue events can describe one path. If both rows stay in the draw, that path counts twice
@@ -100,7 +111,8 @@ keeps every folder it is given. It refuses to pool runs with different code or s
 | `all_runs.csv` | Outcome, counts, settings and digests per run |
 | `summary.csv` | Outcomes and counts per temperature, and the estimate |
 
-The mean time is given only if every run at a temperature recombined and none has a flagged draw or
+`peak_warned_rate_fraction` is the largest summed rate of the warnings of a step, relative to its
+total. The mean time is given only if every run at a temperature recombined and none has a flagged draw or
 a rejected placement. With `--bulk-barrier-eV`, V/Ω is the number of sites divided by the mean time
 and by the rate of one lone-interstitial path. The collector cannot know about a folder that is not
 given to it. Keep a list of every planned start.

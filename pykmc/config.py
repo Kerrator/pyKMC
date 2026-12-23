@@ -81,11 +81,11 @@ class ControlConfig(BaseModel):
     )
     cu_check_paths: bool = Field(
         default=False,
-        description="With cu_pair_run_id, reconstruct every candidate under 0.16 eV and flag missing, repeated and unresolved paths in the record.",
+        description="With cu_pair_run_id, reconstruct every candidate under 0.16 eV and flag missing, repeated and unresolved paths in the record. Also look for the way back of the last hop.",
     )
     cu_check_rotations: bool = Field(
         default=False,
-        description="With cu_check_paths, also check the on-site rotations (0.16 to 0.35 eV) of a pair at least 18 Angstroms apart.",
+        description="With cu_check_paths, also check the exits from 0.16 to 0.35 eV: the on-site rotations of a pair at least 18 Angstroms apart, and any that fail closer to the vacancy.",
     )
     cu_unique_fast: bool = Field(
         default=False,

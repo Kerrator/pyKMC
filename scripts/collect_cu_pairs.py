@@ -67,12 +67,17 @@ SETTINGS = (
 REVIEW = (
     "far_checks",
     "flagged_draws",
+    "warned_draws",
     "rejected_placements",
     "failed_placements",
     "removed_paths",
 )
 SAME_EV, SAME_A = 0.001, 0.01  # the limits of pykmc.cu_pair
-PEAKS = ("peak_unplaced_rate_fraction", "peak_unrefined_rate_fraction")
+PEAKS = (
+    "peak_unplaced_rate_fraction",
+    "peak_unrefined_rate_fraction",
+    "peak_warned_rate_fraction",
+)
 COLUMNS = [
     *LEGACY,
     "status",
@@ -177,6 +182,7 @@ def review_step(step, run):
     counts = Counter(
         far_checks=int(audit["distant"]),
         flagged_draws=int(audit["flagged"]),
+        warned_draws=int(bool(audit["warnings"])),
         rejected_placements=len(step["rejected"]),
         failed_placements=sum(f["copies"] for f in placed["failed"]),
         removed_paths=check_filters(step, run),
@@ -184,7 +190,20 @@ def review_step(step, run):
     total = step["total_rate_ps_inv"]
     unplaced = number(placed["unplaced_rate_ps_inv"], "unplaced rate")
     unrefined = number(placed["unrefined_rate_ps_inv"], "unrefined rate")
-    return counts, (unplaced / (total + unplaced), unrefined / total)
+    warned = 0.0
+    for warning in audit["warnings"]:
+        rate = number(warning["rate_ps_inv"], "warned rate")
+        warned += rate
+        if not audit["flagged"] and (
+            warning["kind"] == "slow_exit_unresolved"
+            or (
+                warning["kind"] == "lost_return"
+                and rate / (total + rate) > 1 - run["refine_thr"]
+            )
+        ):
+            raise ValueError(f"{warning['kind']} did not flag the draw")
+    shares = (unplaced / (total + unplaced), unrefined / total, warned / total)
+    return counts, shares
 
 
 def validate_run(run):
