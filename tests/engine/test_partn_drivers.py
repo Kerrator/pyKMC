@@ -14,7 +14,7 @@ pytest.importorskip("pypARTn")
 from pykmc.config import Config  # noqa: E402
 from pykmc.engine.lammps import LammpsEngine  # noqa: E402
 
-DRIVERS = ["fire/artn"]
+DRIVERS = ["fire/artn", "next_displ"]
 
 
 def _refined(config: Config, mode: str, skin: float | None) -> tuple[float, np.ndarray]:

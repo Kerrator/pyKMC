@@ -645,7 +645,7 @@ class LammpsEngine(Engine):
     # ------------------------------------------------------------------
 
     def _start_partn(self, config: Config, dmax: float, atoms_frozen: bool) -> None:
-        """Install the selected minimizer for one search or refinement attempt."""
+        """Install the selected driver for one search or refinement attempt."""
         assert config.partn is not None
         mode = config.partn.fire_mode
         if mode == "fire/artn" and not self.lmp.has_style("minimize", mode):
@@ -655,9 +655,25 @@ class LammpsEngine(Engine):
             )
         if config.partn.neighbor_skin is not None:
             self.lmp.command(f"neighbor {config.partn.neighbor_skin} bin")
+        if mode == "next_displ":
+            return
         self.lmp.command(f"fix 10 all artn dmax {dmax}")
         self._apply_frozen_fix("f_frozen_post", atoms_frozen)
         self.lmp.command(f"min_style {mode}")
+
+    def _run_partn(
+        self, artn: Any, config: Config, limit: int, atoms_frozen: bool
+    ) -> None:
+        """Run one attempt of at most ``limit`` force evaluations."""
+        assert config.partn is not None
+        if config.partn.fire_mode == "next_displ":
+            from .partn_step import run_steps
+
+            run_steps(self.lmp, artn, self.comm, limit)
+            return
+        self.lmp.command(f"minimize 1e-6 1e-8 10000 {limit}")
+        self.lmp.command("unfix 10")
+        self._remove_frozen_fix("f_frozen_post", atoms_frozen)
 
     @lammps_error_handler
     @_quiet_search()
@@ -739,9 +755,7 @@ class LammpsEngine(Engine):
         # search that takes no step reports no force-call count.
         artn.set_data("nevalf", -1)
 
-        self.lmp.command(f"minimize 1e-6 1e-8 10000 {config.partn.nevalf_max}")
-        self.lmp.command("unfix 10")
-        self._remove_frozen_fix("f_frozen_post", atoms_frozen)
+        self._run_partn(artn, config, config.partn.nevalf_max, atoms_frozen)
         self._remove_frozen_fix("f_frozen_pre", atoms_frozen)
         self._delete_frozen_group(atoms_frozen)
 
@@ -906,9 +920,7 @@ class LammpsEngine(Engine):
             exit_flag = False
             result = None
             self._start_partn(config, config.partn.r_dmax, atoms_frozen)
-            self.lmp.command(f"minimize 1e-6 1e-8 10000 {config.partn.r_nevalf_max}")
-            self.lmp.command("unfix 10")
-            self._remove_frozen_fix("f_frozen_post", atoms_frozen)
+            self._run_partn(artn, config, config.partn.r_nevalf_max, atoms_frozen)
 
             if self._is_rank0:
                 err = artn.get_error()

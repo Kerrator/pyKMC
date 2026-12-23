@@ -356,9 +356,9 @@
   pARTn parameters.
 </details>
 
-- **`fire_mode`** : `Literal['fire', 'fire/artn']`, default = `'fire'`
+- **`fire_mode`** : `Literal['fire', 'fire/artn', 'next_displ']`, default = `'fire'`
   <details><summary>Description</summary>
-  Native pARTn only. The LAMMPS minimizer that drives searches and refinements. `fire` is the standard one. `fire/artn` is pARTn's single-evaluation variant and needs a plugin that has it.
+  Native pARTn only. What drives searches and refinements. `fire` is the standard LAMMPS minimizer. `fire/artn` is pARTn's single-evaluation variant and needs a plugin that has it. `next_displ` (experimental) steps pARTn's own FIRE with LAMMPS forces. It needs movable atoms of one mass, and ignores `dmax` and `r_dmax`.
   </details>
 - **`neighbor_skin`** : `float`, optional
   <details><summary>Description</summary>

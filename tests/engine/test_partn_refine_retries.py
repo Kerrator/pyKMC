@@ -308,10 +308,20 @@ def test_final_failure_reports_the_last_attempts_error(
     assert run.log[-1] == ("get_error", 3)
 
 
+@pytest.mark.parametrize("driver", ["fire", "next_displ"])
 def test_far_saddle_retries_and_a_later_attempt_is_accepted(
     refine: Callable[..., tuple[Any, _Run]],
+    monkeypatch: pytest.MonkeyPatch,
+    driver: str,
 ) -> None:
-    """A saddle beyond ``r_delr_sad_thr`` retries; attempt 2's saddle returns."""
+    """A saddle beyond ``r_delr_sad_thr`` retries on the same driver; attempt 2's saddle returns."""
+
+    def step(lmp, artn, comm, limit):
+        lmp.run.attempt += 1
+        lmp.run.log.append(("step", artn.id))
+
+    monkeypatch.setattr(_Params, "fire_mode", driver)
+    monkeypatch.setattr("pykmc.engine.partn_step.run_steps", step)
     result, run = refine([((0, ""), 0.5), ((0, ""), 0.0), (FAIL, 0.0)])
 
     assert isinstance(result, Ok)
@@ -319,6 +329,12 @@ def test_far_saddle_retries_and_a_later_attempt_is_accepted(
     assert np.all(result.ok_value().saddle_positions == 1.0)
     assert run.n_instances == 2
     assert _seeds(run) == [ZSEED, ZSEED + 1]
+    if driver == "next_displ":
+        assert [e[1] for e in run.log if e[0] == "step"] == [1, 2]
+        assert not any(
+            e[0] == "lmp" and e[1].startswith(("minimize", "fix 10", "min_style"))
+            for e in run.log
+        )
 
 
 def test_a_plugin_without_the_minimizer_is_named(

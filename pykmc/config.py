@@ -669,9 +669,9 @@ class PartnConfig(BaseModel):
     """pARTn parameters."""
 
     # Control
-    fire_mode: Literal["fire", "fire/artn"] = Field(
+    fire_mode: Literal["fire", "fire/artn", "next_displ"] = Field(
         default="fire",
-        description="Native pARTn only. The LAMMPS minimizer that drives searches and refinements. `fire` is the standard one. `fire/artn` is pARTn's single-evaluation variant and needs a plugin that has it.",
+        description="Native pARTn only. What drives searches and refinements. `fire` is the standard LAMMPS minimizer. `fire/artn` is pARTn's single-evaluation variant and needs a plugin that has it. `next_displ` (experimental) steps pARTn's own FIRE with LAMMPS forces. It needs movable atoms of one mass, and ignores `dmax` and `r_dmax`.",
     )
     neighbor_skin: Optional[float] = Field(
         default=None,
@@ -2238,6 +2238,14 @@ class Config(BaseModel):
             and "partn" not in (self.eventsearch.style, self.eventsearch.refine_style)
         ):
             raise ValueError("fire_mode and neighbor_skin apply only to native pARTn")
+        if (
+            self.partn is not None
+            and self.partn.fire_mode == "next_displ"
+            and min(self.partn.nevalf_max, self.partn.r_nevalf_max) < 2
+        ):
+            raise ValueError(
+                "next_displ needs at least two force evaluations per attempt"
+            )
         if self.reconstruction.preselect_directions:
             if (
                 self.control.basin
