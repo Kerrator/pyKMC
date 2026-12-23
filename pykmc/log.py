@@ -23,6 +23,8 @@ _LOGGED_ONLY_IF_SET = {
     ("eventsearch", "py_artn_force_predictor"): "exact",
     ("control", "refine_all"): False,
     ("ira", "added_copies"): False,
+    ("partn", "fire_mode"): "fire",
+    ("partn", "neighbor_skin"): None,
 }
 
 

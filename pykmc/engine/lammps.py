@@ -1,6 +1,8 @@
 """LAMMPS engine."""
 
 from __future__ import annotations
+from collections.abc import Iterator
+from contextlib import contextmanager
 import numpy as np
 import ctypes
 import functools
@@ -91,6 +93,19 @@ def lammps_error_handler(method: Callable[..., Any]) -> Callable[..., Any]:
             ) from e
 
     return wrapper
+
+
+@contextmanager
+def _quiet_search() -> Iterator[None]:
+    """Silence stdout for a search, and restore it even if the search raises."""
+    original = os.dup(1)
+    try:
+        with open(os.devnull, "w") as sink:
+            os.dup2(sink.fileno(), 1)
+            yield
+    finally:
+        os.dup2(original, 1)
+        os.close(original)
 
 
 _ZSEED_MAX = 2**31 - 1  # pARTn's zseed is a default (32-bit) Fortran integer
@@ -629,7 +644,23 @@ class LammpsEngine(Engine):
     # pARTn search and refinement
     # ------------------------------------------------------------------
 
+    def _start_partn(self, config: Config, dmax: float, atoms_frozen: bool) -> None:
+        """Install the selected minimizer for one search or refinement attempt."""
+        assert config.partn is not None
+        mode = config.partn.fire_mode
+        if mode == "fire/artn" and not self.lmp.has_style("minimize", mode):
+            raise RuntimeError(
+                "The loaded pARTn plugin lacks min_style fire/artn. "
+                "Rebuild a plugin that has it or set [pARTn] fire_mode = fire."
+            )
+        if config.partn.neighbor_skin is not None:
+            self.lmp.command(f"neighbor {config.partn.neighbor_skin} bin")
+        self.lmp.command(f"fix 10 all artn dmax {dmax}")
+        self._apply_frozen_fix("f_frozen_post", atoms_frozen)
+        self.lmp.command(f"min_style {mode}")
+
     @lammps_error_handler
+    @_quiet_search()
     def partn_search(
         self,
         config: Config,
@@ -654,10 +685,6 @@ class LammpsEngine(Engine):
         import pypARTn  # only pARTn's search and refinement need it
 
         use_av = rmov is not None and rbuff is not None
-        original_stdout_fd = os.dup(1)
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, 1)
-
         if use_av:
             atom_map, central_lammps_id = partn_search_AV(
                 self, central_atom_idx, positions, cell, types, rmov, rbuff
@@ -673,9 +700,7 @@ class LammpsEngine(Engine):
         self.lmp.command(f"plugin load {artn.lib._name}")
         atoms_frozen = self._make_frozen_group(config, positions, types, atom_map)
         self._apply_frozen_fix("f_frozen_pre", atoms_frozen)
-        self.lmp.command("fix 10 all artn dmax {}".format(config.partn.dmax))
-        self._apply_frozen_fix("f_frozen_post", atoms_frozen)
-        self.lmp.command("min_style fire")
+        self._start_partn(config, config.partn.dmax, atoms_frozen)
 
         artn.reset_input()
         artn.set("filout", "artn.out." + str(self.engine_id))
@@ -719,10 +744,6 @@ class LammpsEngine(Engine):
         self._remove_frozen_fix("f_frozen_post", atoms_frozen)
         self._remove_frozen_fix("f_frozen_pre", atoms_frozen)
         self._delete_frozen_group(atoms_frozen)
-
-        os.dup2(original_stdout_fd, 1)
-        os.close(original_stdout_fd)
-        os.close(devnull)
 
         if self._is_rank0:
 
@@ -884,9 +905,7 @@ class LammpsEngine(Engine):
         while attempt < max_attempts:
             exit_flag = False
             result = None
-            self.lmp.command("fix 10 all artn dmax {}".format(config.partn.r_dmax))
-            self._apply_frozen_fix("f_frozen_post", atoms_frozen)
-            self.lmp.command("min_style fire")
+            self._start_partn(config, config.partn.r_dmax, atoms_frozen)
             self.lmp.command(f"minimize 1e-6 1e-8 10000 {config.partn.r_nevalf_max}")
             self.lmp.command("unfix 10")
             self._remove_frozen_fix("f_frozen_post", atoms_frozen)

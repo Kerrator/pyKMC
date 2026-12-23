@@ -669,6 +669,16 @@ class PartnConfig(BaseModel):
     """pARTn parameters."""
 
     # Control
+    fire_mode: Literal["fire", "fire/artn"] = Field(
+        default="fire",
+        description="Native pARTn only. The LAMMPS minimizer that drives searches and refinements. `fire` is the standard one. `fire/artn` is pARTn's single-evaluation variant and needs a plugin that has it.",
+    )
+    neighbor_skin: Optional[float] = Field(
+        default=None,
+        gt=0,
+        allow_inf_nan=False,
+        description="Native pARTn only. Verlet skin (Angstroms) of the LAMMPS instances. Unset keeps the engine's own value.",
+    )
     verbosity: int = Field(default=2, description="pARTn verbosity")
 
     delr_thr: float = Field(
@@ -2222,6 +2232,12 @@ class Config(BaseModel):
                 "the KOKKOS search instance: set [Lammps] min_style = cg with -sf kk "
                 "in search_cmdargs, or [EventSearch] py_artn_forces = full"
             )
+        if (
+            self.partn is not None
+            and (self.partn.fire_mode != "fire" or self.partn.neighbor_skin is not None)
+            and "partn" not in (self.eventsearch.style, self.eventsearch.refine_style)
+        ):
+            raise ValueError("fire_mode and neighbor_skin apply only to native pARTn")
         if self.reconstruction.preselect_directions:
             if (
                 self.control.basin

@@ -356,6 +356,14 @@
   pARTn parameters.
 </details>
 
+- **`fire_mode`** : `Literal['fire', 'fire/artn']`, default = `'fire'`
+  <details><summary>Description</summary>
+  Native pARTn only. The LAMMPS minimizer that drives searches and refinements. `fire` is the standard one. `fire/artn` is pARTn's single-evaluation variant and needs a plugin that has it.
+  </details>
+- **`neighbor_skin`** : `float`, optional
+  <details><summary>Description</summary>
+  Native pARTn only. Verlet skin (Angstroms) of the LAMMPS instances. Unset keeps the engine's own value.
+  </details>
 - **`verbosity`** : `int`, default = `2`
   <details><summary>Description</summary>
   pARTn verbosity

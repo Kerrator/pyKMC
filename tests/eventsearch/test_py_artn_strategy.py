@@ -93,8 +93,9 @@ def test_options_are_the_core_keywords_from_the_partn_section(
     assert options == py_artn_options(config.partn)
     assert options["push_step_size"] == 0.3
     assert {name: given[name] for name in options} == options
-    # Every [pARTn] search field but these three, named here apart from the core.
-    unused = {"verbosity", "delr_thr", "neigen"}
+    # Every [pARTn] search field but these, named here apart from the core or
+    # settings of the native LAMMPS driver.
+    unused = {"verbosity", "delr_thr", "neigen", "fire_mode", "neighbor_skin"}
     fields = {f for f in PartnConfig.model_fields if not f.startswith("r_")}
     assert set(options) == fields - unused
     assert options["nsmooth"] == config.partn.nsmooth

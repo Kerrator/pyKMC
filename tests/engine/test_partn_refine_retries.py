@@ -86,6 +86,9 @@ class _Recorder:
             self.run.attempt += 1
         self.run.log.append(("lmp", cmd))
 
+    def has_style(self, category: str, name: str) -> bool:
+        return True
+
 
 class _FakeArtn:
     """pARTn stand-in: logs its calls; each attempt ends as ``_Run`` scripts."""
@@ -135,6 +138,8 @@ class _FakeArtn:
 class _Params:
     """pARTn parameters; keys these tests don't read are 1."""
 
+    fire_mode = "fire"
+    neighbor_skin = None
     push_mode = "list"
     r_push_mode = "list"
     r_nperp = R_NPERP
@@ -314,3 +319,23 @@ def test_far_saddle_retries_and_a_later_attempt_is_accepted(
     assert np.all(result.ok_value().saddle_positions == 1.0)
     assert run.n_instances == 2
     assert _seeds(run) == [ZSEED, ZSEED + 1]
+
+
+def test_a_plugin_without_the_minimizer_is_named(
+    refine: Callable[..., tuple[Any, _Run]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`fire/artn` stops before the first step if the loaded plugin lacks it.
+
+    Gap: LAMMPS aborts the MPI job on an unknown min_style, without naming the plugin.
+    """
+    monkeypatch.setattr(_Params, "fire_mode", "fire/artn")
+    monkeypatch.setattr(_Recorder, "has_style", lambda *_: False)
+    with pytest.raises(RuntimeError, match="fire/artn"):
+        refine([((0, ""), 0.0)])
+    assert _FakeArtn.run.attempt == -1
+    monkeypatch.setattr(_Recorder, "has_style", lambda *_: True)
+    monkeypatch.setattr(_Params, "neighbor_skin", 0.5)
+    result, run = refine([((0, ""), 0.0)])
+    assert isinstance(result, Ok)
+    commands = [e[1] for e in run.log if e[0] == "lmp"]
+    assert {"neighbor 0.5 bin", "min_style fire/artn"} <= set(commands)

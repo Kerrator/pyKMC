@@ -59,6 +59,8 @@ class _StubArtn:
 class _Params:
     """pARTn parameters: only the push keys matter to these tests."""
 
+    fire_mode = "fire"
+    neighbor_skin = None
     r_nperp = None
     r_nperp_limitation = None
     r_max_attempts = 1
