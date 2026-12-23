@@ -192,7 +192,7 @@ def _stubbed_kmc(
     monkeypatch.setattr(sim, "_save", lambda: None)
     monkeypatch.setattr(sim, "_append_snapshot_to_trajectory", lambda: None)
     monkeypatch.setattr(sim, "_save_restart_file", lambda *args: None)
-    monkeypatch.setattr(sim, "_close", lambda: None)
+    monkeypatch.setattr(sim, "_close", lambda *_: None)
     monkeypatch.setattr(
         kmc_module,
         "info_active_events",

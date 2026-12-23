@@ -864,6 +864,8 @@ class ActiveEventTable:
         # (site, event) pairs built again next step instead of carried: those with
         # added copies, and those that lost a placement to one
         self.incomplete: set[tuple[int, int]] = set()
+        # The placements the last check of added copies left out, and why
+        self.left_out: list[dict] = []
 
         if event_dataframe is not None:
             if not isinstance(event_dataframe, pd.DataFrame):
@@ -1218,6 +1220,7 @@ class ActiveEventTable:
         checked afterwards, one by one, by :meth:`_check_added`, with
         ``reconstruct`` on the live ``positions``.
         """
+        self.left_out = []
         added = self.table.get("added", pd.Series(dtype=object)).eq(True)
         if added.any():
             aside = self.table.loc[added]
@@ -1353,6 +1356,19 @@ class ActiveEventTable:
                     landed[label] = found, False
             return landed[label]
 
+        def leave_out(label: int, reason: str) -> None:
+            row = self.table.loc[label]
+            self.left_out.append(
+                {
+                    "reference": int(row["num_reference_event"]),
+                    "atom": int(row["atom_index"]),
+                    "added": row["added"] is True,
+                    "barrier_eV": float(row["energy_barrier"]),
+                    "rate_ps_inv": float(row["k"]),
+                    "reason": reason,
+                }
+            )
+
         def where(label: int) -> str:
             return "site {} of reference {}".format(
                 self.table.at[label, "atom_index"],
@@ -1393,6 +1409,7 @@ class ActiveEventTable:
                     break
             if reason is not None:
                 log(f"\t :=> Added copy at {where(label)} dropped: {reason}")
+                leave_out(label, reason)
                 dropped.append(label)
                 continue
             kept.append(label)
@@ -1402,6 +1419,7 @@ class ActiveEventTable:
                     f"fails its reconstruction and the added copy at {where(label)} "
                     "takes its place"
                 )
+                leave_out(other, "an added copy of the same hop takes its place")
                 kept.remove(other)
                 dropped.append(other)
                 self.incomplete.add(

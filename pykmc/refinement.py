@@ -359,6 +359,9 @@ class Refinement:
         )
         # (site, event) pairs with added copies
         self.added_pairs: set[tuple[int, int]] = set()
+        # The placements that gave no row: event, atom, number of copies, reason
+        self.failures: list[dict[str, Any]] = []
+        self.k_thr = 0.0  # rate (ps^-1) under which no event was refined
         if is_adaptive_cache(event_cache):
             self.adaptive, self.event_cache = event_cache, None
         else:
@@ -408,6 +411,7 @@ class Refinement:
         """
         existing_pairs = existing_pairs or set()
         self.results = []
+        self.failures = []
         self._take_searches()
         self._frozen = None
         if self.config.frozen_atoms is not None:
@@ -420,6 +424,7 @@ class Refinement:
             df_reference_events
         )
         k_thr = self.get_rate_thr_refine(df_reference_events, placements)
+        self.k_thr = k_thr
         self.loggers.info("log", "\t :=> Refining {} events".format(total_refinements))
         self._refine_rows(
             df_reference_events, total_energy, existing_pairs, k_thr, total_refinements
@@ -469,6 +474,7 @@ class Refinement:
             self.results = [
                 r for r in self.results if self._reference_of(r) not in redo
             ]
+            self.failures = [f for f in self.failures if f["reference"] not in redo]
             total = int(np.asarray(placements)[again].sum())
             self.loggers.info(
                 "log",
@@ -478,7 +484,7 @@ class Refinement:
             self._refine_rows(
                 df_reference_events.loc[again], total_energy, existing_pairs, cut, total
             )
-            k_thr = cut
+            k_thr = self.k_thr = cut
 
     def _copies(self, dfevent: pd.Series) -> int:
         """Return how many copies of an event may be placed on one atom."""
@@ -677,7 +683,24 @@ class Refinement:
                         ),
                     )
 
+            if not res.is_ok():
+                self._note_failure(ctx, res.err_value())
             self.results.append(res)
+
+    def _note_failure(self, ctx: dict[str, Any], error: ErrorInfo) -> None:
+        """Keep which placement gave no row, and why."""
+        reason = getattr(error.type, "name", str(error.type))
+        if isinstance(error.details, tuple):  # pARTn's own code and text
+            reason += f": {str(error.details[-1]).strip()}"
+        self.failures.append(
+            {
+                "reference": int(ctx["num_reference_event"]),
+                "atom": int(ctx.get("site", -1)),
+                "copies": int(ctx.get("copies", 1)),
+                "added": bool(ctx.get("added", False)),
+                "reason": reason,
+            }
+        )
 
     def _displaced_outer_atoms(
         self, saddle_positions: np.ndarray, neighbors: np.ndarray
@@ -925,7 +948,14 @@ class Refinement:
         if not result_psr.is_ok():
             f = concurrent.futures.Future()
             f.set_result(result_psr)
-            future_context[f] = {"num_reference_event": dfevent["idx_ref"]}
+            placed = self.place_added and dfevent.at["k"] >= k_thr
+            future_context[f] = {
+                "num_reference_event": dfevent["idx_ref"],
+                "site": int(at_idx),
+                "copies": len(dfevent.at["sym_matrix"])
+                if placed
+                else native_copies(dfevent),
+            }
             return f
 
         else:
@@ -1154,6 +1184,7 @@ class Refinement:
                         held_final, cell=self.system.cell, pbc=self.system.pbc
                     ),
                     "num_reference_event": dfevent["idx_ref"],
+                    "site": int(at_idx),
                     "reference_energy_barrier": dfevent["energy_barrier"],
                     "neighbors": neighbors.copy(),
                     "shell_positions": current_positions[neighbors].copy(),

@@ -1,0 +1,158 @@
+"""The Cu pair collector on written records, without the engine."""
+
+import copy
+import csv
+import json
+import math
+
+import pytest
+
+from scripts import collect_cu_pairs as collector
+
+BARRIER, SLOW = 0.0978, 0.23
+
+
+def rate(barrier, temperature=400.0, k0=1.0):
+    return k0 * math.exp(-barrier / (collector.KB * temperature))
+
+
+def records(run_id=1, status="recombined", temperature=400.0, k0=1.0):
+    """The summary and the single step of a run that hops once in 3 ps."""
+    run = dict.fromkeys(collector.SETTINGS) | dict(
+        run_number=run_id,
+        seed=run_id,
+        temperature_K=temperature,
+        kb_eV_K=collector.KB,
+        k0_ps_inv=k0,
+        sites=8788,
+        a_A=3.615,
+        fire_mode="fire/artn",
+        refine_thr=0.9999,
+        status=status,
+        steps=1,
+        T_last_ps=3.0,
+        dT_last_s=3e-12,
+        Ea_last_eV=BARRIER,
+        recombination_distance_A=6.0,
+        saddle_distance_A=None,
+        far_checks=1,
+        flagged_draws=0,
+        rejected_placements=0,
+        failed_placements=4,
+    )
+    fast = rate(BARRIER, temperature, k0)
+    chosen = dict(atom=11, reference=8, rate_ps_inv=fast, barrier_eV=BARRIER, refined="T")  # fmt: skip
+    slow = dict(chosen, atom=9, reference=7, barrier_eV=SLOW, rate_ps_inv=rate(SLOW, temperature, k0))  # fmt: skip
+    step = dict(
+        step=1,
+        dt_ps=3.0,
+        time_s=3e-12,
+        selected=1,
+        total_rate_ps_inv=fast + slow["rate_ps_inv"],
+        candidates=[slow, chosen],
+        audit=dict(distant=True, flagged=False),
+        rejected=[],
+        placements=dict(
+            failed=[dict(reference=5, atom=3, copies=4)],
+            unplaced_rate_ps_inv=0.0,
+            unrefined_rate_ps_inv=slow["rate_ps_inv"],
+        ),
+        **chosen,
+    )
+    return run, step
+
+
+def write(folder, run, step):
+    folder.mkdir(exist_ok=True)
+    (folder / "cu_pair.json").write_text(json.dumps(run))
+    (folder / "cu_pair_steps.jsonl").write_text(json.dumps(step) + "\n")
+    names = ("initial_config.xyz", "Cu01.eam.alloy", "input.in")
+    for name in names:
+        (folder / name).write_text(name)
+    digest = collector.hashlib.sha256
+    (folder / "cu_inputs.sha256").write_text(
+        "".join(f"{digest(name.encode()).hexdigest()}  {name}\n" for name in names)
+    )
+    return folder
+
+
+def read(path):
+    with path.open() as stream:
+        return list(csv.DictReader(stream))
+
+
+def test_an_estimate_needs_every_run_closed_and_unflagged(tmp_path):
+    """The volume follows from complete, unflagged runs only, and every run stays in the table.
+
+    Gap: no example combines several trajectories.
+    """
+    a = write(tmp_path / "a", *records())
+    b = write(tmp_path / "b", *records(2, "step_limit"))
+    run, step = records(3)
+    run["flagged_draws"], step["audit"]["flagged"] = 1, True
+    c = write(tmp_path / "c", run, step)
+    expected = 8788 / (3.0 * rate(BARRIER))
+    for name, folders, volume in (("one", [a], expected), ("two", [a, b], None), ("three", [a, c], None)):  # fmt: skip
+        out = tmp_path / name
+        collector.main(["--bulk-barrier-eV", str(BARRIER), "--out", str(out), *map(str, folders)])  # fmt: skip
+        (total,) = read(out / "summary.csv")
+        assert int(total["total"]) == len(read(out / "all_runs.csv")) == len(folders)
+        assert int(total["failed_placements"]) == 4 * len(folders)
+        if volume is None:
+            assert total["V_rate_omega"] == total["mean_ps"] == ""
+        else:
+            assert float(total["V_rate_omega"]) == pytest.approx(volume)
+    (row,) = read(tmp_path / "one" / "400K.csv")
+    assert list(row) == collector.LEGACY and row["Ea_prev_eV"] == ""
+    assert [r["status"] for r in read(tmp_path / "two" / "all_runs.csv")] == ["recombined", "step_limit"]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("where", "key", "value"),
+    [
+        ("step", "selected", 0),
+        ("step", "atom", 9),
+        ("step", "time_s", 3.0),
+        ("step", "total_rate_ps_inv", 1.0),
+        ("candidate", "barrier_eV", 0.3),
+        ("candidate", "refined", "C"),
+        ("audit", "rotations", {"flagged": True}),
+        ("audit", "flagged", True),
+        ("run", "kb_eV_K", 8.617333262e-5),
+        ("run", "status", "running"),
+        ("run", "failed_placements", 0),
+        ("run", "steps", 2),
+    ],
+)
+def test_a_record_that_contradicts_itself_is_refused(tmp_path, where, key, value):
+    """A wrong atom, rate, clock, outcome or count stops the collection.
+
+    Gap: the ratchet checks executed barriers, never the exits that were not drawn.
+    """
+    run, step = records()
+    assert collector.read_run(write(tmp_path / "run", run, step))
+    target = dict(run=run, step=step, audit=step["audit"], candidate=step["candidates"][0])  # fmt: skip
+    target[where][key] = value
+    with pytest.raises(ValueError):
+        collector.read_run(write(tmp_path / "run", run, step))
+
+
+def test_runs_are_pooled_only_with_the_same_code_and_settings(tmp_path):
+    """Temperatures keep their own prefactor. Within one, any other setting, a repeated seed or a changed input is refused.
+
+    Gap: no example compares two run folders.
+    """
+    a = write(tmp_path / "a", *records())
+    b = write(tmp_path / "b", *records(1, temperature=500.0, k0=1.25))
+    groups = collector.group_runs([a, b])
+    assert {t: rows[0]["k0_ps_inv"] for t, rows in groups.items()} == {400: 1.0, 500: 1.25}  # fmt: skip
+    with pytest.raises(ValueError, match="duplicate"):
+        collector.group_runs([a, a])
+    for key, value in (("fire_mode", "next_displ"), ("code_sha256", "other"), ("refine_thr", 0.05)):  # fmt: skip
+        run, step = copy.deepcopy(records(2))
+        run[key] = value
+        with pytest.raises(ValueError, match=f"mixed settings: {key}"):
+            collector.group_runs([a, write(tmp_path / "c", run, step)])
+    (a / "input.in").write_text("changed")
+    with pytest.raises(ValueError, match="changed input"):
+        collector.group_runs([a])

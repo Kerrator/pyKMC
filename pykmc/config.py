@@ -74,6 +74,20 @@ class ControlConfig(BaseModel):
         description="If at each KMC step we reconstruct generic events.\n NOT WORKING",
     )
 
+    cu_pair_run_id: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description="Record a run of one Frenkel pair in a full cubic fcc Cu cell under this number (see the Cu Frenkel pairs page). The record changes no rate and no draw.",
+    )
+    cu_check_paths: bool = Field(
+        default=False,
+        description="With cu_pair_run_id, reconstruct every candidate under 0.16 eV and flag missing, repeated and unresolved paths in the record.",
+    )
+    cu_check_rotations: bool = Field(
+        default=False,
+        description="With cu_check_paths, also check the on-site rotations (0.16 to 0.35 eV) of a pair at least 18 Angstroms apart.",
+    )
+
     n_steps: int = Field(
         default=..., description="Total number of simulation steps to run.", gt=0
     )
@@ -2442,6 +2456,42 @@ class Config(BaseModel):
         """Propagate control.verbosity to lammps.verbosity when not explicitly set."""
         if self.lammps is not None and self.lammps.verbosity is None:
             self.lammps.verbosity = self.control.verbosity
+        return self
+
+    @model_validator(mode="after")
+    def check_cu_pair(self) -> "Config":
+        """Require one unbiased draw from a full-cell, freshly refined list per record."""
+        c, search = self.control, self.eventsearch
+        if c.cu_pair_run_id is None:
+            if c.cu_check_paths or c.cu_check_rotations:
+                raise ValueError("The Cu path checks need cu_pair_run_id")
+            return self
+        if c.cu_check_rotations and not c.cu_check_paths:
+            raise ValueError("cu_check_rotations needs cu_check_paths")
+        if c.refine_thr is None or not 0 < c.refine_thr <= 1:
+            raise ValueError("cu_pair_run_id needs 0 < refine_thr <= 1")
+        if not c.seed:
+            raise ValueError("cu_pair_run_id needs a nonzero seed")
+        refused = {
+            "[Control] basin": c.basin,
+            "[Control] bias": c.bias,
+            "[Control] recycle": c.recycle,
+            "[Control] reference_table": c.reference_table,
+            "[Control] visited_environments": c.visited_environments,
+            "[Control] restart_file": c.restart_file,
+            "[EventCache]": self.eventcache.enabled,
+            "[EventSearch] active_volume": search.active_volume,
+            "[EventSearch] defect_volume_mode": search.defect_volume_mode != "off",
+            "[Reconstruction] preselect_directions": self.reconstruction.preselect_directions,
+            "[RateConstant] style": self.rateconstant.style != "constant",
+            "[EventSearch] style": (search.style, search.refine_style)
+            != ("partn", "partn"),
+            "[AtomicEnvironment] style": self.atomicenvironment.style != "cna/graph",
+            "[IRA] added_copies = False": self.ira is None or not self.ira.added_copies,
+        }
+        used = [name for name, value in refused.items() if value]
+        if used:
+            raise ValueError(f"cu_pair_run_id cannot be used with {', '.join(used)}")
         return self
 
     @model_validator(mode="after")

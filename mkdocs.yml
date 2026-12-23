@@ -45,6 +45,7 @@ nav:
       - Symmetries: symmetries.md
       - Best Practices: best_practices.md
       - HTST prefactors: htst.md
+      - Cu Frenkel Pairs: cu_frenkel_pairs.md
   - Known Issues: known_issues.md
   - KMC Parameters: parameters.md
   - Developer Guide: 

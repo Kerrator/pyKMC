@@ -1,0 +1,320 @@
+"""Audit the Cu Frenkel pair runs of a campaign and tabulate every one of them.
+
+    python scripts/collect_cu_pairs.py --out results runs/500K-*/
+
+Every folder given is kept, whatever its outcome. The mean time to capture is given
+only if every run of a temperature recombined and none was flagged. The volume also
+needs --bulk-barrier-eV, the barrier of one lone-interstitial path in this potential.
+See docs/cu_frenkel_pairs.md for the columns.
+"""
+
+import argparse
+import csv
+import hashlib
+import json
+import math
+from collections import Counter, defaultdict, deque
+from pathlib import Path
+
+KB = 8.6173303e-05  # eV/K, pykmc.constants.KB
+OUTCOMES = (
+    "recombined",
+    "step_limit",
+    "time_limit",
+    "initially_perfect",
+    "no_events",
+    "no_valid_event",
+    "refused",
+    "invalid_clock",
+    "ambiguous",
+)
+# The columns of the per-temperature tables, in their original order
+LEGACY = [
+    "run_number",
+    "perfect_crystal",
+    "recombination_distance_A",
+    "sia_orientation",
+    "sia_vacancy_displacement_A",
+    "Ea_last_eV",
+    "Ea_prev_eV",
+    "dT_last_s",
+    "dT_prev_s",
+    "T_last_ps",
+    "notes",
+]
+# Runs that differ in one of these are never pooled
+SETTINGS = (
+    "pykmc_version",
+    "code_sha256",
+    "fire_mode",
+    "neighbor_skin_A",
+    "searches_per_label",
+    "refine_attempts",
+    "refine_thr",
+    "refine_all",
+    "check_paths",
+    "check_rotations",
+    "mpi_sessions",
+    "sites",
+    "a_A",
+    "k0_ps_inv",
+    "kb_eV_K",
+    "potential_sha256",
+)
+# Counted again from the steps and compared with the summary of the run
+REVIEW = ("far_checks", "flagged_draws", "rejected_placements", "failed_placements")
+PEAKS = ("peak_unplaced_rate_fraction", "peak_unrefined_rate_fraction")
+COLUMNS = [
+    *LEGACY,
+    "status",
+    "temperature_K",
+    "seed",
+    "steps",
+    *REVIEW,
+    *PEAKS,
+    "saddle_refined",
+    "saddle_distance_A",
+    "initial_sha256",
+    *SETTINGS,
+]
+
+
+def number(value, name, *, positive=False):
+    if (
+        type(value) not in (float, int)
+        or not math.isfinite(value)
+        or value < 0
+        or (positive and not value)
+    ):
+        raise ValueError(f"invalid {name}: {value!r}")
+    return value
+
+
+def agree(actual, expected, name):
+    if not math.isclose(number(actual, name), expected, rel_tol=1e-7):
+        raise ValueError(f"{name}: got {actual}, expected {expected}")
+
+
+def audit_step(step, index, elapsed, run):
+    """Check the draw, its rates and its clock. Return the elapsed time in ps."""
+    if type(step["step"]) is not int or step["step"] != index:
+        raise ValueError("missing or out-of-order accepted step")
+    elapsed += number(step["dt_ps"], "dt_ps")
+    agree(step["time_s"], elapsed * 1e-12, "time_s")
+    candidates = step["candidates"]
+    selected = step["selected"]
+    if type(selected) is not int or not 0 <= selected < len(candidates):
+        raise ValueError("invalid selected index")
+    chosen = candidates[selected]
+    for key in ("atom", "reference", "refined"):
+        if step[key] != chosen[key]:
+            raise ValueError(f"selected {key} mismatch")
+    for key in ("rate_ps_inv", "barrier_eV"):
+        agree(step[key], chosen[key], key)
+    number(step["rate_ps_inv"], "selected rate", positive=True)
+    kt = KB * run["temperature_K"]
+    for candidate in candidates:
+        if candidate["refined"] not in ("T", "F"):
+            raise ValueError("a candidate was neither refined nor taken from its event")
+        barrier = number(candidate["barrier_eV"], "candidate barrier")
+        expected = run["k0_ps_inv"] * math.exp(-barrier / kt)
+        agree(candidate["rate_ps_inv"], expected, "candidate Arrhenius rate")
+    total = math.fsum(c["rate_ps_inv"] for c in candidates)
+    agree(step["total_rate_ps_inv"], total, "total_rate_ps_inv")
+    return elapsed
+
+
+def review_step(step, run):
+    """Count what the observer reported, and how much rate was left out or unrefined."""
+    audit, placed = step["audit"], step["placements"]
+    for part in ("rotations",):
+        if audit.get(part, {}).get("flagged") and not audit["flagged"]:
+            raise ValueError(f"{part} warning omitted from the draw audit")
+    counts = Counter(
+        far_checks=int(audit["distant"]),
+        flagged_draws=int(audit["flagged"]),
+        rejected_placements=len(step["rejected"]),
+        failed_placements=sum(f["copies"] for f in placed["failed"]),
+    )
+    total = step["total_rate_ps_inv"]
+    unplaced = number(placed["unplaced_rate_ps_inv"], "unplaced rate")
+    unrefined = number(placed["unrefined_rate_ps_inv"], "unrefined rate")
+    return counts, (unplaced / (total + unplaced), unrefined / total)
+
+
+def validate_run(run):
+    agree(run["kb_eV_K"], KB, "kb_eV_K")
+    for key in ("run_number", "seed", "steps", "sites"):
+        if type(run[key]) is not int or run[key] < 0:
+            raise ValueError(f"invalid {key}")
+    for key in ("temperature_K", "k0_ps_inv", "sites", "a_A"):
+        number(run[key], key, positive=True)
+    if run["status"] not in OUTCOMES:
+        raise ValueError(f"unfinished or unknown status: {run['status']!r}")
+    if run["status"] == "initially_perfect" and run["steps"]:
+        raise ValueError("initially perfect start has accepted steps")
+    if run["status"] == "recombined":
+        if not run["steps"]:
+            raise ValueError("recombined requires at least one accepted step")
+        for key in ("T_last_ps", "recombination_distance_A"):
+            number(run[key], key, positive=True)
+
+
+def check_inputs(folder):
+    """Compare the inputs with the digests taken at preparation."""
+    lines = (folder / "cu_inputs.sha256").read_text(encoding="utf-8").splitlines()
+    expected = dict(reversed(line.split("  ", 1)) for line in lines)
+    for name in ("initial_config.xyz", "Cu01.eam.alloy", "input.in"):
+        if hashlib.sha256((folder / name).read_bytes()).hexdigest() != expected[name]:
+            raise ValueError(f"changed input: {name}")
+    return expected
+
+
+def read_run(folder):
+    run = json.loads((folder / "cu_pair.json").read_text(encoding="utf-8"))
+    validate_run(run)
+    counts = Counter()
+    peaks = [0.0] * len(PEAKS)
+    tail = deque(maxlen=2)
+    elapsed = count = 0
+    with (folder / "cu_pair_steps.jsonl").open(encoding="utf-8") as stream:
+        try:
+            for count, line in enumerate(stream, 1):
+                step = json.loads(line)
+                elapsed = audit_step(step, count, elapsed, run)
+                found, shares = review_step(step, run)
+                counts.update(found)
+                peaks = [max(pair) for pair in zip(peaks, shares, strict=True)]
+                tail.append(step)
+        except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+            raise ValueError(f"step {count}: {exc!r}") from exc
+    if count != run["steps"]:
+        raise ValueError(f"found {count} accepted steps, expected {run['steps']}")
+    for key in REVIEW:
+        if counts[key] != run[key]:
+            raise ValueError(f"{key} disagrees with the steps")
+    agree(run["T_last_ps"], elapsed, "T_last_ps")
+    for tag in ("last", "prev"):
+        dt, ea = f"dT_{tag}_s", f"Ea_{tag}_eV"
+        if tail:
+            event = tail.pop()
+            agree(run[dt], event["dt_ps"] * 1e-12, dt)
+            agree(run[ea], event["barrier_eV"], ea)
+        elif run.get(dt) is not None or run.get(ea) is not None:
+            raise ValueError(f"unexpected {tag} fields")
+    inputs = check_inputs(folder)
+    row = {key: run.get(key) for key in COLUMNS}
+    row.update(
+        zip(PEAKS, peaks, strict=True),
+        potential_sha256=inputs["Cu01.eam.alloy"],
+        initial_sha256=inputs["initial_config.xyz"],
+        perfect_crystal=int(run["status"] == "recombined"),
+    )
+    notes = [] if row["perfect_crystal"] else [run["status"]]
+    if held(row):
+        notes.append("inspect flagged draws and rejected placements")
+    row["notes"] = "; ".join(notes)
+    vector = row["sia_vacancy_displacement_A"]
+    if vector is not None:
+        if len(vector) != 3 or not all(math.isfinite(x) for x in vector):
+            raise ValueError("invalid displacement")
+        row["sia_vacancy_displacement_A"] = str(tuple(vector))
+    return row
+
+
+def held(row):
+    """A run whose draws need review holds the estimate of its temperature."""
+    return bool(row["flagged_draws"] or row["rejected_placements"])
+
+
+def group_runs(folders):
+    groups = defaultdict(list)
+    seen = set()
+    for folder in folders:
+        try:
+            row = read_run(folder)
+            temperature = row["temperature_K"]
+            for key in ("run_number", "seed"):
+                if (temperature, key, row[key]) in seen:
+                    raise ValueError(f"duplicate {key} at {temperature:g} K")
+                seen.add((temperature, key, row[key]))
+            first = (groups[temperature] or [row])[0]
+            mixed = [key for key in SETTINGS if row[key] != first[key]]
+            if mixed:
+                raise ValueError(f"mixed settings: {', '.join(mixed)}")
+            groups[temperature].append(row)
+        except (OSError, ValueError, ArithmeticError, KeyError, TypeError) as exc:
+            raise ValueError(f"{folder}: {exc}") from exc
+    return groups
+
+
+def summary(temperature, rows, barrier):
+    counts = Counter(row["status"] for row in rows)
+    first = rows[0]
+    result = dict(
+        temperature_K=temperature,
+        total=len(rows),
+        **{name: counts[name] for name in OUTCOMES},
+        runs_to_review=sum(held(row) for row in rows),
+        **{key: sum(row[key] for row in rows) for key in REVIEW},
+        **{key: max(row[key] for row in rows) for key in PEAKS},
+        bulk_barrier_eV=barrier,
+        mean_ps=None,
+        nu_path_ps_inv=None,
+        V_rate_omega=None,
+        **{key: first[key] for key in SETTINGS},
+    )
+    if counts["recombined"] == len(rows) and not result["runs_to_review"]:
+        mean = math.fsum(row["T_last_ps"] for row in rows) / len(rows)
+        result["mean_ps"] = mean
+        if barrier is not None:
+            nu = first["k0_ps_inv"] * math.exp(-barrier / (KB * temperature))
+            result["nu_path_ps_inv"] = number(nu, "bulk rate", positive=True)
+            result["V_rate_omega"] = first["sites"] / (mean * nu)
+    return result
+
+
+def write_table(path, rows, columns=None):
+    with path.open("x", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(
+            stream,
+            fieldnames=columns or list(rows[0]),
+            extrasaction="ignore",
+            lineterminator="\n",
+        )
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("--out", type=Path, required=True, help="new output directory")
+    parser.add_argument("--bulk-barrier-eV", type=float, dest="barrier")
+    parser.add_argument("folders", nargs="+", type=Path)
+    args = parser.parse_args(argv)
+    try:
+        if args.barrier is not None:
+            number(args.barrier, "bulk barrier", positive=True)
+        groups = group_runs(args.folders)
+        totals = [summary(t, groups[t], args.barrier) for t in sorted(groups)]
+        args.out.mkdir(parents=True)
+        for temperature, rows in groups.items():
+            write_table(args.out / f"{temperature:g}K.csv", rows, LEGACY)
+        rows = [row for t in sorted(groups) for row in groups[t]]
+        write_table(args.out / "all_runs.csv", rows, COLUMNS)
+        write_table(args.out / "summary.csv", totals)
+    except (ValueError, ArithmeticError, OSError) as exc:
+        parser.error(str(exc))
+    for row in totals:
+        volume = row["V_rate_omega"]
+        print(
+            f"{row['temperature_K']:g} K: {row['recombined']}/{row['total']} recombined, "
+            f"{row['runs_to_review']} to review, V/Omega = "
+            f"{'withheld' if volume is None else f'{volume:.4g}'}"
+        )
+
+
+if __name__ == "__main__":
+    main()

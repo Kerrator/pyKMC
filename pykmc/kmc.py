@@ -69,6 +69,7 @@ from .event_recycling import (
     ShellDisplacementRecycling,
 )
 from .bias import Bias
+from .cu_pair import CuPairRun, Draw
 from .experimental import in_use as experiments_in_use
 from .experimental import step_hooks
 from .step_hooks import HookChain
@@ -116,6 +117,8 @@ class KMC:
 
     # No experimental hooks unless __init__ installs some.
     hooks = HookChain([])
+    # No Cu record unless [Control] cu_pair_run_id is set
+    cu_pair: CuPairRun | None = None
 
     def __init__(self, config: Config) -> None:
         self.config = config
@@ -249,9 +252,13 @@ class KMC:
         # Set new positions to all sessions/engine :
         self.manager.broadcast("set_positions", positions=self.system.positions)
 
+        if self.config.control.cu_pair_run_id is not None:
+            self.cu_pair = CuPairRun(self.config, self.system)
+
         if self.config.control.restart_file is None:
             # Write initial step to file
             self._append_snapshot_to_trajectory()
+            self._check_cu_pair()
             last_step = 0
             total_time = 0.0
 
@@ -351,7 +358,7 @@ class KMC:
                     "log",
                     "No events have been found, empty reference events table. \n \tTry to increase nsearch or saddle point search algorithm's parameters. \n \tClosing the simulation.",
                 )
-                self._close()
+                self._close("no_events")
 
             # == Update variables ==
             l_ids = list(set(self.atomic_environment.atomic_environment_list))
@@ -383,6 +390,10 @@ class KMC:
                 decision = self._select_direction(active_table)
             else:
                 self._deduplicate(active_table)
+                if self.cu_pair is not None:
+                    self.cu_pair.note_placements(
+                        refinement, subset_reference_event_table, active_table
+                    )
                 decision = self.reconstruction(active_table)
 
             # == Update System ==
@@ -397,6 +408,13 @@ class KMC:
             if self.hooks.stopped():
                 refused = True
                 break
+            if self.cu_pair is not None:
+                self.cu_pair.inspect(
+                    active_table,
+                    step_start_positions,
+                    len(l_ids),
+                    partial(self._reconstruction_active_event, before_draw=True),
+                )
             events_info = info_active_events(
                 self.system.types, self.reference_table, active_table
             )
@@ -652,6 +670,15 @@ class KMC:
                 elapsed_real,
             )
 
+            if self.cu_pair is not None:
+                self.cu_pair.accept(
+                    Draw(step, idx_selected_event, delta_t, ktot, total_time),
+                    active_table.table,
+                    step_start_positions,
+                    result_reconstruction.ok_value().saddle_positions,
+                    self.system.positions,
+                )
+
             # == Event recycling: prune the active table for the next step ==
             # Must run AFTER the step log above, which reads the executed event's
             # row; with no recycler (recycle = False, the default) the prune clears
@@ -736,6 +763,7 @@ class KMC:
             self._append_snapshot_to_trajectory()
             del active_table
             # == Check if only cristalline environments ==
+            self._check_cu_pair()
             if set(list(self.atomic_environment.atomic_environment_list)) == {
                 "crystal"
             }:
@@ -751,7 +779,7 @@ class KMC:
                         self.config.control.max_physical_time
                     ),
                 )
-                self._close()
+                self._close("time_limit")
         if refused:
             # A restart file would name the refused step as completed.
             self.loggers.error(
@@ -761,7 +789,7 @@ class KMC:
             )
         else:
             self._save_restart_file(step, total_time)
-        self._close()
+        self._close("refused" if refused else "step_limit")
 
     def get_new_environments(self) -> list[str]:
         """Get atomic environments of the current system that has not been already explored.
@@ -1165,7 +1193,7 @@ class KMC:
                     "log",
                     f"No finite clock: total rate {ktot}, time increment {delta_t}.",
                 )
-                self._close()
+                self._close("invalid_clock")
             ##=>Reconstruct event
             self.loggers.info("log", "\t :=> Event Reconstruction")
             result_reconstruction = self._reconstruction_active_event(
@@ -1180,7 +1208,7 @@ class KMC:
         else:
             self._log_adaptive_withdrawals()
             self.loggers.error("log", "All event reconstuctions failed.")
-            self._close()
+            self._close("no_valid_event")
         return (
             result_reconstruction,
             delta_t,
@@ -1244,6 +1272,15 @@ class KMC:
         )
         row = active_table.table.loc[idx]
         num_ref_event = row.at["num_reference_event"]
+        if self.cu_pair is not None:
+            self.cu_pair.rejected.append(
+                dict(
+                    reference=int(num_ref_event),
+                    atom=int(row.at["atom_index"]),
+                    rate_ps_inv=float(row.at["k"]),
+                    reason=error.type.name,
+                )
+            )
         if self.event_cache is not None and (
             row.at["refined"] == "C" or is_adaptive_cache(self.event_cache)
         ):
@@ -1749,8 +1786,20 @@ class KMC:
                 "ordinary KMC step. Later cases are counted and reported at the end.",
             )
 
-    def _close(self) -> None:
-        """Close the simulation."""
+    def _check_cu_pair(self) -> None:
+        """End the run once the Cu pair has closed or can no longer be followed."""
+        if self.cu_pair is None:
+            return
+        labels = set(self.atomic_environment.atomic_environment_list)
+        status = self.cu_pair.outcome(labels == {"crystal"})
+        if status:
+            self.loggers.info("log", f":=> Cu Frenkel pair: {status}")
+            self._close(status)
+
+    def _close(self, status: str = "step_limit") -> None:
+        """Close the simulation. ``status`` says why, for the Cu pair record."""
+        if self.cu_pair is not None:
+            self.cu_pair.finish(status)
         refused = getattr(self, "basin_reverse_not_known", 0)
         if refused:
             self.loggers.info(

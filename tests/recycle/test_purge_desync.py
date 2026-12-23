@@ -188,7 +188,7 @@ def test_run_evicts_recycled_orphan_after_prune(
     monkeypatch.setattr(sim, "_save", lambda: None)
     monkeypatch.setattr(sim, "_append_snapshot_to_trajectory", lambda: None)
     monkeypatch.setattr(sim, "_save_restart_file", lambda *args: None)
-    monkeypatch.setattr(sim, "_close", lambda: None)
+    monkeypatch.setattr(sim, "_close", lambda *_: None)
     monkeypatch.chdir(tmp_path)
 
     sim.run()

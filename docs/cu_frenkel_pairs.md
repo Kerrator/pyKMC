@@ -1,0 +1,86 @@
+# Cu Frenkel Pairs
+
+This page describes the record of a run of one vacancy and one interstitial in fcc Cu, the checks
+behind it and its file formats.
+
+`[Control] cu_pair_run_id` switches the record on. It reads the run and changes no rate, no draw
+and no clock. The cell must be a cubic, periodic fcc Cu cell with an ideal site at the origin and
+4n³ atoms. The run needs `[IRA] added_copies = True`, a nonzero seed, native pARTn, a constant
+prefactor and fresh searches. Basins, recycling, event caches, active volumes, bias, loaded
+catalogues and restarts are refused, because each of them can change the list of exits or the
+clock of a step.
+
+## Outcome
+
+Every atom is assigned to its nearest ideal site. One empty site and one doubly occupied site make
+a pair. The run ends as `recombined` only if an accepted event fills every site and the engine also
+finds only crystalline environments. A tie, several defects or a disagreement of the two tests is
+`ambiguous`. The other outcomes are `step_limit`, `time_limit`, `no_events`, `no_valid_event`,
+`invalid_clock`, `refused` and `initially_perfect`. A status of `running` after the job ended means
+an incomplete record.
+
+## Checks of each draw
+
+A pair is called distant if its defects are at least 18 Å apart and the cell has six environment
+labels.
+
+| Key | Candidates | What is checked |
+|---|---|---|
+| `cu_check_paths` | barriers under 0.16 eV | Each is reconstructed from the current minimum. A distant pair must have all eight translations, each once |
+| `cu_check_rotations` | 0.16 to 0.35 eV, distant pairs | All four signed on-site rotations |
+
+Two candidates are the same path if all atoms of the cell agree within 0.01 Å at the saddle and at
+the product. Two different saddles that reach one product are two paths. A path is `unresolved` if
+its reconstruction fails, and a `source_mismatch` if it does not start at the current minimum. A
+missing, repeated or unresolved path sets `flagged`.
+
+## Placements that failed
+
+`placements` lists what never reached the draw.
+
+| Field | Meaning |
+|---|---|
+| `failed` | Refinements without a candidate: event, atom, number of copies, stored barrier and rate, reason |
+| `left_out` | Added symmetry copies dropped by their check, and stored placements they replaced |
+| `refine_cut_ps_inv` | Rate under which no event was refined |
+| `unplaced_rate_ps_inv` | Stored rate of the added copies under that cut. They are missing from the draw |
+| `unrefined_rate_ps_inv` | Stored rate of the other copies under the cut. They are in the draw at their stored barrier |
+
+A failed placement is either an event that does not apply at that atom, or an exit that was lost.
+The record cannot tell which. A stored capture event is tried at every distant interstitial with the
+same 9 Å environment and fails there, so a steady number of failures is normal.
+
+To test what the cut leaves out, prepare the same start twice, with and without `--refine-all`. That
+option refines every placement and places every added copy. Compare the candidates of the same step.
+
+## Files
+
+| File | Content |
+|---|---|
+| `cu_pair.json` | Settings, code digest, outcome, clock, last two holds and barriers |
+| `cu_pair_steps.jsonl` | One line per accepted step: geometry before the event, hold in ps, every candidate with its rate, the selected one, `audit`, `rejected`, `placements` |
+| `cu_pair_transition.npz` | The cell before the last event, at its saddle and after it, once the pair closes |
+
+Indices start at zero. `rejected` holds placements that were drawn, failed their reconstruction and
+were removed before the draw was repeated. The accepted hold uses the final list.
+
+- **Recombination distance:** from the ideal vacancy site to the midpoint of the two atoms that
+  share a site, before the last event.
+- **Saddle distance:** from the vacancy site to the interstitial atom that fills it, at the refined
+  saddle. It is empty if a chain of atoms fills the vacancy or if the saddle was not refined.
+
+## Collecting runs
+
+`scripts/collect_cu_pairs.py` recomputes every rate, total and clock, checks the input digests and
+keeps every folder it is given. It refuses to pool runs with different code or settings.
+
+| Table | Content |
+|---|---|
+| `<T>K.csv` | Eleven columns per run |
+| `all_runs.csv` | Outcome, counts, settings and digests per run |
+| `summary.csv` | Outcomes and counts per temperature, and the estimate |
+
+The mean time is given only if every run at a temperature recombined and none has a flagged draw or
+a rejected placement. With `--bulk-barrier-eV`, V/Ω is the number of sites divided by the mean time
+and by the rate of one lone-interstitial path. The collector cannot know about a folder that is not
+given to it. Keep a list of every planned start.

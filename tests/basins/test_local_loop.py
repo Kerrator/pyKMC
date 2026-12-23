@@ -310,7 +310,7 @@ def test_option_off_executes_the_basin_inside_the_step(
     monkeypatch.setattr(sim, "_save", lambda: None)
     monkeypatch.setattr(sim, "_append_snapshot_to_trajectory", lambda: None)
     monkeypatch.setattr(sim, "_save_restart_file", lambda *args: None)
-    monkeypatch.setattr(sim, "_close", lambda: None)
+    monkeypatch.setattr(sim, "_close", lambda *_: None)
     monkeypatch.chdir(tmp_path)
     sim.run()
 
@@ -895,7 +895,7 @@ def test_one_detection_decides_the_step(
     monkeypatch.setattr(sim, "_save", lambda: None)
     monkeypatch.setattr(sim, "_append_snapshot_to_trajectory", lambda: None)
     monkeypatch.setattr(sim, "_save_restart_file", lambda *args: None)
-    monkeypatch.setattr(sim, "_close", lambda: None)
+    monkeypatch.setattr(sim, "_close", lambda *_: None)
     monkeypatch.chdir(tmp_path)
     sim.run()
 
