@@ -90,6 +90,15 @@ vacancy, so five stays the default. Runs with a different number are not pooled.
 To test what the cut leaves out, prepare the same start twice, with and without `--refine-all`. That
 option refines every placement and places every added copy. Compare the candidates of the same step.
 
+## Neighbour skin
+
+`--skin` of the preparation script sets the distance LAMMPS adds to the potential cutoff when it
+lists neighbours. It takes a length in Å, or `default` for LAMMPS's own 2.0 Å. The forces are the
+same with either. The number of pairs, the rebuilds and the rounding differ, so two runs with
+different skins can follow different searches. The prepared value is 0.5 Å. It has been compared with
+2.0 Å on distant pairs only. `cu_pair.json` records the value in use as `neighbor_skin_A`, and runs
+with different values are not pooled.
+
 ## Files
 
 | File | Content |

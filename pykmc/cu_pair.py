@@ -32,6 +32,7 @@ FAR_ENVIRONMENTS = 6  # labels of a cell whose two defects do not overlap
 SAME_A = 0.01  # largest atom distance between two copies of one path
 SAME_EV = 0.001  # and largest difference of their barriers
 RETURN_A = 0.05  # largest atom distance between a hop and its way back
+LAMMPS_SKIN_A = 2.0  # neighbour skin of LAMMPS in metal units, if none is set
 RETURN_EV = 0.05  # and largest difference of the way back from its expected barrier
 
 
@@ -198,7 +199,7 @@ class CuPairRun:
             mpi_sessions=c.n_sessions,
             searches_per_label=config.eventsearch.nsearch,
             fire_mode=partn.fire_mode,
-            neighbor_skin_A=partn.neighbor_skin,
+            neighbor_skin_A=partn.neighbor_skin or LAMMPS_SKIN_A,
             refine_attempts=partn.r_max_attempts,
             refine_thr=c.refine_thr,
             refine_all=c.refine_all,

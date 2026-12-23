@@ -66,6 +66,7 @@ settings. The volume formula needs them.
 | `--driver` | `fire/artn` | `fire` is the plain control. `next_displ` is experimental, needs atoms of one mass and has lost saddles near 5.4 eV in Fe. Use one driver for a whole set |
 | `--refine-all` | off | Reference run that places every copy. Compare its candidates with a normal run from the same start |
 | `--unique-all` | off | Also drops valid copies of one path near the vacancy. Not yet checked on saved states |
+| `--skin` | 0.5 | Neighbour skin in Å. `default` keeps LAMMPS's own 2.0 Å. Use one value for a whole set |
 | `--refine-attempts` | 5 | 1 is faster. Not yet checked with `fire/artn` |
 
 ## 4. Collect and report

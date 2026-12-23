@@ -263,12 +263,20 @@ def test_the_script_defaults_are_the_checked_settings():
     assert (cfg.rateconstant.k0, cfg.rateconstant.T) == (1.25, 500.0)
     assert cfg.partn.r_max_attempts == 5
     assert config("--refine-all", "--driver", "next_displ").control.refine_all
+    record = CuPairRun(config("--skin", "default"), pair()[0]).data
+    assert record["neighbor_skin_A"] == 2.0  # LAMMPS's own, metal units
+    Path("cu_pair.json").unlink()
+    Path("cu_pair_steps.jsonl").unlink()
+    assert config("--skin", "1.5").partn.neighbor_skin == 1.5
     once = config("--refine-attempts", "1")
     assert once.partn.r_max_attempts == 1
     assert CuPairRun(once, pair()[0]).data["refine_attempts"] == 1
     for bad in (["--refine-attempts", "0"], ["--refine-thr", "0"], ["--k0", "nan"], ["--no-check-paths"], ["--seed", "0"], ["--unique-all", "--no-unique-fast"]):  # fmt: skip
         with pytest.raises(ValueError):
             config(*bad)
+    for bad in ("0", "nan", "none"):
+        with pytest.raises(SystemExit):
+            config("--skin", bad)
     text = Path("input.in").read_text()
     for old, new in (
         ("added_copies = True", "added_copies = False"),

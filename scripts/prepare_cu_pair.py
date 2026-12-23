@@ -23,6 +23,16 @@ CELLS, LATTICE_A = 13, 3.615  # the 8,788-site demonstration cube
 DEMO = {"far": (10, 10, 4), "close": (4, 2, 2)}
 
 
+def skin(text: str) -> float | None:
+    """Read --skin: a length in Angstroms, or ``default`` for LAMMPS's own value."""
+    if text == "default":
+        return None
+    value = float(text)
+    if not 0 < value < math.inf:
+        raise ValueError("--skin must be finite and positive, or 'default'")
+    return value
+
+
 def make_input(args: argparse.Namespace) -> str:
     """Return the pyKMC input of a full-cell run with fresh searches."""
     positive = {"--k0": args.k0, "--temperature": args.temperature}
@@ -43,6 +53,7 @@ def make_input(args: argparse.Namespace) -> str:
         )
     if args.unique_all and not args.unique_fast:
         raise ValueError("--unique-all needs --unique-fast")
+    skin_line = "" if args.skin is None else f"neighbor_skin = {args.skin}\n"
     return f"""[Control]
 initial_config = ./initial_config.xyz
 cu_pair_run_id = {args.run_id}
@@ -80,8 +91,7 @@ emin_event = 0.001
 
 [pARTn]
 fire_mode = {args.driver}
-neighbor_skin = 0.5
-verbosity = 0
+{skin_line}verbosity = 0
 forc_thr = 0.001
 r_forc_thr = 0.001
 lanczos_min_size = 20
@@ -226,6 +236,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["fire/artn", "fire", "next_displ"],
         default="fire/artn",
         help="pARTn driver (fire/artn). next_displ is experimental",
+    )
+    add(
+        "--skin",
+        type=skin,
+        default=0.5,
+        help="neighbour skin of LAMMPS in Angstroms (0.5), or 'default' for its own 2.0",
     )
     add(
         "--refine-attempts",
