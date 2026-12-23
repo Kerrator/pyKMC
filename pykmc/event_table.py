@@ -866,6 +866,8 @@ class ActiveEventTable:
         self.incomplete: set[tuple[int, int]] = set()
         # The placements the last check of added copies left out, and why
         self.left_out: list[dict] = []
+        # The rows the last removal of duplicates dropped, for a stricter comparison
+        self.dropped: pd.DataFrame | None = None
 
         if event_dataframe is not None:
             if not isinstance(event_dataframe, pd.DataFrame):
@@ -1220,7 +1222,7 @@ class ActiveEventTable:
         checked afterwards, one by one, by :meth:`_check_added`, with
         ``reconstruct`` on the live ``positions``.
         """
-        self.left_out = []
+        self.left_out, self.dropped = [], None
         added = self.table.get("added", pd.Series(dtype=object)).eq(True)
         if added.any():
             aside = self.table.loc[added]
@@ -1295,6 +1297,7 @@ class ActiveEventTable:
                     self._symmetric_duplicates(subset, neighbors_list, cell)
                 )
 
+        self.dropped = self.table.loc[sorted(set(duplicates))]
         self.remove(duplicates)
 
     def _check_added(
@@ -1429,6 +1432,7 @@ class ActiveEventTable:
                     )
                 )
         added_dropped = sum(label >= start for label in dropped)
+        self.dropped = pd.concat([self.dropped, self.table.loc[dropped]])
         self.remove(dropped)
         log(
             "\t :=> {} of {} added copies kept".format(

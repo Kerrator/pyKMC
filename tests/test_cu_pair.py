@@ -509,6 +509,33 @@ def test_a_failed_placement_that_is_not_drawn_is_settled_or_holds_the_draw():
     assert {"atoms", "minimum_A", "landing_shift_A"} <= set(json.loads(lines[0]))
 
 
+def test_an_exit_the_engine_dropped_returns_unless_it_is_a_copy():
+    """The engine drops rows within 0.4 A. A dropped row to another product returns, and a close saddle is reported.
+
+    Gap: the engine's own checks have no whole-cell comparison and no record of what they drop.
+    """
+    cell, hops, rotations = far_pair()
+    x, turn = cell.positions, rotations[0]
+    run = CuPairRun(config(), cell)
+
+    def off(path, shift):
+        return ReconstructionOutput(x, path.saddle_positions + [shift, 0, 0], path.min2_positions, 0.0)  # fmt: skip
+
+    lost = Err(ErrorInfo(ErrorType.RECONSTRUCTION_INVALID_MIN2, "missed"))
+    paths = [Ok(hops[0]), Ok(turn), Ok(hops[0]), Ok(off(turn, 0.3)), Ok(hops[1]), Ok(off(hops[0], 0.3)), lost, lost, Ok(ReconstructionOutput(x, x + 0.1, x, 0.0))]  # fmt: skip
+    rows = table(energy_barrier=[0.1, 0.23, 0.1, 0.2302, 0.1, 0.1, 0.1, 0.1, 0.1], added=[None] * 6 + [True, None, True])  # fmt: skip
+    active = ActiveEventTable(SimpleNamespace(), None)
+    active.table, active.dropped = rows[:2].copy(), rows[2:].copy()
+    run.remove_repeats(active, x, 12, lambda i, t: paths[t.table.at[i, "num_reference_event"]])  # fmt: skip
+    # A copy, a close rotation, and added copies that fail or return to the start stay out
+    assert list(active.table.num_reference_event) == [0, 1, 4, 5, 7]
+    assert [r["reference"] for r in run.restored] == [4, 5]
+    (merged,) = run.merged
+    assert (merged["reference"], merged["kept_reference"]) == (3, 1)
+    assert merged["saddle_max_A"] == pytest.approx(0.3) and active.dropped is None
+    assert [s["outcome"] for s in run.settled] == ["unresolved"]
+
+
 def test_a_list_in_doubt_is_held_before_time_passes(monkeypatch):
     """No draw is made from a flagged list. The step, its list and its frames are saved, and no event is purged.
 

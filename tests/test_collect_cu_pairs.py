@@ -42,6 +42,7 @@ def records(run_id=1, status="recombined", temperature=400.0, k0=1.0):
         failed_placements=4,
         removed_paths=0,
         settled_placements=0,
+        restored_paths=0,
         unique_fast=True,
         unique_all=False,
     )
@@ -62,6 +63,8 @@ def records(run_id=1, status="recombined", temperature=400.0, k0=1.0):
             filters=[],
             warnings=[],
             settled=[],
+            merged=[],
+            restored=[],
             close_saddles=[],
         ),
         rejected=[],

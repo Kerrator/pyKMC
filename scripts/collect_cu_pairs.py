@@ -74,6 +74,7 @@ REVIEW = (
     "failed_placements",
     "removed_paths",
     "settled_placements",
+    "restored_paths",
 )
 SAME_EV, SAME_A = 0.001, 0.01  # the limits of pykmc.cu_pair
 PEAKS = (
@@ -81,6 +82,7 @@ PEAKS = (
     "peak_unrefined_rate_fraction",
     "peak_warned_rate_fraction",
     "peak_close_saddle_rate_fraction",
+    "peak_merged_rate_fraction",
 )
 COLUMNS = [
     *LEGACY,
@@ -193,6 +195,7 @@ def review_step(step, run):
         failed_placements=sum(f["copies"] for f in placed["failed"]),
         removed_paths=check_filters(step, run),
         settled_placements=len(audit["settled"]),
+        restored_paths=len(audit["restored"]),
     )
     total = step["total_rate_ps_inv"]
     unplaced = number(placed["unplaced_rate_ps_inv"], "unplaced rate")
@@ -214,15 +217,16 @@ def review_step(step, run):
             )
         ):
             raise ValueError(f"{warning['kind']} did not flag the draw")
-    close = math.fsum(
-        number(pair["rate_ps_inv"], "close saddle rate")
-        for pair in audit["close_saddles"]
+    close, merged = (
+        math.fsum(number(pair["rate_ps_inv"], f"{key} rate") for pair in audit[key])
+        for key in ("close_saddles", "merged")
     )
     shares = (
         unplaced / (total + unplaced),
         unrefined / total,
         warned / total,
         close / total,
+        merged / (total + merged),
     )
     return counts, shares
 

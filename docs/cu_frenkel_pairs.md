@@ -81,6 +81,13 @@ Two copies of a translation or a capture can stop up to about 0.01 Å apart at t
 refinement. If two rows under 0.16 eV reach one product through saddles 0.01 to 0.4 Å apart, both are
 refined further and compared again.
 
+**The engine removes duplicates first,** within 0.4 Å and, at one atom, within 0.1 eV. Each refined row it
+drops is therefore reconstructed and compared again, down to the share of the rate that `refine_thr`
+allows. A copy stays out. A row under 0.16 eV through another saddle, or one to another product,
+returns to the list (`audit.restored`). A slower row to the same product through a saddle within 0.4 Å
+and 5 meV stays out, and `audit.merged` gives its rate. An added copy that is no exit stays out and is
+in `placements.left_out`.
+
 `audit.filters` lists each removed path with its kept path, the distances, and the total rate
 before and after. A doubtful case is left whole, named in `refused`, and flags the draw. The
 comparison never uses the destination alone.
@@ -89,8 +96,9 @@ comparison never uses the destination alone.
 Refinements of one rotation stop 0.1 to 0.3 Å apart. In the states examined, some of these pairs were
 one saddle, some were two with a ridge of about 2 meV between them, and some lay on a stretch where
 0.1 Å changes the energy by 0.01 meV, so that the count has no sharp answer. Verified rows of this kind
-stay in the list and are named in `audit.close_saddles`. At 500 K each carries about 0.5 % of the
-rate. They turn the interstitial on its site and do not move it.
+stay in the list and are named in `audit.close_saddles`. The engine merges others before (`audit.merged`),
+so a rotation can count once or twice. At 500 K each row carries about 0.5 % of the rate. They turn the
+interstitial on its site and do not move it.
 
 ## Placements that failed
 
@@ -160,8 +168,9 @@ keeps every folder it is given. It refuses to pool runs with different code or s
 | `all_runs.csv` | Outcome, counts, settings and digests per run |
 | `summary.csv` | Outcomes and counts per temperature, and the estimate |
 
-`peak_warned_rate_fraction` and `peak_close_saddle_rate_fraction` are the largest summed rates of the
-warnings and of the close saddles of a step, relative to its total. The mean time is given only if every run at a temperature recombined and none has a flagged draw or
+`peak_warned_rate_fraction`, `peak_close_saddle_rate_fraction` and `peak_merged_rate_fraction` are the
+largest summed rates of the warnings, of the close saddles that count and of those that were merged in a
+step, relative to its total. The mean time is given only if every run at a temperature recombined and none has a flagged draw or
 a rejected placement. With `--bulk-barrier-eV`, V/Ω is the number of sites divided by the mean time
 and by the rate of one lone-interstitial path. The collector cannot know about a folder that is not
 given to it. Keep a list of every planned start.

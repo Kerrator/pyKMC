@@ -35,6 +35,7 @@ SAME_EV = 0.001  # and largest difference of their barriers
 CLOSE_A = (
     0.4  # nearer saddles to one product are refined further before they count apart
 )
+MERGE_EV = 0.005  # largest barrier difference of close saddles the engine may merge
 ROTATION_BARRIER_EV = 0.23  # of the on-site rotation, to weigh one that is missing
 RETURN_A = 0.05  # largest atom distance between a hop and its way back
 LAMMPS_SKIN_A = 2.0  # neighbour skin of LAMMPS in metal units, if none is set
@@ -205,6 +206,9 @@ class CuPairRun:
         self.filters: list[dict[str, Any]] = []
         # The failed placements of the step, and what became of each
         self.settled: list[dict[str, Any]] = []
+        # Rows the engine had dropped: as a close saddle of a kept one, or wrongly
+        self.merged: list[dict[str, Any]] = []
+        self.restored: list[dict[str, Any]] = []
         # The last hop: its start, its saddle and the barrier of its way back
         self.last_hop: tuple[np.ndarray, np.ndarray, float] | None = None
         self.placements: dict[str, Any] = {}
@@ -241,6 +245,7 @@ class CuPairRun:
             failed_placements=0,
             removed_paths=0,
             settled_placements=0,
+            restored_paths=0,
             initial_pair=self.geometry,
         )
         self.steps.touch(exist_ok=False)
@@ -415,10 +420,11 @@ class CuPairRun:
         again from their own saddles to a tenth of the force limit, and gives the
         saddle of the whole cell and the barrier of each, or None.
         """
-        self.filters, self.settled = [], []
+        self.filters, self.settled, self.merged, self.restored = [], [], [], []
         self._tight, self._refine = {}, refine
         if not self.check_paths:
             return
+        self._recheck_dropped(active, before, reconstruct)
         if self.unique_fast:
             self._settle_failed(active, before, reconstruct)
             if self._is_distant(environments):
@@ -427,6 +433,77 @@ class CuPairRun:
         if self.unique_fast:
             # A failed row may have matched two copies, of which one is left
             self._settle_failed(active, before, reconstruct)
+
+    def _remove(self, active: ActiveEventTable, gone: list[int]) -> None:
+        """Remove rows, and keep what is known of the others under their new labels."""
+        kept = [i for i in active.table.index if i not in gone]
+        self._tight = {
+            n: self._tight[i] for n, i in enumerate(kept) if i in self._tight
+        }
+        active.remove(gone)
+
+    def _recheck_dropped(
+        self, active: ActiveEventTable, before: np.ndarray, reconstruct: Callable
+    ) -> None:
+        """Take back the exits that the engine's own duplicate checks dropped.
+
+        Those checks accept 0.4 A and, at one atom, 0.1 eV. Each row they dropped is
+        compared again over the whole cell. It stays out if it is a copy of a row in
+        the list, or a close saddle of the slower band to the same product, which is
+        reported with its rate. An added copy that is no exit stays out too. Any
+        other row returns to the list and is judged with it.
+        """
+        dropped, active.dropped = active.dropped, None
+        if dropped is None or not len(dropped):
+            return
+        rate = dropped.k.astype(float).sort_values()
+        allowed = (1 - self.data["refine_thr"]) * float(active.table.k.sum())
+        heavy = dropped.loc[rate.index[rate.cumsum() > allowed]]
+        heavy = heavy[heavy.refined == "T"]
+        if not len(heavy):
+            return
+        first = len(active.table)
+        active.table = pd.concat([active.table, heavy], ignore_index=True)
+        rows = active.table
+        for column in ("checked", "failed"):
+            if column in rows:  # an absent cell is None, not NaN
+                rows[column] = rows[column].astype(object).where(rows[column].notna(), None)  # fmt: skip
+        known: dict[int, ReconstructionOutput] = {}
+        for idx in [*self._material(active), *range(first, len(rows))]:
+            path, _ = self._path(active, idx, before, reconstruct)
+            if path is None:
+                path = self._landing(rows.at[idx, "failed"], before)
+            if path is not None and (
+                self.fcc.gap(path.min2_positions, before) > CLOSE_A  # else no exit
+            ):
+                known[idx] = path
+        self._tighten_close(active, known)
+        gone = []
+        for idx in range(first, len(rows)):
+            if idx not in known:
+                if rows.loc[idx].get("added") is True:
+                    gone.append(idx)
+                continue
+            others = [j for j in known if j < idx and j not in gone]
+            if any(self._is_copy(active, known, idx, j) for j in others):
+                gone.append(idx)
+                continue
+            for j in others:
+                gaps = self._gaps(known[idx], known[j])
+                barriers = [float(rows.at[i, "energy_barrier"]) for i in (idx, j)]
+                if (
+                    gaps["product_max_A"] <= SAME_A
+                    and gaps["saddle_max_A"] <= CLOSE_A
+                    and abs(barriers[0] - barriers[1]) <= MERGE_EV
+                    and min(barriers) >= FAST_EV
+                ):
+                    label = self._label(rows.loc[idx])
+                    self.merged.append(label | self._label(rows.loc[j], "kept_") | gaps)
+                    gone.append(idx)
+                    break
+            else:
+                self.restored.append(self._label(rows.loc[idx]))
+        self._remove(active, gone)
 
     @staticmethod
     def _label(row: pd.Series, prefix: str = "") -> dict[str, Any]:
@@ -454,12 +531,7 @@ class CuPairRun:
             for i, j, gaps in copies
         ]
         if copies:
-            gone = [i for i, _, _ in copies]
-            kept = [i for i in rows.index if i not in gone]
-            self._tight = {
-                n: self._tight[i] for n, i in enumerate(kept) if i in self._tight
-            }
-            active.remove(gone)
+            self._remove(active, [i for i, _, _ in copies])
         if removed or refused:
             self.filters.append(
                 dict(
@@ -828,6 +900,8 @@ class CuPairRun:
             fast_rows=len(fast),
             filters=self.filters,
             settled=self.settled,
+            merged=self.merged,
+            restored=self.restored,
             warnings=[],
             flagged=any(report["refused"] for report in self.filters),
         )
@@ -1065,8 +1139,9 @@ class CuPairRun:
         self.data["failed_placements"] += failed_copies(self.placements)
         self.data["removed_paths"] += sum(len(f["removed"]) for f in self.filters)
         self.data["settled_placements"] += len(self.settled)
+        self.data["restored_paths"] += len(self.restored)
         self.review, self.placements, self.rejected = {}, {}, []
-        self.filters, self.settled = [], []
+        self.filters, self.settled, self.merged, self.restored = [], [], [], []
         self.last_hop = None
         if path.min1_etot is not None:
             reverse = event["barrier_eV"] + path.min1_etot - path.min2_etot
