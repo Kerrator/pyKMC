@@ -509,7 +509,7 @@ def test_a_failed_placement_that_is_not_drawn_is_settled_or_holds_the_draw():
         for removed in [r for f in review["filters"] for r in f["removed"]]:
             assert removed["saddle_max_A"] == pytest.approx(0.0004)
             assert removed["first_saddle_max_A"] == pytest.approx(0.11)
-    gone = Err(ErrorInfo(ErrorType.RECONSTRUCTION_INVALID_MIN1, "missed"))
+    gone = Err(ErrorInfo(ErrorType.RECONSTRUCTION_INVALID_MIN1, "missed", variables=dict(start=x + 0.5, saddle=turn.saddle_positions)))  # fmt: skip
     for outcome in (missed(start=x + 0.02), Ok(missed(x + 0.02).err_value().variables["landing"]), gone):  # fmt: skip
         rows, review = judged(outcome)
         assert len(rows) == 3 and review["flagged"]
@@ -520,6 +520,10 @@ def test_a_failed_placement_that_is_not_drawn_is_settled_or_holds_the_draw():
     assert len(rows) == 2 and not review["flagged"]
     lines = run.failures.read_text().splitlines()
     assert {"atoms", "minimum_A", "landing_shift_A"} <= set(json.loads(lines[0]))
+    # A start that was missed is kept, although no landing exists
+    last = [json.loads(line) for line in lines if "INVALID_MIN1" in line][0]
+    np.testing.assert_allclose(last["start_shift_A"], 0.5)
+    assert "landing_shift_A" not in last
 
 
 def test_an_exit_the_engine_dropped_returns_unless_it_is_a_copy():

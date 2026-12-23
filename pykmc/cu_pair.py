@@ -420,8 +420,9 @@ class CuPairRun:
             failed["message"] = f"the path starts {gap:.4g} A from the minimum"
         else:
             error = result.err_value()
-            landing = (error.variables or {}).get("landing")
-            failed = dict(kind="unresolved", error=error.type.name, landing=landing)
+            details = error.variables or {}
+            failed = dict(kind="unresolved", error=error.type.name)
+            failed |= {key: details.get(key) for key in ("landing", "start", "saddle")}
             failed["message"] = str(error.message)
         rows.at[idx, "checked"] = None
         rows.at[idx, "failed"] = failed
@@ -792,7 +793,7 @@ class CuPairRun:
                     self._adopt(active, idx, landing)
                     paths[idx] = landing
                     entry["outcome"] = "own_exit"
-            self._note_settled(entry, landing or report["landing"], before)
+            self._note_settled(entry, self._frames(report, landing), before)
         self._drop(active, "failed", copies, [])
 
     def _near(
@@ -858,11 +859,22 @@ class CuPairRun:
         if isinstance(atoms, np.ndarray):
             rows.at[idx, "final_positions"] = path.min2_positions[atoms]
 
+    @staticmethod
+    def _frames(
+        report: dict[str, Any], path: ReconstructionOutput | None = None
+    ) -> dict[str, np.ndarray]:
+        """Return what is known of a failed row's start, saddle and landing."""
+        path = path or report["landing"]
+        if path is None:
+            return {k: report[k] for k in ("start", "saddle") if report[k] is not None}
+        return dict(
+            start=path.min1_positions,
+            saddle=path.saddle_positions,
+            landing=path.min2_positions,
+        )
+
     def _note_settled(
-        self,
-        entry: dict[str, Any],
-        path: ReconstructionOutput | None,
-        before: np.ndarray,
+        self, entry: dict[str, Any], frames: dict[str, np.ndarray], before: np.ndarray
     ) -> None:
         """Keep what a failed placement was, with the atoms its path moves."""
         entry["step"] = self.data["steps"] + 1
@@ -872,12 +884,7 @@ class CuPairRun:
             != (entry["reference"], entry["atom"], entry["barrier_eV"])
         ] + [entry]  # fmt: skip
         evidence: dict[str, Any] = dict(entry)
-        if path is not None:
-            frames = dict(
-                saddle=path.saddle_positions,
-                start=path.min1_positions,
-                landing=path.min2_positions,
-            )
+        if frames:
             shifts = {k: self.fcc.wrap(x - before) for k, x in frames.items()}
             moved = np.max([np.linalg.norm(s, axis=1) for s in shifts.values()], axis=0)
             atoms = np.flatnonzero(moved > 0.02)
@@ -1230,11 +1237,9 @@ class CuPairRun:
         )
         frames = {}
         for idx, failed in rows.get("failed", pd.Series(dtype=object)).items():
-            if isinstance(failed, dict) and failed["landing"] is not None:
-                path = failed["landing"]
-                frames[f"row{idx}_start_A"] = path.min1_positions
-                frames[f"row{idx}_saddle_A"] = path.saddle_positions
-                frames[f"row{idx}_landing_A"] = path.min2_positions
+            if isinstance(failed, dict):
+                for name, frame in self._frames(failed).items():
+                    frames[f"row{idx}_{name}_A"] = frame
         np.savez_compressed(
             self.held, minimum_A=before, cell_A=np.eye(3) * self.fcc.length, **frames
         )

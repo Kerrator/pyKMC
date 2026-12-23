@@ -106,7 +106,9 @@ class Reconstruction:
             saved transient instead.
         keep_landing : bool, optional
             On a miss of the expected end, also give where it landed, as a
-            `ReconstructionOutput` in ``ErrorInfo.variables["landing"]``.
+            `ReconstructionOutput` in ``ErrorInfo.variables["landing"]``. On a miss
+            of the start, give the minimum that was reached and the saddle there,
+            as ``"start"`` and ``"saddle"``.
 
         Returns
         -------
@@ -157,6 +159,9 @@ class Reconstruction:
             source[outer_atoms] = outer_min1_positions
         t1 = ase.geometry.wrap_positions(positions=min1_pos, cell=cell, pbc=pbc)
         distances = per_atom_displacement(source, t1, cell, pbc)
+        reached = (
+            {"start": min1_pos, "saddle": saddle_positions} if keep_landing else {}
+        )
         delr1 = np.max(distances[neighbors]) if check_source else 0.0
         threshold = delr_thr
         if not np.isfinite(delr1) or delr1 > threshold:
@@ -166,7 +171,7 @@ class Reconstruction:
                     message="did not retreive initial minimum : delr1 = {}".format(
                         delr1
                     ),
-                    variables={"delr1": delr1},
+                    variables={"delr1": delr1} | reached,
                 )
             )
         full_delr1 = np.max(distances) if check_exterior and check_source else delr1
@@ -182,7 +187,8 @@ class Reconstruction:
                         "delr1": delr1,
                         "full_delr1": full_delr1,
                         "atom": int(np.argmax(distances)),
-                    },
+                    }
+                    | reached,
                 )
             )
         else:
