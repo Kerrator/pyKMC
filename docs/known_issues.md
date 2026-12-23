@@ -54,7 +54,7 @@ An atom moved from x = 6.18 to 6.20 Å. The 0.020 Å shift would disqualify that
 
 ## Basin acceleration
 
-These four cases require `[Control] basin = True` and actual entry into a basin. Basin handling is off by default. The event's barrier and that of its own stored reverse must both fall below `[Basin] energy_thr`, which defaults to 0.0 eV.
+These three cases require `[Control] basin = True` and actual entry into a basin. Basin handling is off by default. The event's barrier and that of its own stored reverse must both fall below `[Basin] energy_thr`, which defaults to 0.0 eV.
 
 ### Multiple transitions to one exit can use the wrong saddle
 
@@ -67,10 +67,6 @@ These four cases require `[Control] basin = True` and actual entry into a basin.
 ### State construction can wrap an open axis
 
 **Defaults — no.** With `defect_volume_mode = off`, the basin assumes periodicity on all axes when constructing a state or preparing an exit refinement. Neighbour clouds used for registration are still unwrapped as if every axis were periodic. In a 10 Å slab with an open z axis, the frozen atom at index 1 moved from near z = 10 Å to z = 0 Å even with an identity minimizer. [#201](https://github.com/Kerrator/ai-workflow-engineering/issues/201)
-
-### Freezing by type can stop state construction
-
-**Defaults — no.** With `[frozen_atoms] types = Fe`, both `global` and `global/reconstruction` basin styles omitted the atom types needed for selection. The test raised `NotImplementedError` before returning a state. The pARTn exit-refinement path also omits types when `refine_style = partn` and `active_volume = False`. [#202](https://github.com/Kerrator/ai-workflow-engineering/issues/202)
 
 ## pARTn and Python ARTn
 

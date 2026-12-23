@@ -45,6 +45,8 @@ The same input and seed can take another path than in 1.0.0.
 - Active-volume pARTn refinement relaxes the reference minimum first, and frozen atoms keep their current positions in refinement.
 - A step ends the run on a non-positive or non-finite total rate or a non-finite wait.
 - Basins: with the bisection solver, the exit state is drawn from the flux into each exit at the exit time.
+- Basins: `[frozen_atoms]` selected by type works in both basin styles. The first reconstruction push now targets each frozen shell atom's current position.
+- Basins without `[Experimental] local_basins` log a warning when several exit rows share one pair of states (see the known issues).
 - Basins: only an event's own stored reverse counts as its way back. If it is not known, no basin starts from that event.
 - `pykmc.events`: `dE backward`, `dE asym` and `dra_f` are `NaN` when the reverse is not known (only `dra_f` with directional selection).
 - `pykmc.info`: also holds the number of refinements run and one record per search. The record's mode lists only the atoms whose vector is at least 1 % of the longest one.

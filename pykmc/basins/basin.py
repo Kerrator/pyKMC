@@ -216,6 +216,7 @@ class BasinsGenericEvents:
             for s, r in self._creating_row.items()
         }
         self._recount_transient()
+        self._warn_shared_exit_pairs()
         # Refine absorbing states
         result = self.refine_absorbing(system)
         if not result.is_ok():
@@ -325,6 +326,33 @@ class BasinsGenericEvents:
             self.connectivity_table.df["state_connexion"] < n_transient
         )
 
+    def _warn_shared_exit_pairs(self) -> None:
+        """Warn when a basin without local basins has several exit rows for one pair.
+
+        Such an exit is executed with the first row's atoms and barrier and the
+        saddle last refined for the pair (see _first_row_output).
+        """
+        if not self._legacy:
+            return
+        rows = self._shared_exit_rows()
+        if len(rows) > 0:
+            self._warn(
+                f"\t :=> Basin: {len(rows)} exit rows share a (from, exit) state "
+                "pair with another row. Without [Experimental] local_basins such an "
+                "exit would be attempted with the first row's atoms and the saddle "
+                "last refined for the pair (see docs/known_issues.md)."
+            )
+
+    def _shared_exit_rows(self) -> pd.DataFrame:
+        """Rows into an exit state that share their (from, exit) pair with another row.
+
+        An exit state is a target that is the source of no row, whatever the
+        rows' transient flags say after a state merge.
+        """
+        df = self.connectivity_table.df
+        exits = df[~df["state_connexion"].isin(set(df["state"]))]
+        return exits[exits.duplicated(["state", "state_connexion"], keep=False)]
+
     def _first_row_output(self, t_exit: float, exit_state: int) -> Result:
         """Return the exit through the first row into ``exit_state``.
 
@@ -341,6 +369,13 @@ class BasinsGenericEvents:
             "rcut", central_atom
         )
         pair = (df["state"] == from_state) & (df["state_connexion"] == exit_state)
+        if int(pair.sum()) > 1:
+            self._warn(
+                f"\t :=> Basin: the drawn exit state {exit_state} has "
+                f"{int(pair.sum())} rows from state {from_state}. The exit would "
+                "use the first row's atoms with the saddle last refined for the "
+                "pair, if its reconstruction is accepted."
+            )
         return Ok(
             BasinOutput(
                 initial_system_positions=self.states[from_state].system.positions,
@@ -1631,13 +1666,16 @@ class BasinsGenericEvents:
         neighbors = self.states[from_state].neighbors_list.get_neighbors(
             "rcut", central_atom
         )
-        # The frozen rcut atoms stay where they are in the state, in the saddle
-        # and in the final positions the new state is built from.
-        saddle_positions = self._hold_frozen(
-            saddle_positions, neighbors, new_system.positions
-        )
-        supposed_final_positions = self._hold_frozen(
-            supposed_final_positions, neighbors, new_system.positions
+        # The frozen rcut atoms stay where they are in the state: in the initial
+        # positions the reconstruction pushes toward, in the saddle, and in the
+        # final positions the new state is built from.
+        supposed_initial_positions, saddle_positions, supposed_final_positions = (
+            self._hold_frozen(mapped, neighbors, new_system.positions)
+            for mapped in (
+                supposed_initial_positions,
+                saddle_positions,
+                supposed_final_positions,
+            )
         )
 
         style = self.config.basin.style
@@ -1647,7 +1685,9 @@ class BasinsGenericEvents:
         if style == "global":
             new_system.update_positions(supposed_final_positions, atom_idx=neighbors)
             minimized = self.manager.group_minimize_with_results(
-                config=self.config, positions=new_system.positions.copy()
+                config=self.config,
+                positions=new_system.positions.copy(),
+                types=new_system.types,
             )
             new_system.update_positions(minimized[0])
             self._remember_minimized_energy(minimized[1])
@@ -1659,7 +1699,9 @@ class BasinsGenericEvents:
             # future = self.manager.minimize_with_results(self.config, positions=new_system.positions)
             # min_pos, _ = future.result()
 
-            result = Reconstruction(self.config, self.manager).reconstruct(
+            result = Reconstruction(
+                self.config, self.manager, types=new_system.types
+            ).reconstruct(
                 supposed_initial_positions,
                 supposed_final_positions,
                 new_system.positions,
@@ -1989,6 +2031,7 @@ class BasinsGenericEvents:
                         config=self.config,
                         central_atom_idx=row["central_atom"],
                         positions=tmp_system.positions.copy(),
+                        types=tmp_system.types.copy(),
                         saddle_idx=neighbors.copy(),
                         zseed=draw_seed(self.rng),
                     )  # send copy not reference !

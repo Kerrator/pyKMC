@@ -1,11 +1,11 @@
 {
   "ruff_version": "0.17.5",
   "sizes": {
-    "pykmc_code_lines": 29138,
-    "pykmc_docstring_lines": 8975,
-    "tests_lines": 38788,
+    "pykmc_code_lines": 29168,
+    "pykmc_docstring_lines": 8985,
+    "tests_lines": 38888,
     "scripts_lines": 4243,
-    "test_functions": 945,
+    "test_functions": 946,
     "config_keys": 235
   },
   "counts": {}

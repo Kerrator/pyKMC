@@ -19,6 +19,7 @@ from mpi4py import MPI
 
 import pykmc.py_artn
 from pykmc.py_artn import RefineResult, py_artn_refine, py_artn_search
+from pykmc.atomic_environment import frozen_atom_indices
 from pykmc.basins.basin import BasinsGenericEvents, StateData
 from pykmc.config import (
     BasinConfig,
@@ -1153,7 +1154,10 @@ def test_the_basin_maps_the_event_as_refinement_does(
     config.basin = BasinConfig(style="global")
     manager = RecordingManager()
     # The state minimization leaves the positions it is given.
-    manager.group_minimize_with_results = lambda config, positions: (positions, -100.0)
+    manager.group_minimize_with_results = lambda config, positions, types=None: (
+        positions,
+        -100.0,
+    )
     rates = SimpleNamespace(
         compute=lambda requests: [Ok(SimpleNamespace(k=2.0)) for _ in requests]
     )
@@ -1212,6 +1216,102 @@ def test_the_basin_maps_the_event_as_refinement_does(
             state.positions[frozen] - POSITIONS[frozen], axis=1
         )
         assert moved_saddle.max() <= 1e-6 and moved_state.max() <= 1e-6
+
+
+@pytest.mark.parametrize(
+    ("style", "refine_style", "active_volume"),
+    [
+        ("global", "partn", False),
+        ("global/reconstruction", "py_artn", False),
+        ("global", "partn", True),
+    ],
+    ids=["global+partn", "reconstruction+py_artn", "global+partn-av"],
+)
+def test_a_basin_never_moves_an_atom_frozen_by_type(
+    monkeypatch,  # noqa: ANN001
+    style: str,
+    refine_style: str,
+    active_volume: bool,
+) -> None:
+    """With [frozen_atoms] by type, a basin state and every exit refiner leave the frozen atom where it is, and the engine can select it.
+
+    The event moves atom 0 by +0.4 A along x (+0.2 at the saddle). It would
+    move the Ni atom 1 the same way, and its stored start has the Ni 0.04 A
+    off, but Ni is frozen.
+    Gap: no ratchet entry runs a basin (issue 202).
+    """
+    monkeypatch.setattr("pykmc.basins.basin.PointSetRegistration", IdentityPSR)
+    config = _config(refine_style, active_volume)
+    config.frozen_atoms = RegionConfig(types=["Ni"])
+    config.rateconstant = None
+    config.atomicenvironment.style = "cna"
+    config.basin = BasinConfig(style=style)
+    config.reconstruction.push_fraction = 1.0  # the stand-in minimizer does not relax
+    types = ["Fe", "Ni", "Fe", "Fe", "Fe"]
+    cell = _system()
+    cell.types = types
+    initial = POSITIONS[NEIGHBORS] + [[0, 0, 0], [0, 0, 0.04], [0, 0, 0], [0, 0, 0]]
+    move = np.array([[0.4, 0, 0], [0.4, 0, 0], [0, 0, 0], [0, 0, 0]])
+    event = _event()
+    event["initial_positions"] = initial
+    event["saddle_positions"] = initial + 0.5 * move
+    event["final_positions"] = initial + move
+    event["types"] = types[:4]
+    saddle, final = POSITIONS.copy(), POSITIONS.copy()
+    saddle[0, 0] += 0.2
+    final[0, 0] += 0.4
+
+    submitted = []
+
+    def minimize(config: Any, positions: np.ndarray, types: Any = None) -> tuple:
+        submitted.append((positions.copy(), types))
+        return positions, -100.0
+
+    manager = RecordingManager()
+    manager.group_minimize_with_results = minimize
+    rates = SimpleNamespace(
+        compute=lambda requests: [Ok(SimpleNamespace(k=2.0)) for _ in requests]
+    )
+    basin = BasinsGenericEvents(
+        config, SimpleNamespace(table=pd.DataFrame([event])), set(), manager,
+        rate_constant=rates, rng=np.random.default_rng(9),
+    )  # fmt: skip
+    basin._initialize(cell)
+    neighbors = SimpleNamespace(get_neighbors=lambda kind, atom: NEIGHBORS.copy())
+    basin.states = {0: StateData(cell, environment=object(), neighbors_list=neighbors)}
+
+    state = basin.system_from_state(0, 3, 0, 0).ok_value()
+    np.testing.assert_allclose(state.positions, final, rtol=0, atol=1e-6)
+
+    basin.connectivity_table = SimpleNamespace(
+        df=pd.DataFrame(
+            [
+                dict(
+                    transient=False, state=0, state_connexion=1, event_connexion=3,
+                    central_atom=0, sym=0, dE_forward=np.nan, k_forward=np.nan,
+                )
+            ]
+        )
+    )  # fmt: skip
+    basin.states[0] = StateData(cell, environment=object(), neighbors_list=neighbors)
+    assert basin.refine_absorbing(None).is_ok()
+    (sent,) = [kw for op, kw in manager.calls if op.endswith("_refine")]
+    if "saddle_positions" in sent:  # the refiner gets the minimum and the shell
+        np.testing.assert_allclose(sent["positions"], POSITIONS, rtol=0, atol=1e-6)
+        np.testing.assert_allclose(
+            sent["saddle_positions"], saddle[NEIGHBORS], rtol=0, atol=1e-6
+        )
+    else:  # the refiner gets the cell at the saddle
+        np.testing.assert_allclose(sent["positions"], saddle, rtol=0, atol=1e-6)
+    submitted.append((sent["positions"], sent.get("types")))
+
+    # Whatever the engine is handed, it can select the Ni, and the Ni is where it was
+    assert len(submitted) >= 2
+    for positions, handed_types in submitted:
+        np.testing.assert_array_equal(
+            frozen_atom_indices(config.frozen_atoms, positions, handed_types), [1]
+        )
+        np.testing.assert_allclose(positions[1], POSITIONS[1], rtol=0, atol=1e-6)
 
 
 def test_seeds_do_not_depend_on_the_workers() -> None:
