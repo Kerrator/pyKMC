@@ -20,6 +20,7 @@ from .eventsearch.strategies.py_artn import (
     py_artn_refine_options,
 )
 from .eventsearch.strategies.dimer import _then, movable_atom_indices
+from collections import Counter
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Optional
 from . import constants
@@ -397,12 +398,87 @@ class Refinement:
                 self.config.frozen_atoms, self.system.positions, self.system.types
             )
 
-        total_refinements, supposed_ktot = self.get_total_refinements_todo(
+        total_refinements, placements = self.get_total_refinements_todo(
             df_reference_events
         )
-        k_thr = self.get_rate_thr_refine(df_reference_events, supposed_ktot)
+        k_thr = self.get_rate_thr_refine(df_reference_events, placements)
         self.loggers.info("log", "\t :=> Refining {} events".format(total_refinements))
+        self._refine_rows(
+            df_reference_events, total_energy, existing_pairs, k_thr, total_refinements
+        )
+        self._cover_rate(
+            df_reference_events, total_energy, existing_pairs, k_thr, placements
+        )
 
+    def _cover_rate(
+        self,
+        df_reference_events: pd.DataFrame,
+        total_energy: float,
+        existing_pairs: set[tuple[int, int]],
+        k_thr: float,
+        placements: np.ndarray,
+    ) -> None:
+        """Refine further events if failed placements took part of the counted rate.
+
+        The first cut counts every placement of every event. Placements that then
+        fail made the total too large and the cut too high. The cut is taken again
+        from the placements that hold, until the events left under it carry at most
+        ``1 - refine_thr`` of that rate. With an event cache only the first cut is
+        made.
+        """
+        if self.event_cache is not None or self.adaptive is not None:
+            return
+        while k_thr > 0:
+            k = df_reference_events["k"].to_numpy(dtype=float)
+            refs = df_reference_events["idx_ref"].to_numpy(dtype=int)
+            copies = np.array([len(m) for m in df_reference_events["sym_matrix"]])
+            under = k < k_thr
+            carried = Counter(int(ref) for _, ref in existing_pairs)
+            held = Counter(
+                int(res.ok_value().num_reference_event)
+                for res in self.results
+                if res.is_ok()
+            )
+            found = np.array(
+                [held[r] + carried[r] * n for r, n in zip(refs, copies, strict=True)]
+            )
+            holding = np.where(under, placements, np.minimum(found, placements))
+            cut = self.get_rate_thr_refine(df_reference_events, holding)
+            again = under & (k >= cut)
+            if not again.any():
+                return
+            redo = {int(ref) for ref in refs[again]}
+            self.results = [
+                r for r in self.results if self._reference_of(r) not in redo
+            ]
+            total = int(np.asarray(placements)[again].sum())
+            self.loggers.info(
+                "log",
+                f"\t :=> Refining {total} more events: failed placements had raised "
+                "the refine_thr cut",
+            )
+            self._refine_rows(
+                df_reference_events.loc[again], total_energy, existing_pairs, cut, total
+            )
+            k_thr = cut
+
+    @staticmethod
+    def _reference_of(result: Result[EventRefinementOutput, ErrorInfo]) -> int | None:
+        """Return the reference event a result belongs to, if it is recorded."""
+        if result.is_ok():
+            return int(result.ok_value().num_reference_event)
+        ref = (result.err_value().variables or {}).get("n_ref_event")
+        return None if ref is None else int(ref)
+
+    def _refine_rows(
+        self,
+        df_reference_events: pd.DataFrame,
+        total_energy: float,
+        existing_pairs: set[tuple[int, int]],
+        k_thr: float,
+        total_refinements: int,
+    ) -> None:
+        """Place every event of the dataframe and append the outcomes to the results."""
         all_futures = []
         future_context = {}  # mapping future -> contexte
 
@@ -1102,8 +1178,10 @@ class Refinement:
         else:
             return result_refine
 
-    def get_total_refinements_todo(self, df_reference_events: pd.DataFrame) -> int:
-        """Give the total number of refinements to do.
+    def get_total_refinements_todo(
+        self, df_reference_events: pd.DataFrame
+    ) -> tuple[int, np.ndarray]:
+        """Count the placements of the step.
 
         Parameters
         ----------
@@ -1112,42 +1190,50 @@ class Refinement:
 
         Returns
         -------
-        int
-            total number of refinements to do.
+        tuple[int, np.ndarray]
+            The number of placements, and the number of each event: atoms with its
+            environment times its symmetric copies.
 
         """
-        total = 0
-        supposed_ktot = 0
-        for _idx, dfevent in df_reference_events.iterrows():
-            ###=>Find atoms with same atomic environment as the generic event
-            n_atoms = len(
-                self.atomic_environment.get_atoms_with_id(dfevent["event_id"])
-            ) * len(dfevent["sym_matrix"])
-            total += n_atoms
-            supposed_ktot += dfevent.at["k"] * n_atoms
-        return total, supposed_ktot
+        placements = np.array(
+            [
+                len(self.atomic_environment.get_atoms_with_id(event_id)) * len(copies)
+                for event_id, copies in zip(
+                    df_reference_events["event_id"],
+                    df_reference_events["sym_matrix"],
+                    strict=True,
+                )
+            ],
+            dtype=int,
+        )
+        return int(placements.sum()), placements
 
     def get_rate_thr_refine(
-        self, df_reference_events: pd.DataFrame, supposed_ktot: float
+        self, df_reference_events: pd.DataFrame, placements: np.ndarray
     ) -> float:
         """Return the rate (ps^-1) under which reference events are not refined.
 
-        The cut is `refine_thr` times `supposed_ktot`, the total rate if every
-        reference event were applied on every atom it fits. The threshold is
-        the largest reference rate under the cut, lowered by the Boltzmann
-        factor of 0.1 eV as a margin; with no rate under the cut, it is the
-        rate of a 0.1 eV barrier with the prefactor `k0`.
+        The events are taken by decreasing rate, each counted once per placement,
+        until they carry `refine_thr` of the total. The threshold is the rate of
+        the last one, lowered by the Boltzmann factor of 0.1 eV as a margin. The
+        events under it therefore carry at most ``1 - refine_thr`` of the total.
+        It is 0 with `refine_all`, so every event is refined.
         """
         # A generic rate alone cannot qualify a directed placement. Even a
         # slow reverse must get the opportunity to refine at the live source.
-        if getattr(self.config.reconstruction, "preselect_directions", False):
+        if getattr(self.config.control, "refine_all", False) or getattr(
+            self.config.reconstruction, "preselect_directions", False
+        ):
             return 0.0
+        if len(df_reference_events) == 0:
+            return 0.0
+        k = df_reference_events["k"].to_numpy(dtype=float)
+        order = np.argsort(-k, kind="stable")
+        covered = np.cumsum((k * placements)[order])
+        target = covered[-1] * self.config.control.refine_thr
+        last = min(int(np.searchsorted(covered, target)), len(order) - 1)
         margin = math.exp(-0.1 / (constants.KB * self.config.rateconstant.T))
-        k_cut = supposed_ktot * self.config.control.refine_thr
-        mask = df_reference_events["k"] < k_cut
-        if mask.any():
-            return float(df_reference_events.loc[mask, "k"].max()) * margin
-        return self.config.rateconstant.k0 * margin
+        return float(k[order[last]]) * margin
 
     def get_successes_results(self) -> list[EventRefinementOutput]:
         """Return successful results.

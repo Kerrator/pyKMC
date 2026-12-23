@@ -10,9 +10,11 @@ All notable changes to pyKMC are listed in this file. The format follows
 
 - XYZ trajectories are written by rank zero alone. The writer no longer starts an ASE broadcast that the workers can mistake for a pyKMC message.
 - A refinement that ends in an invalid minimum is counted in `pykmc.info`. The count used a missing key and would have stopped the run.
+- `[Control] refine_thr` refines the events that carry that fraction of the total rate, as documented. Each event is counted once per placement. The rule compared single rates with the total before, so at the default 0.9999 only exits within about 0.1 eV of the fastest one were refined. Runs refine more events than before, and an input that lowered `refine_thr` to work around the old rule should return to 0.9999.
 
 ### Added
 
+- `[Control] refine_all` refines every placement whatever `refine_thr`, as a slow reference to compare a run with.
 - Event searches with the dimer method (`[EventSearch] style = dimer`) and with Python ARTn (`style = py_artn`), which can also refine events (`refine_style = py_artn`).
 - Event cache (`[EventCache]`) and a second recycling rule (`[EventRecycling] style = shell_displacement`).
 - Experimental: whole-defect volumes (`[EventSearch] defect_volume_mode`) with a scaled search budget (`search_budget = scaled`), local basins (`[Experimental] local_basins`), HTST prefactors (`[RateConstant] style = htst`) and directional selection (`[Reconstruction] preselect_directions`).

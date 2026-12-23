@@ -1057,31 +1057,35 @@ def _threshold_refinement(refine_thr: float) -> Refinement:
 
 
 @pytest.mark.parametrize(
-    ("refine_thr", "barriers", "prefactors", "k_thr", "skipped"),
+    ("refine_thr", "barriers", "prefactors", "placements", "last", "skipped"),
     [
-        # A prefactor per event: the higher barrier has the higher rate, so
-        # only the slower event is under the cut, and nothing is skipped.
-        (0.5, (0.50, 0.55), (0.1, 1000.0), _rate(0.50, prefactor=0.1) * MARGIN, 0),
-        # No rate under the cut: the rate of a 0.1 eV barrier with `k0`.
-        (1e-12, (0.50, 0.55), (K0, K0), K0 * MARGIN, 2),
-        # A constant prefactor with five rates under the cut: the largest of
-        # them (0.3 eV) sets the threshold, so the four barriers above 0.4 eV
-        # are skipped.
-        (0.5, (0.05, 0.3, 0.42, 0.55, 0.9, 1.4), (K0,) * 6, _rate(0.3) * MARGIN, 4),
-        # A tiny cut still has the slowest rate (1.4 eV) under it: that rate,
-        # 7.6e-15 /ps after the margin, not the fallback, sets the threshold.
-        (1e-12, (0.05, 0.3, 0.42, 0.55, 0.9, 1.4), (K0,) * 6, _rate(1.4) * MARGIN, 0),
-        # A cut just under the total rate has every rate under it: the fastest
-        # (0.05 eV) sets the threshold, 0.31 /ps, and the other five are skipped.
-        (0.9999, (0.05, 0.3, 0.42, 0.55, 0.9, 1.4), (K0,) * 6, _rate(0.05) * MARGIN, 5),
+        # A prefactor per event: the higher barrier has the higher rate and
+        # carries half of the total alone. The 0.50 eV event is skipped.
+        (0.5, (0.50, 0.55), (0.01, 1000.0), (1, 1), 1, 1),
+        # A lone event carries the whole rate, whatever its barrier.
+        (0.9999, (0.55,), (K0,), (1,), 0, 0),
+        # 0.23 eV rotations beside 0.098 eV hops at 500 K: 1.1 % each of eight
+        # hops. A 0.9 eV event is not worth refining.
+        (0.9999, (0.098, 0.23, 0.9), (K0,) * 3, (8, 4, 4), 1, 1),
+        # One slow event on 200 placements outweighs a fast one.
+        (0.9, (0.40, 0.55), (K0,) * 2, (1, 200), 1, 0),
+        # 0.35 eV is within the 0.1 eV margin of the last event, 0.45 eV is not.
+        (0.9, (0.30, 0.35, 0.45), (K0,) * 3, (100, 1, 1), 0, 1),
+        # The whole rate asks for every event.
+        (1.0, (0.05, 0.3, 0.5), (K0,) * 3, (1, 1, 1), 2, 0),
     ],
 )
-def test_rate_threshold_follows_the_rate_with_a_prefactor_per_event(
-    refine_thr: float, barriers: tuple, prefactors: tuple, k_thr: float, skipped: int
+def test_refined_events_carry_refine_thr_of_the_rate(
+    refine_thr: float,
+    barriers: tuple,
+    prefactors: tuple,
+    placements: tuple,
+    last: int,
+    skipped: int,
 ) -> None:
-    """The refine threshold is the largest rate under the cut times exp(-0.1 eV/kT), else `k0` times that factor.
+    """The events under the threshold carry at most `1 - refine_thr` of the rate of every placement.
 
-    Gap: every ratchet entry uses a constant prefactor.
+    Gap: a run cannot show an exit it left at its stored barrier.
     """
     table = pd.DataFrame(
         {
@@ -1089,13 +1093,70 @@ def test_rate_threshold_follows_the_rate_with_a_prefactor_per_event(
             "k": [_rate(dE, k0) for dE, k0 in zip(barriers, prefactors, strict=True)],
         }
     )
+    refinement = _threshold_refinement(refine_thr)
+    got = refinement.get_rate_thr_refine(table, np.array(placements))
 
-    got = _threshold_refinement(refine_thr).get_rate_thr_refine(
-        table, float(table["k"].sum())
+    assert got == pytest.approx(table.at[last, "k"] * MARGIN, rel=1e-12)
+    under = table["k"] < got
+    assert int(under.sum()) == skipped
+    rate = table["k"] * placements
+    assert rate[under].sum() <= (1 - refine_thr) * rate.sum() + 1e-15
+    refinement.config.control.refine_all = True
+    assert refinement.get_rate_thr_refine(table, np.array(placements)) == 0.0
+
+
+@pytest.mark.parametrize("fast_fails", [False, True])
+def test_failed_placements_do_not_hide_slower_exits(fast_fails: bool) -> None:
+    """An event whose placements all fail takes no share of the rate that `refine_thr` covers.
+
+    A 0.05 eV event on 40 atoms counts for so much that a 0.30 eV exit falls
+    under the first cut. If those placements fail, the exit must be refined and
+    must stay in the results once.
+    Gap: the examples hold no reference that fails on every atom it is tried on.
+    """
+    barriers = {1: 0.05, 2: 0.25, 3: 0.40, 4: 1.2}
+    sites = {"fast": list(range(40)), "slow": [50]}
+    table = pd.DataFrame(
+        {
+            "event_id": ["fast", "slow", "slow", "slow"],
+            "idx_ref": list(barriers),
+            "k": [_rate(dE) for dE in barriers.values()],
+            "sym_matrix": [[np.eye(3)]] * 4,
+        }
     )
+    refinement = _threshold_refinement(0.999)
+    refinement.loggers = SimpleNamespace(info=lambda *_: None)
+    refinement.atomic_environment = SimpleNamespace(get_atoms_with_id=sites.get)
+    refinement.config.frozen_atoms = None
 
-    assert got == pytest.approx(k_thr, rel=1e-12)
-    assert int((table["k"] < got).sum()) == skipped
+    def place(rows, energy, pairs, k_thr, total):
+        for _, row in rows.iterrows():
+            for atom in sites[row["event_id"]]:
+                ref = int(row["idx_ref"])
+                if ref == 1 and fast_fails:
+                    error = ErrorInfo(ErrorType.EVENT_NOT_FOUND, "no saddle")
+                    error.variables = {"n_ref_event": ref}
+                    refinement.results.append(Err(error))
+                    continue
+                out = EventRefinementOutput(
+                    central_atom_index=atom,
+                    saddle_positions=np.zeros((1, 3)),
+                    E_saddle=0.0,
+                    refined="F" if row["k"] < k_thr else "T",
+                )
+                out.num_reference_event = ref
+                refinement.results.append(Ok(out))
+
+    refinement._refine_rows = place
+    refinement.execute(table, 0.0)
+    refined = {
+        r.ok_value().num_reference_event: r.ok_value().refined
+        for r in refinement.results
+        if r.is_ok()
+    }
+    assert len(refinement.results) == 43
+    slow = "T" if fast_fails else "F"
+    assert {ref: refined[ref] for ref in (2, 3, 4)} == {2: slow, 3: slow, 4: "F"}
 
 
 def test_directed_selection_refines_a_reverse_below_the_rate_cut() -> None:
@@ -1112,7 +1173,7 @@ def test_directed_selection_refines_a_reverse_below_the_rate_cut() -> None:
             "k": [_rate(dE, k0) for dE, k0 in zip(barriers, prefactors, strict=True)],
         }
     )
-    total = float(table["k"].sum())
+    total = np.ones(3, dtype=int)
     ref = _threshold_refinement(0.5)
     assert table.at[2, "k"] < ref.get_rate_thr_refine(table, total)
     ref.config.reconstruction.preselect_directions = True
@@ -1147,7 +1208,7 @@ def _stub_refinement(outcomes: dict[int, object]) -> tuple[Refinement, list[str]
         pbc=np.array([True, True, True]),
     )
     refinement = Refinement(config, loggers, system, None, atomic_environment, None)
-    refinement.get_total_refinements_todo = lambda df: (len(df), 1.0)
+    refinement.get_total_refinements_todo = lambda df: (len(df), np.ones(len(df)))
     refinement.get_rate_thr_refine = lambda df, k: 0.0
 
     def refine_single(at_idx, dfevent, total_energy, future_context, k_thr):

@@ -121,7 +121,16 @@ class ControlConfig(BaseModel):
 
     refine_thr: Optional[float] = Field(
         default=0.9999,
-        description="Event constributing to this percent of ktot are refined.",
+        description="Fraction of the total rate to refine. The reference events are taken by "
+        "decreasing rate, counting every placement, until they carry this fraction. Those "
+        "events, and any within 0.1 eV above the last one, are refined on the current "
+        "configuration. The others keep the barrier of the reference event.",
+    )
+
+    refine_all: bool = Field(
+        default=False,
+        description="Refine every placement of every event, whatever refine_thr. Slow. It is "
+        "the reference to compare a refine_thr run with.",
     )
 
     basin: Optional[bool] = Field(default=False, description="Basin mode")

@@ -149,7 +149,7 @@ def _reference_events() -> pd.DataFrame:
                 "sym_matrix": [np.eye(3)],
                 "sym_perm": [np.arange(len(_MIN))],
                 "energy_barrier": _BARRIER,
-                # the rate of the barrier at k_pref: below the refinement threshold
+                # the rate of the barrier at k_pref
                 "k": 10.0 * np.exp(-_BARRIER / (constants.KB * 300.0)),
                 "k_pref": 10.0,
             }
@@ -193,6 +193,7 @@ def test_carried_row_is_reconstructed_on_its_own_atoms(
         atomic_environment,
         Mock(),
     )
+    refinement.get_rate_thr_refine = lambda *_: np.inf  # keep the stored saddle
     refinement.execute(_reference_events(), _TOTAL_ENERGY)
     kmc = KMC(config)
     kmc.system = system
