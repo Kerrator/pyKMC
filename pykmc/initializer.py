@@ -104,6 +104,41 @@ class Initializer:
             self.kmc.config.control.initial_config,
             elements=_elements_from_pair_coeff(pair_coeff),
         )
+        self.check_open_axes()
+
+    def check_open_axes(self) -> None:
+        """Refuse a basin run in a cell with an open axis; warn once without basins.
+
+        Basin states are built and compared as if every axis were periodic
+        (issue 201), so a basin run in such a cell stops here, before an engine
+        starts. Without basins the run goes on with one warning: neighbour
+        lists and stored events treat the open axis as periodic too.
+        """
+        open_axes = [
+            name
+            for name, periodic in zip("xyz", self.kmc.system.pbc, strict=True)
+            if not periodic
+        ]
+        if not open_axes:
+            return
+        axes = ", ".join(open_axes)
+        if self.kmc.config.control.basin:
+            raise ValueError(
+                f"[Control] basin = True is not supported in a cell with an open "
+                f"axis ({axes}), until issue 201 is fixed. Basin states are built "
+                "and compared as if every axis were periodic, so an atom can be "
+                "moved through the open face or two states merged across it. Set "
+                "basin = False, or declare the axis periodic in the initial "
+                "configuration and leave a vacuum gap larger than the cutoffs. See "
+                "docs/known_issues.md."
+            )
+        self.kmc.loggers.warning(
+            "log",
+            f"The cell has an open axis ({axes}). Neighbour lists and stored "
+            "events still treat it as periodic, so atoms on opposite faces can "
+            "pair. Keep the vacuum gap larger than [AtomicEnvironment] rnei and "
+            "rcut and any active-volume radius. See docs/known_issues.md.",
+        )
 
     def initialize_engine(self) -> None:
         """Start and initialize the engine workers (local and group)."""

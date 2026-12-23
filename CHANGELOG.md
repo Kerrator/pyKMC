@@ -44,6 +44,7 @@ The same input and seed can take another path than in 1.0.0.
 - pARTn refinement retries start from a fresh pARTn state.
 - Active-volume pARTn refinement relaxes the reference minimum first, and frozen atoms keep their current positions in refinement.
 - A step ends the run on a non-positive or non-finite total rate or a non-finite wait.
+- A run with `[Control] basin = True` stops when it reads an initial configuration whose cell has an open axis (issue 201, see the known issues). Without basins, a cell with an open axis is read with one warning: neighbour lists and stored events treat the open axis as periodic. A LAMMPS text dump without boundary flags is read as open; a periodic dump needs `pp pp pp`.
 - Basins: with the bisection solver, the exit state is drawn from the flux into each exit at the exit time.
 - Basins: `[frozen_atoms]` selected by type works in both basin styles. The first reconstruction push now targets each frozen shell atom's current position.
 - Basins without `[Experimental] local_basins` log a warning when several exit rows share one pair of states (see the known issues).

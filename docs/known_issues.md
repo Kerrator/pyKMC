@@ -64,9 +64,9 @@ These three cases require `[Control] basin = True` and actual entry into a basin
 
 **Defaults — no.** The minimizer can recompute frozen membership after the shell centre moves. In a test using `[Basin] style = global` and a shell around atom 0 with radii 1.0 and 1.3 Å, the number of frozen atoms fell from three to zero. The state retained a 0.020 Å displacement from a stand-in minimizer. [#199](https://github.com/Kerrator/ai-workflow-engineering/issues/199)
 
-### State construction can wrap an open axis
+### Basins are refused in a cell with an open axis
 
-**Defaults — no.** With `defect_volume_mode = off`, the basin assumes periodicity on all axes when constructing a state or preparing an exit refinement. Neighbour clouds used for registration are still unwrapped as if every axis were periodic. In a 10 Å slab with an open z axis, the frozen atom at index 1 moved from near z = 10 Å to z = 0 Å even with an identity minimizer. [#201](https://github.com/Kerrator/ai-workflow-engineering/issues/201)
+**Defaults — no.** Unlike the other cases in this section, this one needs no entry into a basin: a run with `[Control] basin = True` stops when it reads an initial configuration whose cell has an open axis, before an engine starts, with a message that names the axis. The reason: the basin builds and compares its states as if every axis were periodic, so an atom near an open face could be wrapped across the cell (in a 10 Å slab with an open z axis, an atom near z = 10 Å moved to z = 0 Å even with an identity minimizer), and two states that differ only across the open face could be merged. To run basins on a slab, declare the axis periodic and leave a vacuum gap larger than the cutoffs. A LAMMPS text dump whose box line has no boundary flags is read as open on every axis; a periodic dump needs `pp pp pp` there. Without basins, a cell with an open axis is read with one warning: neighbour lists and stored events treat the open axis as periodic too, so atoms on opposite faces can pair unless the vacuum gap stays larger than `[AtomicEnvironment] rnei`, `rcut` and any active-volume radius. Nothing checks that gap, and an atom outside the box along the open axis still stops the run. [#201](https://github.com/Kerrator/ai-workflow-engineering/issues/201)
 
 ## pARTn and Python ARTn
 
