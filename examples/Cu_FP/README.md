@@ -56,7 +56,8 @@ python scripts/prepare_cu_pair.py runs/500K-001 --initial start.xyz \
 - More workers (`--sessions`) are the simplest speed-up. Keep the number fixed within a set.
 - `--sia-data cell.lmp --vacancy-seed 17` deletes one atom of a relaxed interstitial cell instead.
 - **Prepare every input again with this script.** Do not reuse old inputs, catalogues or
-  `refine_thr` values. `refine_thr` now refines the exits that carry 99.99 % of the rate.
+  `refine_thr` values. `refine_thr` is now a share of the summed rate: at most 0.01 % of the
+  final list may be left at stored barriers. It cannot count exits that were never found.
 
 **Before each temperature,** measure the hop barrier and rate of a lone interstitial with the same
 settings. The volume formula needs them.

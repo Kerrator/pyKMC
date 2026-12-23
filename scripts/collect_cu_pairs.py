@@ -105,7 +105,7 @@ def number(value, name, *, positive=False):
 
 
 def agree(actual, expected, name):
-    if not math.isclose(number(actual, name), expected, rel_tol=1e-7):
+    if not math.isclose(number(actual, name), expected, rel_tol=1e-7, abs_tol=1e-300):
         raise ValueError(f"{name}: got {actual}, expected {expected}")
 
 
@@ -190,6 +190,11 @@ def review_step(step, run):
     total = step["total_rate_ps_inv"]
     unplaced = number(placed["unplaced_rate_ps_inv"], "unplaced rate")
     unrefined = number(placed["unrefined_rate_ps_inv"], "unrefined rate")
+    stored = (c["rate_ps_inv"] for c in step["candidates"] if c["refined"] == "F")
+    if not step["rejected"]:  # else the list changed again after the count
+        agree(unrefined, math.fsum(stored), "unrefined rate")
+        if unplaced + unrefined > (1 - run["refine_thr"]) * total * (1 + 1e-7):
+            raise ValueError("less than refine_thr of the rate was refined")
     warned = 0.0
     for warning in audit["warnings"]:
         rate = number(warning["rate_ps_inv"], "warned rate")

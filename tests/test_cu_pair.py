@@ -12,6 +12,7 @@ from ase.build import bulk
 from pykmc.config import Config
 from pykmc.cu_pair import FCC, CuPairRun, Draw
 from pykmc.event_table import ActiveEventTable
+from pykmc.kmc import KMC
 from pykmc.result import (
     Err,
     ErrorInfo,
@@ -234,7 +235,10 @@ def test_a_draw_records_what_was_not_placed():
         get_total_refinements_todo=lambda _: (14, np.array([8, 6])),
     )
     left_out = [dict(reference=4, atom=8, added=True, reason="returns")]
-    run.note_placements(refinement, subset, SimpleNamespace(left_out=left_out))
+    drawn = table(energy_barrier=[0.1, 0.4, 0.4], k=[0.1, 0.001, 0.001], refined=["T", "F", "F"])  # fmt: skip
+    run.note_placements(
+        refinement, subset, SimpleNamespace(left_out=left_out, table=drawn)
+    )
     run.review = dict(distant=False, flagged=False)
     rows = table(energy_barrier=[0.1])
     x = cell.positions
@@ -247,6 +251,41 @@ def test_a_draw_records_what_was_not_placed():
     assert placements["unrefined_rate_ps_inv"] == pytest.approx(0.002)
     assert placements["unplaced_rate_ps_inv"] == pytest.approx(0.004)
     assert run.data["failed_placements"] == 4
+
+
+def test_the_final_list_decides_how_much_is_refined():
+    """An exit that refines to a slow one leaves the stored exits with more than `refine_thr` allows.
+
+    The slower event is then refined too, and the list keeps each exit once.
+    Gap: the cut is taken from stored rates, and no example has an exit that slows down.
+    """
+    run = CuPairRun(config(), pair()[0])
+    subset = pd.DataFrame(dict(idx_ref=[1, 2, 3], event_id=["a", "b", "c"], k=[1.0, 5e-5, 1e-9], energy_barrier=[0.1, 0.5, 1.0], sym_matrix=[[0]] * 3, sym_native=[1] * 3))  # fmt: skip
+    live = {1: 0.001, 2: 4e-5, 3: 1e-9}
+    refinement = SimpleNamespace(
+        failures=[],
+        k_thr=1e-3,
+        atomic_environment=SimpleNamespace(get_atoms_with_id=lambda _: [7]),
+        get_total_refinements_todo=lambda rows: (len(rows), np.ones(len(rows))),
+    )
+
+    def rows():
+        refined = ["T" if k >= refinement.k_thr else "F" for k in subset.k]
+        rates = [live[r] if f == "T" else k for r, k, f in zip(subset.idx_ref, subset.k, refined, strict=True)]  # fmt: skip
+        return table(energy_barrier=[0.1] * 3, num_reference_event=[1, 2, 3], k=rates, refined=refined)  # fmt: skip
+
+    kmc = KMC.__new__(KMC)
+    kmc.cu_pair, kmc.total_energy = run, 0.0
+    kmc.active_table = ActiveEventTable(SimpleNamespace(), None)
+    kmc.active_table.table = rows()
+    refinement.get_successes_results = rows
+    refinement.lower_cut = lambda _s, _e, cut: setattr(refinement, "k_thr", cut)
+    kmc.add_active_events = lambda new: setattr(kmc.active_table, "table", new)
+    kmc._deduplicate = lambda _: None
+    kmc._settle_cu_pair(refinement, subset)
+    assert refinement.k_thr == 5e-5
+    assert list(kmc.active_table.table.refined) == ["T", "T", "F"]
+    assert run.placements["unrefined_rate_ps_inv"] == pytest.approx(1e-9)
 
 
 def test_the_script_defaults_are_the_checked_settings():

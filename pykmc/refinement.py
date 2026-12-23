@@ -470,21 +470,35 @@ class Refinement:
             again = under & (k >= cut)
             if not again.any():
                 return
-            redo = {int(ref) for ref in refs[again]}
-            self.results = [
-                r for r in self.results if self._reference_of(r) not in redo
-            ]
-            self.failures = [f for f in self.failures if f["reference"] not in redo]
-            total = int(np.asarray(placements)[again].sum())
-            self.loggers.info(
-                "log",
-                f"\t :=> Refining {total} more events: failed placements had raised "
-                "the refine_thr cut",
-            )
-            self._refine_rows(
-                df_reference_events.loc[again], total_energy, existing_pairs, cut, total
-            )
-            k_thr = self.k_thr = cut
+            self.lower_cut(df_reference_events, total_energy, cut, existing_pairs)
+            k_thr = cut
+
+    def lower_cut(
+        self,
+        df_reference_events: pd.DataFrame,
+        total_energy: float,
+        cut: float,
+        existing_pairs: set[tuple[int, int]] | None = None,
+    ) -> None:
+        """Refine the events from the rate ``cut`` up to the last cut as well.
+
+        Their stored outcomes are replaced, and ``cut`` becomes the last cut.
+        """
+        k = df_reference_events["k"].to_numpy(dtype=float)
+        refs = df_reference_events["idx_ref"].to_numpy(dtype=int)
+        again = (k < self.k_thr) & (k >= cut)
+        redo = {int(ref) for ref in refs[again]}
+        self.results = [r for r in self.results if self._reference_of(r) not in redo]
+        self.failures = [f for f in self.failures if f["reference"] not in redo]
+        rows = df_reference_events.loc[again]
+        total, _ = self.get_total_refinements_todo(rows)
+        self.loggers.info(
+            "log",
+            f"\t :=> Refining {total} more events: the rate that holds is lower "
+            "than the refine_thr cut assumed",
+        )
+        self.k_thr = cut
+        self._refine_rows(rows, total_energy, existing_pairs or set(), cut, total)
 
     def _copies(self, dfevent: pd.Series) -> int:
         """Return how many copies of an event may be placed on one atom."""

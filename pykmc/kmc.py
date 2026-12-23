@@ -391,9 +391,7 @@ class KMC:
             else:
                 self._deduplicate(active_table)
                 if self.cu_pair is not None:
-                    self.cu_pair.note_placements(
-                        refinement, subset_reference_event_table, active_table
-                    )
+                    self._settle_cu_pair(refinement, subset_reference_event_table)
                 decision = self.reconstruction(active_table)
 
             # == Update System ==
@@ -1045,6 +1043,19 @@ class KMC:
                 len(active_table.table)
             ),
         )
+
+    def _settle_cu_pair(self, refinement: Refinement, subset: pd.DataFrame) -> None:
+        """Refine further until the final list of a Cu pair meets ``refine_thr``."""
+        run, active = self.cu_pair, self.active_table
+        assert run is not None and active is not None
+        while (cut := run.further_cut(refinement, subset, active)) is not None:
+            refinement.lower_cut(subset, self.total_energy, cut)
+            active.table = active.table.iloc[0:0].drop(
+                columns=["added", "checked"], errors="ignore"
+            )
+            self.add_active_events(refinement.get_successes_results())
+            self._deduplicate(active)
+        run.note_placements(refinement, subset, active)
 
     def execute_refinements(
         self,

@@ -76,7 +76,12 @@ comparison never uses the destination alone.
 | `left_out` | Added symmetry copies dropped by their check, and stored placements they replaced |
 | `refine_cut_ps_inv` | Rate under which no event was refined |
 | `unplaced_rate_ps_inv` | Stored rate of the added copies under that cut. They are missing from the draw |
-| `unrefined_rate_ps_inv` | Stored rate of the other copies under the cut. They are in the draw at their stored barrier |
+| `unrefined_rate_ps_inv` | Summed rate of the unrefined candidates of the final list. They are in the draw at their stored barrier |
+
+The first cut comes from stored rates. Once the list is refined and its repeats are gone, the two
+rates above are compared with its total. If they exceed `1 - refine_thr` of it, slower events are
+refined as well, until they do not. This bounds what was found and left unrefined. It says nothing
+about exits that no search found, or whose placement failed.
 
 A failed placement is either an event that does not apply at that atom, or an exit that was lost.
 The record cannot tell which. A stored capture event is tried at every distant interstitial with the

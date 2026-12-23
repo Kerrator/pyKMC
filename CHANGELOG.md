@@ -20,6 +20,7 @@ All notable changes to pyKMC are listed in this file. The format follows
 - Experimental `[pARTn] fire_mode = next_displ` steps pARTn's own FIRE with LAMMPS forces, for searches and refinements. It refuses movable atoms of different masses.
 - `[Control] cu_pair_run_id` records and audits a run of one Frenkel pair in fcc Cu, including the placements that failed. `scripts/prepare_cu_pair.py` prepares a run and `scripts/collect_cu_pairs.py` audits and tabulates a campaign ([guide](examples/Cu_FP/README.md), [checks and files](docs/cu_frenkel_pairs.md)).
 - `[Control] cu_unique_fast` removes verified copies of one path from such a run before the draw. Experimental `cu_unique_all` extends this to copies that both hold near the vacancy.
+- Such a run refines further events if the final list, after its refinement and its duplicate checks, still leaves more than `1 - refine_thr` of its rate unrefined.
 - Such a run warns if the last hop cannot be undone, and if slower exits fail near the vacancy.
 - `scripts/prepare_cu_pair.py --refine-attempts` sets the tries per refinement. The default stays five.
 - `scripts/prepare_cu_pair.py --skin` sets the neighbour skin of a run, or `default` for LAMMPS's own. The prepared value stays 0.5 Å.

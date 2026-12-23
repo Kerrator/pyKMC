@@ -47,19 +47,20 @@ def records(run_id=1, status="recombined", temperature=400.0, k0=1.0):
     fast = rate(BARRIER, temperature, k0)
     chosen = dict(atom=11, reference=8, rate_ps_inv=fast, barrier_eV=BARRIER, refined="T")  # fmt: skip
     slow = dict(chosen, atom=9, reference=7, barrier_eV=SLOW, rate_ps_inv=rate(SLOW, temperature, k0))  # fmt: skip
+    rest = dict(slow, barrier_eV=0.7, rate_ps_inv=rate(0.7, temperature, k0), refined="F")  # fmt: skip
     step = dict(
         step=1,
         dt_ps=3.0,
         time_s=3e-12,
         selected=1,
-        total_rate_ps_inv=fast + slow["rate_ps_inv"],
-        candidates=[slow, chosen],
+        total_rate_ps_inv=fast + slow["rate_ps_inv"] + rest["rate_ps_inv"],
+        candidates=[slow, chosen, rest],
         audit=dict(distant=True, flagged=False, filters=[], warnings=[]),
         rejected=[],
         placements=dict(
             failed=[dict(reference=5, atom=3, copies=4)],
             unplaced_rate_ps_inv=0.0,
-            unrefined_rate_ps_inv=slow["rate_ps_inv"],
+            unrefined_rate_ps_inv=rest["rate_ps_inv"],
         ),
         **chosen,
     )
@@ -120,6 +121,8 @@ def test_an_estimate_needs_every_run_closed_and_unflagged(tmp_path):
         ("step", "total_rate_ps_inv", 1.0),
         ("candidate", "barrier_eV", 0.3),
         ("candidate", "refined", "C"),
+        ("candidate", "refined", "F"),
+        ("placements", "unplaced_rate_ps_inv", 0.01),
         ("audit", "rotations", {"flagged": True}),
         ("audit", "flagged", True),
         ("audit", "warnings", [dict(kind="slow_exit_not_placed", rate_ps_inv=0.1)]),
@@ -137,7 +140,7 @@ def test_a_record_that_contradicts_itself_is_refused(tmp_path, where, key, value
     """
     run, step = records()
     assert collector.read_run(write(tmp_path / "run", run, step))
-    target = dict(run=run, step=step, audit=step["audit"], candidate=step["candidates"][0])  # fmt: skip
+    target = dict(run=run, step=step, audit=step["audit"], placements=step["placements"], candidate=step["candidates"][0])  # fmt: skip
     target[where][key] = value
     with pytest.raises(ValueError):
         collector.read_run(write(tmp_path / "run", run, step))

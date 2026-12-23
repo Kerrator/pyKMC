@@ -245,7 +245,7 @@ class CuPairRun:
     def note_placements(
         self, refinement: Refinement, subset: pd.DataFrame, active: ActiveEventTable
     ) -> None:
-        """Record which placements gave no candidate, and the rate that was not placed.
+        """Record which placements gave no candidate, and the rate that was not refined.
 
         A failure is an event that does not apply at the site, or an exit that was
         lost. The record cannot tell them apart.
@@ -259,6 +259,24 @@ class CuPairRun:
             )
             for failure in refinement.failures
         ]
+        unplaced, unrefined = self._not_refined(refinement, subset, active)
+        self.placements = dict(
+            refine_cut_ps_inv=refinement.k_thr,
+            unplaced_rate_ps_inv=unplaced,
+            unrefined_rate_ps_inv=unrefined,
+            failed=failed,
+            left_out=list(active.left_out),
+        )
+
+    @staticmethod
+    def _not_refined(
+        refinement: Refinement, subset: pd.DataFrame, active: ActiveEventTable
+    ) -> tuple[float, float]:
+        """Return the rate under the cut that the draw misses, and that it holds.
+
+        The first is the stored rate of the added copies that were not placed. The
+        second is summed over the unrefined rows of the list as it stands.
+        """
         _, everything = refinement.get_total_refinements_todo(subset)
         native = [
             len(refinement.atomic_environment.get_atoms_with_id(row["event_id"]))
@@ -266,16 +284,26 @@ class CuPairRun:
             for _, row in subset.iterrows()
         ]
         k = subset["k"].to_numpy(dtype=float)
-        under = k < refinement.k_thr
-        self.placements = dict(
-            refine_cut_ps_inv=refinement.k_thr,
-            # Added copies of the events under the cut: not in the draw
-            unplaced_rate_ps_inv=float((k * (everything - native))[under].sum()),
-            # Their other copies: in the draw at the stored barrier
-            unrefined_rate_ps_inv=float((k * native)[under].sum()),
-            failed=failed,
-            left_out=list(active.left_out),
-        )
+        unplaced = (k * (everything - native))[k < refinement.k_thr].sum()
+        rows = active.table
+        return float(unplaced), float(rows.k[rows.refined != "T"].sum())
+
+    def further_cut(
+        self, refinement: Refinement, subset: pd.DataFrame, active: ActiveEventTable
+    ) -> float | None:
+        """Return a lower refinement cut if too much of the list is not refined.
+
+        The first cut is taken from stored rates. The list can carry less once its
+        events are refined and its repeats are gone, so the rest weighs more. The
+        new cut leaves at most ``1 - refine_thr`` of the present list under it.
+        """
+        allowed = (1 - self.data["refine_thr"]) * float(active.table.k.sum())
+        if sum(self._not_refined(refinement, subset, active)) <= allowed:
+            return None
+        k = subset["k"].to_numpy(dtype=float)
+        weight = k * refinement.get_total_refinements_todo(subset)[1]
+        under = np.unique(k[k < refinement.k_thr])[::-1]
+        return next(float(cut) for cut in under if weight[k < cut].sum() <= allowed)
 
     def _is_distant(self, environments: int) -> bool:
         """Whether the two defects are far enough apart for eight free translations."""
