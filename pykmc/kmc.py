@@ -1662,7 +1662,8 @@ class KMC:
             with Trajectory(path, "a") as traj:
                 traj.write(atoms)
         else:
-            write(path, atoms, append=True)
+            # Only rank zero calls this writer. Workers are in the engine loop.
+            write(path, atoms, append=True, parallel=False)
 
     def _save(self) -> None:
         """Save the reference event table and the list of visited environments."""

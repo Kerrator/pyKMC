@@ -6,6 +6,10 @@ All notable changes to pyKMC are listed in this file. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- XYZ trajectories are written by rank zero alone. The writer no longer starts an ASE broadcast that the workers can mistake for a pyKMC message.
+
 ### Added
 
 - Event searches with the dimer method (`[EventSearch] style = dimer`) and with Python ARTn (`style = py_artn`), which can also refine events (`refine_style = py_artn`).
