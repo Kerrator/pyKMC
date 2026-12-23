@@ -10,14 +10,15 @@ with an independent method yet.
 ## 1. Install on Linux
 
 You need git, CMake 3.20 or later, GCC with gfortran, an MPI with its compiler wrappers, BLAS and
-LAPACK, and Python 3.10 or later with its headers. Use one MPI for everything. Run these commands in
-one shell. Change only the first line.
+LAPACK, and Python 3.10 to 3.13 with its headers. The pinned pydantic does not install on 3.14. Use one
+MPI for everything. Run these commands in one shell. Change only the first two lines.
 
 ```bash
 export CU_ROOT="$HOME/cu-fp"
+PYTHON=python3                         # one from 3.10 to 3.13
 export CC=mpicc
 mkdir -p "$CU_ROOT" && cd "$CU_ROOT"
-python3 -m venv env
+"$PYTHON" -m venv env
 source "$CU_ROOT/env/bin/activate"
 
 # pyKMC, this branch
@@ -138,8 +139,9 @@ seeds, and the list of every planned start.
 
 - An atom that crosses the 9 Å shell can hide the way back of a hop. The run then stops as
   `unresolved`. There is no cure yet.
-- An on-site rotation can count once or twice, because its saddle is nearly flat. The record names each
-  case (`audit.close_saddles`, `audit.merged`). At 500 K one such row carries about 0.5 % of the rate.
+- An on-site rotation can count more than once, because its saddle is nearly flat. The record names each
+  case (`audit.close_saddles`, `audit.merged`). At 500 K the extra rows carried up to 4 % of the rate.
+  They do not change the rates of the hops and captures.
 - A distant interstitial and one with the vacancy just outside its 9 Å shell share a label. Capture
   events are therefore tried, and fail, at distant sites. A capture could also be missed because the
   label was searched before.

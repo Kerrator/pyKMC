@@ -97,8 +97,9 @@ Refinements of one rotation stop 0.1 to 0.3 Å apart. In the states examined, so
 one saddle, some were two with a ridge of about 2 meV between them, and some lay on a stretch where
 0.1 Å changes the energy by 0.01 meV, so that the count has no sharp answer. Verified rows of this kind
 stay in the list and are named in `audit.close_saddles`. The engine merges others before (`audit.merged`),
-so a rotation can count once or twice. At 500 K each row carries about 0.5 % of the rate. They turn the
-interstitial on its site and do not move it.
+so a rotation can count once or several times. At 500 K each row carries about 0.5 % of the rate, and
+one saved list held eight extra rows, 4 % together. They turn the interstitial on its site and do not
+move it, so they leave the rates of the hops and captures as they are.
 
 ## Placements that failed
 
