@@ -58,6 +58,7 @@ Nickel has weak elastic effects and is the simplest case.
 
 Stronger elastic effects than nickel.
 
+- [`Cu_FP`](Cu_FP/README.md): one vacancy and one interstitial in 8,788 sites, followed to recombination. A script prepares its input.
 - `Cu_fcc_2047at_monovacancy`: one vacancy.
 - `Cu_fcc_2049at_sia`: one self-interstitial.
 - `tests/regression/Cu_fcc_sia`: vacancy-SIA recombination.

@@ -1,7 +1,8 @@
 # Cu Frenkel Pairs
 
 This page describes the record of a run of one vacancy and one interstitial in fcc Cu, the checks
-behind it and its file formats.
+behind it and its file formats. The commands are in the
+guide of the example, `examples/Cu_FP/README.md`.
 
 `[Control] cu_pair_run_id` switches the record on. It reads the run and changes no rate, no draw
 and no clock. Only the removal of repeated paths, described below, changes the list. The cell must be a cubic, periodic fcc Cu cell with an ideal site at the origin and

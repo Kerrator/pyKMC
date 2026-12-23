@@ -42,6 +42,8 @@ pykmc.*
 examples/**
 !examples/**/
 !examples/README.md
+!examples/Cu_FP/README.md
+!examples/Cu_FP/check_stack.py
 !examples/compare_outputs.py
 !examples/*/input.in.template
 !examples/*/initial_config.xyz

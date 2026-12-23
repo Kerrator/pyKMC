@@ -21,8 +21,15 @@ from pykmc import Config
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 # pyKMC 1.0 moved five older systems here; examples/README.md still lists them.
 REGRESSION = Path(__file__).resolve().parent / "regression"
+# scripts/prepare_cu_pair.py writes the input and the start of this one.
+PREPARED = EXAMPLES / "Cu_FP"
 EXAMPLE_DIRS = sorted(
-    (p for root in (EXAMPLES, REGRESSION) for p in root.glob("*") if p.is_dir()),
+    (
+        p
+        for root in (EXAMPLES, REGRESSION)
+        for p in root.glob("*")
+        if p.is_dir() and p != PREPARED
+    ),
     key=lambda p: p.name,
 )
 REFERENCE_DIRS = [
@@ -204,3 +211,13 @@ def test_reference_run_matches_input(
         f"expected_outputs/ of {example.name} was not made with the shipped input: "
         f"{stale}"
     )
+
+
+def test_a_prepared_cu_input_has_no_ignored_key(tmp_path: Path) -> None:
+    """The parser reads every key that the Cu preparation script writes."""
+    from scripts.prepare_cu_pair import main
+
+    options = "--demo far --temperature 500 --k0 1 --seed 1 --run-id 0"
+    main([str(tmp_path / "run"), *options.split()])
+    assert _ignored_entries(tmp_path / "run" / "input.in", tmp_path) == []
+    assert (PREPARED / "README.md").is_file()
