@@ -31,8 +31,10 @@ def make_input(args: argparse.Namespace) -> str:
             raise ValueError(f"{name} must be finite and positive")
     if not 0 < args.refine_thr <= 1:
         raise ValueError("use 0 < --refine-thr <= 1")
-    if min(args.steps, args.sessions, args.searches) < 1:
-        raise ValueError("--steps, --sessions and --searches must be positive")
+    if min(args.steps, args.sessions, args.searches, args.refine_attempts) < 1:
+        raise ValueError(
+            "--steps, --sessions, --searches and --refine-attempts must be positive"
+        )
     if args.run_id < 0 or not 1 <= args.seed < 2**32:
         raise ValueError("--run-id must be >= 0 and --seed between 1 and 2^32 - 1")
     if (args.check_rotations or args.unique_fast) and not args.check_paths:
@@ -85,6 +87,7 @@ r_forc_thr = 0.001
 lanczos_min_size = 20
 lanczos_max_size = 40
 nnewchance = 2
+r_max_attempts = {args.refine_attempts}
 
 [RateConstant]
 style = constant
@@ -223,6 +226,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["fire/artn", "fire", "next_displ"],
         default="fire/artn",
         help="pARTn driver (fire/artn). next_displ is experimental",
+    )
+    add(
+        "--refine-attempts",
+        type=int,
+        default=5,
+        help="tries per refinement (5). 1 is faster, and not yet checked with fire/artn",
     )
     add("--refine-thr", type=float, default=0.9999, help="rate to refine (0.9999)")
     add(

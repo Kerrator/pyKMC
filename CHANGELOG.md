@@ -21,6 +21,7 @@ All notable changes to pyKMC are listed in this file. The format follows
 - `[Control] cu_pair_run_id` records and audits a run of one Frenkel pair in fcc Cu, including the placements that failed. `scripts/prepare_cu_pair.py` prepares a run and `scripts/collect_cu_pairs.py` audits and tabulates a campaign ([Cu Frenkel pairs](docs/cu_frenkel_pairs.md)).
 - `[Control] cu_unique_fast` removes verified copies of one path from such a run before the draw. Experimental `cu_unique_all` extends this to copies that both hold near the vacancy.
 - Such a run warns if the last hop cannot be undone, and if slower exits fail near the vacancy.
+- `scripts/prepare_cu_pair.py --refine-attempts` sets the tries per refinement. The default stays five.
 - Event searches with the dimer method (`[EventSearch] style = dimer`) and with Python ARTn (`style = py_artn`), which can also refine events (`refine_style = py_artn`).
 - Event cache (`[EventCache]`) and a second recycling rule (`[EventRecycling] style = shell_displacement`).
 - Experimental: whole-defect volumes (`[EventSearch] defect_volume_mode`) with a scaled search budget (`search_budget = scaled`), local basins (`[Experimental] local_basins`), HTST prefactors (`[RateConstant] style = htst`) and directional selection (`[Reconstruction] preselect_directions`).

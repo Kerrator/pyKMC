@@ -81,6 +81,11 @@ A failed placement is either an event that does not apply at that atom, or an ex
 The record cannot tell which. A stored capture event is tried at every distant interstitial with the
 same 9 Å environment and fails there, so a steady number of failures is normal.
 
+pARTn tries a refinement up to five times, each with a new seed. `--refine-attempts 1` stops after
+the first try, which shortens every step that has failed placements. It is safe only if a later try
+never rescues an exit. That has not been checked with the default driver, nor within 7.5 Å of the
+vacancy, so five stays the default. Runs with a different number are not pooled.
+
 To test what the cut leaves out, prepare the same start twice, with and without `--refine-all`. That
 option refines every placement and places every added copy. Compare the candidates of the same step.
 

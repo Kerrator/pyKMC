@@ -261,8 +261,12 @@ def test_the_script_defaults_are_the_checked_settings():
     assert cfg.control.refine_thr == pytest.approx(0.9999)
     assert (cfg.partn.fire_mode, cfg.partn.neighbor_skin) == ("fire/artn", 0.5)
     assert (cfg.rateconstant.k0, cfg.rateconstant.T) == (1.25, 500.0)
+    assert cfg.partn.r_max_attempts == 5
     assert config("--refine-all", "--driver", "next_displ").control.refine_all
-    for bad in (["--refine-thr", "0"], ["--k0", "nan"], ["--no-check-paths"], ["--seed", "0"], ["--unique-all", "--no-unique-fast"]):  # fmt: skip
+    once = config("--refine-attempts", "1")
+    assert once.partn.r_max_attempts == 1
+    assert CuPairRun(once, pair()[0]).data["refine_attempts"] == 1
+    for bad in (["--refine-attempts", "0"], ["--refine-thr", "0"], ["--k0", "nan"], ["--no-check-paths"], ["--seed", "0"], ["--unique-all", "--no-unique-fast"]):  # fmt: skip
         with pytest.raises(ValueError):
             config(*bad)
     text = Path("input.in").read_text()
