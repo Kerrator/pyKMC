@@ -77,6 +77,9 @@ most 1 meV. The row with the lowest event number, then atom, is kept whatever it
 | `cu_unique_fast` | Distant pair, more than eight rows under 0.16 eV | Every row must be refined and valid, all eight directions present, and every pair within a direction a copy. Otherwise nothing is removed |
 | `cu_unique_all` | Any state, all checked rows | One row is kept of each set in which every pair is a copy. Without this key, such a set flags the list |
 
+A prepared input sets both keys. A grown catalogue often holds several events for one hop, and at
+less than 18 Å only `cu_unique_all` removes the copies.
+
 Two copies of a translation or a capture can stop up to about 0.01 Å apart at the force limit of a
 refinement. If two rows under 0.16 eV reach one product through saddles 0.01 to 0.4 Å apart, both are
 refined further and compared again.

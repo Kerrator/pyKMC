@@ -51,10 +51,11 @@ def make_input(args: argparse.Namespace) -> str:
         raise ValueError("--run-id must be >= 0 and --seed between 1 and 2^32 - 1")
     if (args.check_rotations or args.unique_fast) and not args.check_paths:
         raise ValueError(
-            "--no-check-paths needs --no-check-rotations and --no-unique-fast"
+            "--no-check-paths needs --no-check-rotations, --no-unique-fast and "
+            "--no-unique-all"
         )
     if args.unique_all and not args.unique_fast:
-        raise ValueError("--unique-all needs --unique-fast")
+        raise ValueError("--no-unique-fast needs --no-unique-all")
     skin_line = "" if args.skin is None else f"neighbor_skin = {args.skin}\n"
     return f"""[Control]
 initial_config = ./initial_config.xyz
@@ -260,11 +261,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add("--check-paths", action=flag, default=True, help="audit every fast exit (on)")
     add("--check-rotations", action=flag, default=True, help="audit far rotations (on)")
-    add("--unique-fast", action=flag, default=True, help="drop verified copies (on)")
+    add(
+        "--unique-fast",
+        action=flag,
+        default=True,
+        help="settle failed exits, thin far lists (on)",
+    )
     add(
         "--unique-all",
-        action="store_true",
-        help="experimental: also drop copies that both hold, at any separation (off)",
+        action=flag,
+        default=True,
+        help="drop verified copies at every separation (on). Without it they hold the run",
     )
     add(
         "--hold",

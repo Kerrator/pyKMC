@@ -315,7 +315,8 @@ def test_the_script_defaults_are_the_checked_settings():
     """
     cfg = config()
     assert cfg.control.cu_check_paths and cfg.control.cu_check_rotations
-    assert cfg.control.cu_unique_fast and not cfg.control.cu_unique_all
+    assert cfg.control.cu_unique_fast and cfg.control.cu_unique_all
+    assert cfg.control.cu_hold
     assert cfg.ira.added_copies and not cfg.control.refine_all
     assert cfg.control.refine_thr == pytest.approx(0.9999)
     assert (cfg.partn.fire_mode, cfg.partn.neighbor_skin) == ("fire/artn", 0.5)
@@ -330,7 +331,7 @@ def test_the_script_defaults_are_the_checked_settings():
     once = config("--refine-attempts", "1")
     assert once.partn.r_max_attempts == 1
     assert CuPairRun(once, pair()[0]).data["refine_attempts"] == 1
-    for bad in (["--refine-attempts", "0"], ["--refine-thr", "0"], ["--k0", "nan"], ["--no-check-paths"], ["--seed", "0"], ["--unique-all", "--no-unique-fast"]):  # fmt: skip
+    for bad in (["--refine-attempts", "0"], ["--refine-thr", "0"], ["--k0", "nan"], ["--no-check-paths"], ["--seed", "0"], ["--no-unique-fast"]):  # fmt: skip
         with pytest.raises(ValueError):
             config(*bad)
     for bad in ("0", "nan", "none"):
@@ -378,7 +379,7 @@ def test_an_overfull_far_list_is_reduced_to_its_eight_translations():
     """
     cell, hops, _ = far_pair()
     x = cell.positions
-    run = CuPairRun(config(), cell)
+    run = CuPairRun(config("--no-unique-all"), cell)
     p = hops[0]
 
     def moved(dx):
@@ -420,7 +421,7 @@ def test_a_failed_copy_of_a_verified_capture_leaves_the_draw():
     """
     cell, perfect = pair()
     x = cell.positions.copy()
-    run = CuPairRun(config(), cell)
+    run = CuPairRun(config("--no-unique-all"), cell)
     saddle = x.copy()
     saddle[0, 0] += 0.3
     valid = Ok(ReconstructionOutput(x, saddle, perfect, 0.0))
@@ -602,7 +603,7 @@ def test_every_separation_keeps_one_row_per_path_only_on_request(environments):
     """
     cell, hops, rotations = far_pair()
     x = cell.positions
-    run = CuPairRun(config("--unique-all"), cell)
+    run = CuPairRun(config(), cell)
     p, q = hops[:2]
     shifted = [
         ReconstructionOutput(x, p.saddle_positions + [dx, 0, 0], p.min2_positions, 0.0)

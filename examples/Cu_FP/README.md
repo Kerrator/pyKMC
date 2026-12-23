@@ -119,7 +119,7 @@ settings. The volume formula needs them. The script prepares pairs only. The inp
 | `--skin` | 0.5 | Neighbour skin in Å. `default` keeps LAMMPS's own 2.0 Å. Use one value for a whole set |
 | `--refine-attempts` | 5 | Tries per refinement. Fewer has not been checked with `fire/artn` |
 | `--refine-all` | off | Reference run that places every copy. Compare its candidates with a normal run from the same start |
-| `--unique-all` | off | Removes verified copies of one path at any separation. Without it such a list stops the run |
+| `--unique-all` | on | Removes verified copies of one path at every separation. With `--no-unique-all` such a list stops the run |
 | `--no-hold` | off | For tests: draw from a list in doubt, and flag it |
 
 ## 4. Collect and report
