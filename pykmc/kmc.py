@@ -1026,6 +1026,13 @@ class KMC:
             pbc=self.system.pbc,
             log=partial(self.loggers.info, "log"),
         )
+        if self.cu_pair is not None:
+            self.cu_pair.remove_repeats(
+                active_table,
+                self.system.positions,
+                len(set(self.atomic_environment.atomic_environment_list)),
+                partial(self._reconstruction_active_event, before_draw=True),
+            )
         self.loggers.info(
             "log",
             "\t :=> {} active events after removing duplicates.".format(

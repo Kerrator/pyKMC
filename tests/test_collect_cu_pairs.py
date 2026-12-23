@@ -39,6 +39,9 @@ def records(run_id=1, status="recombined", temperature=400.0, k0=1.0):
         flagged_draws=0,
         rejected_placements=0,
         failed_placements=4,
+        removed_paths=0,
+        unique_fast=True,
+        unique_all=False,
     )
     fast = rate(BARRIER, temperature, k0)
     chosen = dict(atom=11, reference=8, rate_ps_inv=fast, barrier_eV=BARRIER, refined="T")  # fmt: skip
@@ -50,7 +53,7 @@ def records(run_id=1, status="recombined", temperature=400.0, k0=1.0):
         selected=1,
         total_rate_ps_inv=fast + slow["rate_ps_inv"],
         candidates=[slow, chosen],
-        audit=dict(distant=True, flagged=False),
+        audit=dict(distant=True, flagged=False, filters=[]),
         rejected=[],
         placements=dict(
             failed=[dict(reference=5, atom=3, copies=4)],
@@ -135,6 +138,44 @@ def test_a_record_that_contradicts_itself_is_refused(tmp_path, where, key, value
     target[where][key] = value
     with pytest.raises(ValueError):
         collector.read_run(write(tmp_path / "run", run, step))
+
+
+def test_a_removed_path_must_be_a_copy_of_a_kept_one(tmp_path):
+    """The rate, the geometry and the kept row of each removed path are checked again.
+
+    Gap: a wrong removal lengthens the wait, and the drawn event does not show it.
+    """
+    run, step = records()
+    chosen = step["candidates"][1]
+    removed = dict(chosen, reference=24) | {
+        f"kept_{key}": chosen[key]
+        for key in ("atom", "reference", "barrier_eV", "rate_ps_inv")
+    }
+    removed.update(source_max_A=0.001, saddle_max_A=0.004, product_max_A=0.001)
+    total = step["total_rate_ps_inv"]
+    report = dict(
+        kind="failed_capture",
+        refused=[],
+        removed=[removed],
+        total_before_ps_inv=total + chosen["rate_ps_inv"],
+        total_after_ps_inv=total,
+    )
+    step["audit"]["filters"] = [report]
+    run["removed_paths"] = 1
+    assert collector.read_run(write(tmp_path / "run", run, step))["removed_paths"] == 1
+    for target, key, value, reason in (
+        (removed, "saddle_max_A", 0.012, "not a copy"),
+        (removed, "kept_barrier_eV", 0.12, "another barrier"),
+        (removed, "kept_reference", 42, "kept path is missing"),
+        (report, "total_before_ps_inv", total, "removed rate"),
+        (report, "kind", "all", "unexpected filter"),
+        (report, "refused", ["doubt"], "unreported refusal"),
+        (run, "removed_paths", 0, "removed_paths disagrees"),
+    ):
+        old, target[key] = target[key], value
+        with pytest.raises(ValueError, match=reason):
+            collector.read_run(write(tmp_path / "run", run, step))
+        target[key] = old
 
 
 def test_runs_are_pooled_only_with_the_same_code_and_settings(tmp_path):

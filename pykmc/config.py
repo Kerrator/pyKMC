@@ -77,7 +77,7 @@ class ControlConfig(BaseModel):
     cu_pair_run_id: Optional[int] = Field(
         default=None,
         ge=0,
-        description="Record a run of one Frenkel pair in a full cubic fcc Cu cell under this number (see the Cu Frenkel pairs page). The record changes no rate and no draw.",
+        description="Record a run of one Frenkel pair in a full cubic fcc Cu cell under this number (see the Cu Frenkel pairs page). The record itself changes no rate and no draw.",
     )
     cu_check_paths: bool = Field(
         default=False,
@@ -86,6 +86,14 @@ class ControlConfig(BaseModel):
     cu_check_rotations: bool = Field(
         default=False,
         description="With cu_check_paths, also check the on-site rotations (0.16 to 0.35 eV) of a pair at least 18 Angstroms apart.",
+    )
+    cu_unique_fast: bool = Field(
+        default=False,
+        description="With cu_check_paths, remove verified copies of one fast path before the draw: the overfull list of a pair at least 18 Angstroms apart, and below that a failed placement that repeats a verified capture.",
+    )
+    cu_unique_all: bool = Field(
+        default=False,
+        description="Experimental. With cu_unique_fast, also remove copies whose reconstructions both hold, at any separation and up to 0.35 eV. Not yet checked on saved near-vacancy states.",
     )
 
     n_steps: int = Field(
@@ -2463,11 +2471,16 @@ class Config(BaseModel):
         """Require one unbiased draw from a full-cell, freshly refined list per record."""
         c, search = self.control, self.eventsearch
         if c.cu_pair_run_id is None:
-            if c.cu_check_paths or c.cu_check_rotations:
+            if c.cu_check_paths:
                 raise ValueError("The Cu path checks need cu_pair_run_id")
+        if (c.cu_check_rotations or c.cu_unique_fast) and not c.cu_check_paths:
+            raise ValueError(
+                "cu_check_rotations and cu_unique_fast need cu_check_paths"
+            )
+        if c.cu_unique_all and not c.cu_unique_fast:
+            raise ValueError("cu_unique_all needs cu_unique_fast")
+        if c.cu_pair_run_id is None:
             return self
-        if c.cu_check_rotations and not c.cu_check_paths:
-            raise ValueError("cu_check_rotations needs cu_check_paths")
         if c.refine_thr is None or not 0 < c.refine_thr <= 1:
             raise ValueError("cu_pair_run_id needs 0 < refine_thr <= 1")
         if not c.seed:

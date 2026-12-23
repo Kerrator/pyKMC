@@ -39,7 +39,7 @@
   </details>
 - **`cu_pair_run_id`** : `int`, optional
   <details><summary>Description</summary>
-  Record a run of one Frenkel pair in a full cubic fcc Cu cell under this number (see the Cu Frenkel pairs page). The record changes no rate and no draw.
+  Record a run of one Frenkel pair in a full cubic fcc Cu cell under this number (see the Cu Frenkel pairs page). The record itself changes no rate and no draw.
   </details>
 - **`cu_check_paths`** : `bool`, default = `False`
   <details><summary>Description</summary>
@@ -48,6 +48,14 @@
 - **`cu_check_rotations`** : `bool`, default = `False`
   <details><summary>Description</summary>
   With cu_check_paths, also check the on-site rotations (0.16 to 0.35 eV) of a pair at least 18 Angstroms apart.
+  </details>
+- **`cu_unique_fast`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  With cu_check_paths, remove verified copies of one fast path before the draw: the overfull list of a pair at least 18 Angstroms apart, and below that a failed placement that repeats a verified capture.
+  </details>
+- **`cu_unique_all`** : `bool`, default = `False`
+  <details><summary>Description</summary>
+  Experimental. With cu_unique_fast, also remove copies whose reconstructions both hold, at any separation and up to 0.35 eV. Not yet checked on saved near-vacancy states.
   </details>
 - **`n_steps`** : `int`, mandatory
   <details><summary>Description</summary>

@@ -35,13 +35,19 @@ def make_input(args: argparse.Namespace) -> str:
         raise ValueError("--steps, --sessions and --searches must be positive")
     if args.run_id < 0 or not 1 <= args.seed < 2**32:
         raise ValueError("--run-id must be >= 0 and --seed between 1 and 2^32 - 1")
-    if args.check_rotations and not args.check_paths:
-        raise ValueError("--no-check-paths needs --no-check-rotations")
+    if (args.check_rotations or args.unique_fast) and not args.check_paths:
+        raise ValueError(
+            "--no-check-paths needs --no-check-rotations and --no-unique-fast"
+        )
+    if args.unique_all and not args.unique_fast:
+        raise ValueError("--unique-all needs --unique-fast")
     return f"""[Control]
 initial_config = ./initial_config.xyz
 cu_pair_run_id = {args.run_id}
 cu_check_paths = {args.check_paths}
 cu_check_rotations = {args.check_rotations}
+cu_unique_fast = {args.unique_fast}
+cu_unique_all = {args.unique_all}
 refine_thr = {args.refine_thr}
 refine_all = {args.refine_all}
 n_steps = {args.steps}
@@ -226,6 +232,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add("--check-paths", action=flag, default=True, help="audit every fast exit (on)")
     add("--check-rotations", action=flag, default=True, help="audit far rotations (on)")
+    add("--unique-fast", action=flag, default=True, help="drop verified copies (on)")
+    add(
+        "--unique-all",
+        action="store_true",
+        help="experimental: also drop copies that both hold, at any separation (off)",
+    )
     add("--potential", type=Path, default=POTENTIAL, help="Cu01 EAM/alloy table")
     return parser
 

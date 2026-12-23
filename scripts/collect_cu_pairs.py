@@ -54,6 +54,8 @@ SETTINGS = (
     "refine_all",
     "check_paths",
     "check_rotations",
+    "unique_fast",
+    "unique_all",
     "mpi_sessions",
     "sites",
     "a_A",
@@ -62,7 +64,14 @@ SETTINGS = (
     "potential_sha256",
 )
 # Counted again from the steps and compared with the summary of the run
-REVIEW = ("far_checks", "flagged_draws", "rejected_placements", "failed_placements")
+REVIEW = (
+    "far_checks",
+    "flagged_draws",
+    "rejected_placements",
+    "failed_placements",
+    "removed_paths",
+)
+SAME_EV, SAME_A = 0.001, 0.01  # the limits of pykmc.cu_pair
 PEAKS = ("peak_unplaced_rate_fraction", "peak_unrefined_rate_fraction")
 COLUMNS = [
     *LEGACY,
@@ -124,17 +133,53 @@ def audit_step(step, index, elapsed, run):
     return elapsed
 
 
+def check_filters(step, run):
+    """Check that each path removed before the draw is a copy of a kept one."""
+    reports = step["audit"]["filters"]
+    if any(report["refused"] for report in reports) and not step["audit"]["flagged"]:
+        raise ValueError("unreported refusal of a filter")
+    removed = [path for report in reports for path in report["removed"]]
+    total = None
+    for report in reports:
+        if not run["unique_fast"] or (
+            report["kind"] == "all" and not run["unique_all"]
+        ):
+            raise ValueError("unexpected filter")
+        if total is not None:
+            agree(report["total_before_ps_inv"], total, "rate between filters")
+        total = report["total_after_ps_inv"]
+        rates = [
+            number(path["rate_ps_inv"], "removed rate", positive=True)
+            for path in report["removed"]
+        ]
+        agree(report["total_before_ps_inv"], math.fsum([total, *rates]), "removed rate")
+    for path in removed:
+        gaps = [path[f"{part}_max_A"] for part in ("source", "saddle", "product")]
+        if max(number(gap, "path distance") for gap in gaps) > SAME_A:
+            raise ValueError("a removed path is not a copy")
+        if abs(path["barrier_eV"] - path["kept_barrier_eV"]) > SAME_EV:
+            raise ValueError("a removed path has another barrier")
+    if total is not None and not step["rejected"]:
+        # With a rejection the list changed again after the filters
+        agree(total, step["total_rate_ps_inv"], "filtered rate")
+        keys = ("atom", "reference", "rate_ps_inv")
+        known = [[row[key] for key in keys] for row in step["candidates"] + removed]
+        if any([path[f"kept_{key}"] for key in keys] not in known for path in removed):
+            raise ValueError("a kept path is missing from the draw")
+    return len(removed)
+
+
 def review_step(step, run):
     """Count what the observer reported, and how much rate was left out or unrefined."""
     audit, placed = step["audit"], step["placements"]
-    for part in ("rotations",):
-        if audit.get(part, {}).get("flagged") and not audit["flagged"]:
-            raise ValueError(f"{part} warning omitted from the draw audit")
+    if audit.get("rotations", {}).get("flagged") and not audit["flagged"]:
+        raise ValueError("rotation warning omitted from the draw audit")
     counts = Counter(
         far_checks=int(audit["distant"]),
         flagged_draws=int(audit["flagged"]),
         rejected_placements=len(step["rejected"]),
         failed_placements=sum(f["copies"] for f in placed["failed"]),
+        removed_paths=check_filters(step, run),
     )
     total = step["total_rate_ps_inv"]
     unplaced = number(placed["unplaced_rate_ps_inv"], "unplaced rate")

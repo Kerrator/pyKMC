@@ -11,6 +11,7 @@ from ase.build import bulk
 
 from pykmc.config import Config
 from pykmc.cu_pair import FCC, CuPairRun, Draw
+from pykmc.event_table import ActiveEventTable
 from pykmc.result import (
     Err,
     ErrorInfo,
@@ -254,12 +255,13 @@ def test_the_script_defaults_are_the_checked_settings():
     """
     cfg = config()
     assert cfg.control.cu_check_paths and cfg.control.cu_check_rotations
+    assert cfg.control.cu_unique_fast and not cfg.control.cu_unique_all
     assert cfg.ira.added_copies and not cfg.control.refine_all
     assert cfg.control.refine_thr == pytest.approx(0.9999)
     assert (cfg.partn.fire_mode, cfg.partn.neighbor_skin) == ("fire/artn", 0.5)
     assert (cfg.rateconstant.k0, cfg.rateconstant.T) == (1.25, 500.0)
     assert config("--refine-all", "--driver", "next_displ").control.refine_all
-    for bad in (["--refine-thr", "0"], ["--k0", "nan"], ["--no-check-paths"], ["--seed", "0"]):  # fmt: skip
+    for bad in (["--refine-thr", "0"], ["--k0", "nan"], ["--no-check-paths"], ["--seed", "0"], ["--unique-all", "--no-unique-fast"]):  # fmt: skip
         with pytest.raises(ValueError):
             config(*bad)
     text = Path("input.in").read_text()
@@ -286,3 +288,123 @@ def test_a_prepared_demo_holds_one_pair(kind):
     assert (geometry["recombination_distance_A"] > 18) == (kind == "far")
     with pytest.raises(FileExistsError):
         prepare(args)
+
+
+def _filtered(run, x, paths, environments=6, **columns):
+    """Run the filters on rows with these reconstructions, and return the kept references."""
+    active = ActiveEventTable(SimpleNamespace(), None)
+    active.table = table(energy_barrier=[0.1] * len(paths)).assign(**columns)
+    outcomes = dict(enumerate(paths))
+    run.remove_repeats(active, x, environments, lambda i, _: outcomes[i])
+    return list(active.table.num_reference_event)
+
+
+def test_an_overfull_far_list_is_reduced_to_its_eight_translations():
+    """Only a list whose every direction is a set of copies loses rows. Any doubt keeps it whole and flags it.
+
+    Gap: the engine compares placements within 0.4 A and on one atom at a time.
+    """
+    cell, hops, _ = far_pair()
+    x = cell.positions
+    run = CuPairRun(config(), cell)
+    p = hops[0]
+
+    def moved(dx):
+        return ReconstructionOutput(x, p.saddle_positions + dx, p.min2_positions, 0.0)
+
+    ok = [Ok(path) for path in hops]
+    assert _filtered(run, x, ok) == list(range(8)) and run.filters == []
+    # The lowest reference is kept, whatever the order of the rows
+    refs = [9, *range(1, 8), 0, 8]
+    kept = _filtered(run, x, ok + [Ok(p), Ok(p)], num_reference_event=refs)
+    assert sorted(kept) == list(range(8))
+    (report,) = run.filters
+    assert not report["refused"] and len(report["removed"]) == 2
+    assert {r["kept_reference"] for r in report["removed"]} == {0}
+    assert report["total_before_ps_inv"] == pytest.approx(0.5)
+    assert report["total_after_ps_inv"] == pytest.approx(0.4)
+    lost = Err(ErrorInfo(ErrorType.RECONSTRUCTION_INVALID_MIN2, "missed"))
+    for extra, columns in (
+        ([Ok(moved(0.04))], {}),  # another saddle to the same product
+        ([Ok(moved([0.007, 0, 0])), Ok(moved([0.014, 0, 0]))], {}),  # no chains
+        ([Ok(p)], dict(energy_barrier=[0.1] * 8 + [0.102])),
+        ([Ok(p)], dict(refined=["T"] * 8 + ["F"])),
+        ([lost], {}),
+    ):
+        size = 8 + len(extra)
+        assert len(_filtered(run, x, ok + extra, **columns)) == size
+        assert run.filters[0]["refused"] and not run.filters[0]["removed"]
+    assert (
+        len(_filtered(run, x, ok[:-1] + [Ok(p), Ok(p)])) == 9
+    )  # one direction missing
+    assert run.filters[0]["refused"] == ["incomplete directions"]
+
+
+def test_a_failed_copy_of_a_verified_capture_leaves_the_draw():
+    """A placement can miss its product, land on a capture that another reference verifies, and double its rate.
+
+    Gap: the far rule needs eight directions, and the engine drops a failed row only once it is drawn.
+    """
+    cell, perfect = pair()
+    x = cell.positions.copy()
+    run = CuPairRun(config(), cell)
+    saddle = x.copy()
+    saddle[0, 0] += 0.3
+    valid = Ok(ReconstructionOutput(x, saddle, perfect, 0.0))
+
+    def missed(start=x, delta=0.005, product=perfect):
+        other = saddle.copy()
+        other[1, 0] += delta + 12  # also across the boundary
+        landing = ReconstructionOutput(start, other, product, 0.0)
+        return Err(ErrorInfo(ErrorType.RECONSTRUCTION_INVALID_MIN2, "missed", variables={"landing": landing}))  # fmt: skip
+
+    def kept(paths, barriers=None, atom=0):
+        barriers = barriers or [0.0684] * len(paths)
+        return _filtered(run, x, paths, 12, atom_index=atom, energy_barrier=barriers)
+
+    assert kept([missed(), valid]) == [1]
+    (report,) = run.filters
+    assert report["kind"] == "failed_capture" and report["removed"][0]["reference"] == 0
+    assert report["removed"][0]["saddle_max_A"] == pytest.approx(0.005)
+    assert kept([valid, missed()]) == [0]
+    for other in (valid, missed(x + 0.03), missed(delta=0.02), missed(product=perfect[::-1])):  # fmt: skip
+        assert kept([valid, other]) == [0, 1] and run.filters == []
+    assert kept([valid, missed()], [0.0684, 0.070]) == [0, 1]
+    assert kept([valid, missed()], atom=[0, 1]) == [0, 1]
+    assert kept([missed(), valid, valid]) == [0, 1, 2]
+    assert kept([missed(), missed()]) == [0, 1]
+    run.unique_fast = False
+    assert kept([valid, missed()]) == [0, 1]
+
+
+@pytest.mark.parametrize("environments", [6, 12])
+def test_every_separation_keeps_one_row_per_path_only_on_request(environments):
+    """`cu_unique_all` drops valid copies across atoms. Different products or saddles survive, and a partial set is flagged.
+
+    Gap: two valid copies near the vacancy both count without it.
+    """
+    cell, hops, rotations = far_pair()
+    x = cell.positions
+    run = CuPairRun(config("--unique-all"), cell)
+    p, q = hops[:2]
+    shifted = [
+        ReconstructionOutput(x, p.saddle_positions + [dx, 0, 0], p.min2_positions, 0.0)
+        for dx in (0.007, 0.014, 0.04)
+    ]
+    slow = dict(energy_barrier=[0.1, 0.1, 0.1, 0.23, 0.23])
+    paths = [Ok(path) for path in (p, q, p, rotations[0], rotations[0])]
+    assert _filtered(run, x, paths, environments, **slow) == [0, 1, 3]
+    (report,) = run.filters
+    assert report["kind"] == "all" and report["refused"] == []
+    assert [r["kept_reference"] for r in report["removed"]] == [0, 3]
+    # Two saddles to one product
+    assert _filtered(run, x, [Ok(p), Ok(shifted[2])], environments) == [0, 1]
+    assert run.filters == []
+    # A set linked only by a chain, or with unequal barriers, is left whole
+    chain = [Ok(p), Ok(shifted[0]), Ok(shifted[1]), Ok(q), Ok(q)]
+    assert _filtered(run, x, chain, environments) == [0, 1, 2, 3]
+    assert len(run.filters[0]["refused"]) == 1
+    assert _filtered(run, x, [Ok(p), Ok(p)], environments, energy_barrier=[0.1, 0.105]) == [0, 1]  # fmt: skip
+    assert run.filters[0]["refused"]
+    run.unique_all = False
+    assert _filtered(run, x, paths, environments, **slow) == [0, 1, 2, 3, 4]

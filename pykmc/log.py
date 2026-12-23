@@ -25,6 +25,8 @@ _LOGGED_ONLY_IF_SET = {
     ("control", "cu_pair_run_id"): None,
     ("control", "cu_check_paths"): False,
     ("control", "cu_check_rotations"): False,
+    ("control", "cu_unique_fast"): False,
+    ("control", "cu_unique_all"): False,
     ("ira", "added_copies"): False,
     ("partn", "fire_mode"): "fire",
     ("partn", "neighbor_skin"): None,

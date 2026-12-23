@@ -4,7 +4,7 @@ This page describes the record of a run of one vacancy and one interstitial in f
 behind it and its file formats.
 
 `[Control] cu_pair_run_id` switches the record on. It reads the run and changes no rate, no draw
-and no clock. The cell must be a cubic, periodic fcc Cu cell with an ideal site at the origin and
+and no clock. Only the removal of repeated paths, described below, changes the list. The cell must be a cubic, periodic fcc Cu cell with an ideal site at the origin and
 4n³ atoms. The run needs `[IRA] added_copies = True`, a nonzero seed, native pARTn, a constant
 prefactor and fresh searches. Basins, recycling, event caches, active volumes, bias, loaded
 catalogues and restarts are refused, because each of them can change the list of exits or the
@@ -33,6 +33,26 @@ Two candidates are the same path if all atoms of the cell agree within 0.01 Å a
 the product. Two different saddles that reach one product are two paths. A path is `unresolved` if
 its reconstruction fails, and a `source_mismatch` if it does not start at the current minimum. A
 missing, repeated or unresolved path sets `flagged`.
+
+## Repeated paths
+
+Two catalogue events can describe one path. If both rows stay in the draw, that path counts twice
+and the wait is too short. Rows are copies if they agree as above and their barriers differ by at
+most 1 meV. The row with the lowest event number, then atom, is kept whatever its rate.
+
+| Key | Case | Rule |
+|---|---|---|
+| `cu_unique_fast` | Distant pair, more than eight rows under 0.16 eV | Every row must be refined and valid, all eight directions present, and every pair within a direction a copy. Otherwise nothing is removed |
+| `cu_unique_fast` | Any other state | A placement that misses its product is removed if it lands on the perfect crystal along a path that another event verifies at the same atom, with no third row near in barrier |
+| `cu_unique_all` | Any state, valid rows under 0.35 eV | One row is kept of each set in which every pair is a copy |
+
+`cu_unique_all` is experimental and off by default. It closes a known gap: near the vacancy, two
+valid copies of one path both count. It has not yet been checked on saved states whose paths end
+in different products.
+
+`audit.filters` lists each removed path with its kept path, the distances, and the total rate
+before and after. A doubtful case is left whole, named in `refused`, and flags the draw. The
+comparison never uses the destination alone.
 
 ## Placements that failed
 
