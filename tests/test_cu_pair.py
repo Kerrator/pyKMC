@@ -643,13 +643,17 @@ def test_a_hop_that_cannot_be_undone_is_reported():
     back = ReconstructionOutput(y, hop.saddle_positions + 0.01, x, 0.0)
     elsewhere = ReconstructionOutput(y, hop.saddle_positions, other.min2_positions, 0.0)
 
-    def reviewed(paths, barriers, k):
-        run.accept(draw, table(energy_barrier=[0.1]), x, path, y)
+    def reviewed(paths, barriers, k, hopped=0.1):
+        run.accept(draw, table(energy_barrier=[hopped]), x, path, y)
         rows = SimpleNamespace(table=table(energy_barrier=barriers, k=[k] * len(paths)))
         run.inspect(rows, y, 12, lambda i, _: Ok(paths[i]))
         return run.review
 
     assert reviewed([elsewhere, back], [0.12, 0.13], 0.05)["warnings"] == []
+    # A rotation may come back over another point of its flat saddle, a hop may not
+    flat = ReconstructionOutput(y, hop.saddle_positions + [0.2, 0, 0], x, 0.0)
+    assert reviewed([flat], [0.25], 0.05, hopped=0.23)["warnings"] == []
+    assert reviewed([flat], [0.12], 0.05)["flagged"]
     lost = reviewed([elsewhere], [0.12], 0.05)
     (warning,) = lost["warnings"]
     assert warning["kind"] == "lost_return" and lost["flagged"]

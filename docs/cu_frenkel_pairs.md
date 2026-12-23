@@ -46,7 +46,7 @@ These checks write to `audit.warnings` and to `pykmc.log`.
 | Warning | Meaning | Flags the list |
 |---|---|---|
 | `unresolved_exit` | A candidate fails its reconstruction, and the rules below could not settle it | Yes |
-| `lost_return` | No exit undoes the last hop through the same saddle. An atom that crosses the 9 Å shell can hide it | If its share of the rate is above `1 - refine_thr` |
+| `lost_return` | No exit undoes the last hop through the same saddle, or a rotation through a close one. An atom that crosses the 9 Å shell can hide it | If its share of the rate is above `1 - refine_thr` |
 | `slow_exit_not_placed` | A pair closer than 18 Å: an event from 0.16 to 0.35 eV could not be refined at an atom. It may not apply there | No |
 
 There is no automatic cure for a lost return.

@@ -1031,18 +1031,20 @@ class CuPairRun:
 
         Its way back leads through the same saddle, over the barrier that the two
         energies of the hop give. An atom that crosses the 9 A shell of an
-        environment can hide that event.
+        environment can hide that event. The way back of a rotation may stop
+        elsewhere on its flat saddle, so there a close one is enough.
         """
         if self.last_hop is None:
             return
         start, saddle, barrier = self.last_hop
         rows = active.table
+        near = CLOSE_A if barrier >= FAST_EV else RETURN_A
         gaps = (rows.energy_barrier - barrier).abs()
         for idx in gaps[gaps <= RETURN_EV].sort_values().index:
             path, _ = self._path(active, idx, before, reconstruct)
             if (
                 path is not None
-                and self.fcc.gap(path.saddle_positions, saddle) <= RETURN_A
+                and self.fcc.gap(path.saddle_positions, saddle) <= near
                 and self.fcc.gap(path.min2_positions, start) <= RETURN_A
             ):
                 return
