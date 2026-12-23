@@ -24,6 +24,7 @@ OUTCOMES = (
     "initially_perfect",
     "no_events",
     "no_valid_event",
+    "unresolved",
     "refused",
     "invalid_clock",
     "ambiguous",
@@ -56,6 +57,7 @@ SETTINGS = (
     "check_rotations",
     "unique_fast",
     "unique_all",
+    "hold",
     "mpi_sessions",
     "sites",
     "a_A",
@@ -71,12 +73,14 @@ REVIEW = (
     "rejected_placements",
     "failed_placements",
     "removed_paths",
+    "settled_placements",
 )
 SAME_EV, SAME_A = 0.001, 0.01  # the limits of pykmc.cu_pair
 PEAKS = (
     "peak_unplaced_rate_fraction",
     "peak_unrefined_rate_fraction",
     "peak_warned_rate_fraction",
+    "peak_close_saddle_rate_fraction",
 )
 COLUMNS = [
     *LEGACY,
@@ -146,8 +150,9 @@ def check_filters(step, run):
     removed = [path for report in reports for path in report["removed"]]
     total = None
     for report in reports:
-        if not run["unique_fast"] or (
-            report["kind"] == "all" and not run["unique_all"]
+        if report["removed"] and (
+            not run["unique_fast"]
+            or (report["kind"] == "all" and not run["unique_all"])
         ):
             raise ValueError("unexpected filter")
         if total is not None:
@@ -162,7 +167,8 @@ def check_filters(step, run):
         gaps = [path[f"{part}_max_A"] for part in ("source", "saddle", "product")]
         if max(number(gap, "path distance") for gap in gaps) > SAME_A:
             raise ValueError("a removed path is not a copy")
-        if abs(path["barrier_eV"] - path["kept_barrier_eV"]) > SAME_EV:
+        key = "refined_barrier_eV" if "refined_barrier_eV" in path else "barrier_eV"
+        if abs(path[key] - path[f"kept_{key}"]) > SAME_EV:
             raise ValueError("a removed path has another barrier")
     if total is not None and not step["rejected"]:
         # With a rejection the list changed again after the filters
@@ -186,6 +192,7 @@ def review_step(step, run):
         rejected_placements=len(step["rejected"]),
         failed_placements=sum(f["copies"] for f in placed["failed"]),
         removed_paths=check_filters(step, run),
+        settled_placements=len(audit["settled"]),
     )
     total = step["total_rate_ps_inv"]
     unplaced = number(placed["unplaced_rate_ps_inv"], "unplaced rate")
@@ -200,14 +207,23 @@ def review_step(step, run):
         rate = number(warning["rate_ps_inv"], "warned rate")
         warned += rate
         if not audit["flagged"] and (
-            warning["kind"] == "slow_exit_unresolved"
+            warning["kind"] == "unresolved_exit"
             or (
                 warning["kind"] == "lost_return"
                 and rate / (total + rate) > 1 - run["refine_thr"]
             )
         ):
             raise ValueError(f"{warning['kind']} did not flag the draw")
-    shares = (unplaced / (total + unplaced), unrefined / total, warned / total)
+    close = math.fsum(
+        number(pair["rate_ps_inv"], "close saddle rate")
+        for pair in audit["close_saddles"]
+    )
+    shares = (
+        unplaced / (total + unplaced),
+        unrefined / total,
+        warned / total,
+        close / total,
+    )
     return counts, shares
 
 

@@ -41,6 +41,7 @@ def records(run_id=1, status="recombined", temperature=400.0, k0=1.0):
         rejected_placements=0,
         failed_placements=4,
         removed_paths=0,
+        settled_placements=0,
         unique_fast=True,
         unique_all=False,
     )
@@ -55,7 +56,14 @@ def records(run_id=1, status="recombined", temperature=400.0, k0=1.0):
         selected=1,
         total_rate_ps_inv=fast + slow["rate_ps_inv"] + rest["rate_ps_inv"],
         candidates=[slow, chosen, rest],
-        audit=dict(distant=True, flagged=False, filters=[], warnings=[]),
+        audit=dict(
+            distant=True,
+            flagged=False,
+            filters=[],
+            warnings=[],
+            settled=[],
+            close_saddles=[],
+        ),
         rejected=[],
         placements=dict(
             failed=[dict(reference=5, atom=3, copies=4)],
@@ -127,6 +135,8 @@ def test_an_estimate_needs_every_run_closed_and_unflagged(tmp_path):
         ("audit", "flagged", True),
         ("audit", "warnings", [dict(kind="slow_exit_not_placed", rate_ps_inv=0.1)]),
         ("audit", "warnings", [dict(kind="lost_return", rate_ps_inv=0.1)]),
+        ("audit", "warnings", [dict(kind="unresolved_exit", rate_ps_inv=0.1)]),
+        ("audit", "settled", [dict(outcome="copy")]),
         ("run", "kb_eV_K", 8.617333262e-5),
         ("run", "status", "running"),
         ("run", "failed_placements", 0),
@@ -160,7 +170,7 @@ def test_a_removed_path_must_be_a_copy_of_a_kept_one(tmp_path):
     removed.update(source_max_A=0.001, saddle_max_A=0.004, product_max_A=0.001)
     total = step["total_rate_ps_inv"]
     report = dict(
-        kind="failed_capture",
+        kind="failed",
         refused=[],
         removed=[removed],
         total_before_ps_inv=total + chosen["rate_ps_inv"],

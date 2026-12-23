@@ -4,8 +4,8 @@ This page describes the record of a run of one vacancy and one interstitial in f
 behind it and its file formats. The commands are in the
 guide of the example, `examples/Cu_FP/README.md`.
 
-`[Control] cu_pair_run_id` switches the record on. It reads the run and changes no rate, no draw
-and no clock. Only the removal of repeated paths, described below, changes the list. The cell must be a cubic, periodic fcc Cu cell with an ideal site at the origin and
+`[Control] cu_pair_run_id` switches the record on. The list of exits is checked before each draw. Only
+the treatment of repeated and failed paths, described below, changes it. The cell must be a cubic, periodic fcc Cu cell with an ideal site at the origin and
 4n³ atoms. The run needs `[IRA] added_copies = True`, a nonzero seed, native pARTn, a constant
 prefactor and fresh searches. Basins, recycling, event caches, active volumes, bias, loaded
 catalogues and restarts are refused, because each of them can change the list of exits or the
@@ -17,7 +17,8 @@ Every atom is assigned to its nearest ideal site. One empty site and one doubly 
 a pair. The run ends as `recombined` only if an accepted event fills every site and the engine also
 finds only crystalline environments. A tie, several defects or a disagreement of the two tests is
 `ambiguous`. The other outcomes are `step_limit`, `time_limit`, `no_events`, `no_valid_event`,
-`invalid_clock`, `refused` and `initially_perfect`. A status of `running` after the job ended means
+`invalid_clock`, `refused`, `initially_perfect` and `unresolved`. The last one ends a run at a list in
+doubt, before a draw is made from it. A status of `running` after the job ended means
 an incomplete record.
 
 ## Checks of each draw
@@ -27,24 +28,43 @@ labels.
 
 | Key | Candidates | What is checked |
 |---|---|---|
-| `cu_check_paths` | barriers under 0.16 eV | Each is reconstructed from the current minimum. A distant pair must have all eight translations, each once |
+| `cu_check_paths` | all but the slowest, which together carry at most `1 - refine_thr` of the rate | Each is reconstructed from the current minimum. A distant pair must have all eight translations, each once |
 | `cu_check_rotations` | 0.16 to 0.35 eV, distant pairs | All four signed on-site rotations |
 
 Two candidates are the same path if all atoms of the cell agree within 0.01 Å at the saddle and at
 the product. Two different saddles that reach one product are two paths. A path is `unresolved` if
-its reconstruction fails, and a `source_mismatch` if it does not start at the current minimum. A
-missing, repeated or unresolved path sets `flagged`.
+its reconstruction fails, and a `source_mismatch` if it does not start within 0.01 Å of the current
+minimum. A missing, repeated or unresolved path sets `flagged`.
 
-Two more checks cover states where no fixed set of exits is expected. They write to
-`audit.warnings` and to `pykmc.log`, and never change the list.
+**A flagged list is held.** No draw is made and no time passes. The run ends as `unresolved`, with the
+list under `held_step` in `cu_pair.json`, the frames in `cu_pair_held.npz` and the catalogue in
+`reference_table.pickle`. With `cu_hold = False` (`--no-hold`) the draw is made and stays flagged. That
+is for tests: a flagged run gives no estimate.
 
-| Warning | Meaning | Flags the draw |
+These checks write to `audit.warnings` and to `pykmc.log`.
+
+| Warning | Meaning | Flags the list |
 |---|---|---|
+| `unresolved_exit` | A candidate fails its reconstruction, and the rules below could not settle it | Yes |
 | `lost_return` | No exit undoes the last hop through the same saddle. An atom that crosses the 9 Å shell can hide it | If its share of the rate is above `1 - refine_thr` |
-| `slow_exit_unresolved` | A pair closer than 18 Å: a candidate from 0.16 to 0.35 eV fails its reconstruction but still counts in the wait | Yes |
-| `slow_exit_not_placed` | The same pair: an event of that band could not be refined at an atom. It may not apply there | No |
+| `slow_exit_not_placed` | A pair closer than 18 Å: an event from 0.16 to 0.35 eV could not be refined at an atom. It may not apply there | No |
 
-There is no automatic cure for a lost return. Inspect the state before using the clock of that run.
+There is no automatic cure for a lost return.
+
+## Failed placements in the list
+
+A candidate fails if the relaxation from its saddle misses the end that its event predicts. Its rate
+would still shorten the wait, even if another candidate is drawn. Where the relaxation went decides,
+and `audit.settled` reports it.
+
+| Outcome | Condition | Effect |
+|---|---|---|
+| `copy` | Exactly one verified candidate has the same start, saddle and product within 0.01 Å and the same barrier within 1 meV. Saddles up to 0.4 Å apart are first refined to a tenth of the force limit | It leaves the list |
+| `own_exit` | No verified candidate does, and the path links the current minimum to another one | It stays, with the end that was measured |
+| `unresolved` | Anything else, also after one more refinement from its own saddle to a tenth of the force limit | The list is held |
+
+No catalogue event is purged for a failed placement, because it may hold at other atoms.
+`cu_pair_failures.jsonl` keeps the start, saddle and landing of each failed path, for the atoms it moves.
 
 ## Repeated paths
 
@@ -55,16 +75,22 @@ most 1 meV. The row with the lowest event number, then atom, is kept whatever it
 | Key | Case | Rule |
 |---|---|---|
 | `cu_unique_fast` | Distant pair, more than eight rows under 0.16 eV | Every row must be refined and valid, all eight directions present, and every pair within a direction a copy. Otherwise nothing is removed |
-| `cu_unique_fast` | Any other state | A placement that misses its product is removed if it lands on the perfect crystal along a path that another event verifies at the same atom, with no third row near in barrier |
-| `cu_unique_all` | Any state, valid rows under 0.35 eV | One row is kept of each set in which every pair is a copy |
+| `cu_unique_all` | Any state, all checked rows | One row is kept of each set in which every pair is a copy. Without this key, such a set flags the list |
 
-`cu_unique_all` is experimental and off by default. It closes a known gap: near the vacancy, two
-valid copies of one path both count. It has not yet been checked on saved states whose paths end
-in different products.
+Two copies of a translation or a capture can stop up to about 0.01 Å apart at the force limit of a
+refinement. If two rows under 0.16 eV reach one product through saddles 0.01 to 0.4 Å apart, both are
+refined further and compared again.
 
 `audit.filters` lists each removed path with its kept path, the distances, and the total rate
 before and after. A doubtful case is left whole, named in `refused`, and flags the draw. The
 comparison never uses the destination alone.
+
+**Rotations have close saddles.** The energy is nearly flat across the top of an on-site rotation.
+Refinements of one rotation stop 0.1 to 0.3 Å apart. In the states examined, some of these pairs were
+one saddle, some were two with a ridge of about 2 meV between them, and some lay on a stretch where
+0.1 Å changes the energy by 0.01 meV, so that the count has no sharp answer. Verified rows of this kind
+stay in the list and are named in `audit.close_saddles`. At 500 K each carries about 0.5 % of the
+rate. They turn the interstitial on its site and do not move it.
 
 ## Placements that failed
 
@@ -110,10 +136,13 @@ with different values are not pooled.
 |---|---|
 | `cu_pair.json` | Settings, code digest, outcome, clock, last two holds and barriers |
 | `cu_pair_steps.jsonl` | One line per accepted step: geometry before the event, hold in ps, every candidate with its rate, the selected one, `audit`, `rejected`, `placements` |
+| `cu_pair_failures.jsonl` | One line per failed placement that was settled or held, with its path |
+| `cu_pair_held.npz` | The minimum of a held step, and the paths of its unresolved candidates |
 | `cu_pair_transition.npz` | The cell before the last event, at its saddle and after it, once the pair closes |
 
 Indices start at zero. `rejected` holds placements that were drawn, failed their reconstruction and
-were removed before the draw was repeated. The accepted hold uses the final list.
+were removed before the draw was repeated. This happens with `cu_hold = False` only. The accepted hold
+uses the final list.
 
 - **Recombination distance:** from the ideal vacancy site to the midpoint of the two atoms that
   share a site, before the last event.
@@ -131,8 +160,8 @@ keeps every folder it is given. It refuses to pool runs with different code or s
 | `all_runs.csv` | Outcome, counts, settings and digests per run |
 | `summary.csv` | Outcomes and counts per temperature, and the estimate |
 
-`peak_warned_rate_fraction` is the largest summed rate of the warnings of a step, relative to its
-total. The mean time is given only if every run at a temperature recombined and none has a flagged draw or
+`peak_warned_rate_fraction` and `peak_close_saddle_rate_fraction` are the largest summed rates of the
+warnings and of the close saddles of a step, relative to its total. The mean time is given only if every run at a temperature recombined and none has a flagged draw or
 a rejected placement. With `--bulk-barrier-eV`, V/Ω is the number of sites divided by the mean time
 and by the rate of one lone-interstitial path. The collector cannot know about a folder that is not
 given to it. Keep a list of every planned start.

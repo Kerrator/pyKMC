@@ -161,6 +161,10 @@ def test_the_audit_separates_missing_and_repeated_paths():
     """
     cell, hops, rotations = far_pair()
     run = CuPairRun(config(), cell)
+    r = rotations[0]
+    moved = ReconstructionOutput(
+        cell.positions + 0.04, r.saddle_positions, r.min2_positions, 0.0
+    )
 
     def audit(fast, slow=rotations):
         paths = fast + slow
@@ -173,7 +177,9 @@ def test_the_audit_separates_missing_and_repeated_paths():
             6,
             lambda i, _: lost if paths[i] is None else Ok(paths[i]),
         )
-        assert all(p is q for p, q in zip(active.table.checked, paths, strict=True))
+        # A path that starts elsewhere is not kept for the draw
+        kept = [None if p is moved else p for p in paths]
+        assert all(p is q for p, q in zip(active.table.checked, kept, strict=True))
         return run.review
 
     good = audit(hops)
@@ -195,14 +201,10 @@ def test_the_audit_separates_missing_and_repeated_paths():
     assert missing["flagged"] and missing["rotations"]["missing"] == ["-z"]
     twice = audit(hops, rotations + rotations[:1])
     assert twice["flagged"] and twice["rotations"]["overlapping_paths"] == [[8, 12]]
-    r = rotations[0]
     second = ReconstructionOutput(
         cell.positions, r.saddle_positions + 0.04, r.min2_positions, 0.0
     )
     assert not audit(hops, rotations + [second])["flagged"]
-    moved = ReconstructionOutput(
-        cell.positions + 0.04, r.saddle_positions, r.min2_positions, 0.0
-    )
     for path, kind in ((moved, "source_mismatch"), (None, "unresolved")):
         for review in (audit(hops, rotations + [path]), audit(hops + [path])):
             assert review["flagged"]
@@ -253,7 +255,7 @@ def test_a_draw_records_what_was_not_placed():
     assert run.data["failed_placements"] == 4
 
 
-def test_the_final_list_decides_how_much_is_refined():
+def test_the_final_list_decides_how_much_is_refined(monkeypatch):
     """An exit that refines to a slow one leaves the stored exits with more than `refine_thr` allows.
 
     The slower event is then refined too, and the list keeps each exit once.
@@ -276,6 +278,11 @@ def test_the_final_list_decides_how_much_is_refined():
 
     kmc = KMC.__new__(KMC)
     kmc.cu_pair, kmc.total_energy = run, 0.0
+    kmc.system = SimpleNamespace(positions=np.zeros((1, 3)))
+    kmc.atomic_environment = SimpleNamespace(atomic_environment_list=[1])
+    for name in ("remove_repeats", "inspect"):
+        monkeypatch.setattr(run, name, lambda *_: None)
+    run.review = dict(flagged=False)
     kmc.active_table = ActiveEventTable(SimpleNamespace(), None)
     kmc.active_table.table = rows()
     refinement.get_successes_results = rows
@@ -393,8 +400,9 @@ def test_an_overfull_far_list_is_reduced_to_its_eight_translations():
 
 
 def test_a_failed_copy_of_a_verified_capture_leaves_the_draw():
-    """A placement can miss its product, land on a capture that another reference verifies, and double its rate.
+    """A placement can miss its product, land on a capture that another row verifies, and double its rate.
 
+    A path that differs from every verified one is an exit of its own and stays.
     Gap: the far rule needs eight directions, and the engine drops a failed row only once it is drawn.
     """
     cell, perfect = pair()
@@ -416,17 +424,130 @@ def test_a_failed_copy_of_a_verified_capture_leaves_the_draw():
 
     assert kept([missed(), valid]) == [1]
     (report,) = run.filters
-    assert report["kind"] == "failed_capture" and report["removed"][0]["reference"] == 0
+    assert report["kind"] == "failed" and report["removed"][0]["reference"] == 0
     assert report["removed"][0]["saddle_max_A"] == pytest.approx(0.005)
     assert kept([valid, missed()]) == [0]
-    for other in (valid, missed(x + 0.03), missed(delta=0.02), missed(product=perfect[::-1])):  # fmt: skip
+    assert kept([valid, missed()], atom=[0, 1]) == [0]
+    for other, outcome in (
+        (missed(x + 0.03), "unresolved"),
+        (missed(delta=0.02), "own_exit"),
+        (missed(product=x), "unresolved"),  # it returns to the start
+    ):
         assert kept([valid, other]) == [0, 1] and run.filters == []
+        assert [s["outcome"] for s in run.settled] == [outcome]
     assert kept([valid, missed()], [0.0684, 0.070]) == [0, 1]
-    assert kept([valid, missed()], atom=[0, 1]) == [0, 1]
+    assert run.settled[0]["outcome"] == "unresolved"
+    # Two verified copies: one is chosen only if copies may be removed
     assert kept([missed(), valid, valid]) == [0, 1, 2]
-    assert kept([missed(), missed()]) == [0, 1]
+    assert run.filters[0]["refused"]
+    run.unique_all = True
+    assert kept([missed(), valid, valid]) == [1]
     run.unique_fast = False
-    assert kept([valid, missed()]) == [0, 1]
+    assert kept([valid, missed()]) == [0, 1] and run.settled == []
+
+
+def test_a_failed_placement_that_is_not_drawn_is_settled_or_holds_the_draw():
+    """A failed slow row next to a verified one is judged by its measured path, whichever row a draw would take.
+
+    A copy leaves the list. Another product or saddle stays, with the end that was
+    measured. A start elsewhere, a failure without a landing and a lost way back
+    hold the list, unless a further refinement recovers the path.
+    Gap: the engine checks a row only once it is drawn, and its rate shortens the wait before that.
+    """
+    cell, hops, rotations = far_pair()
+    x, turn = cell.positions, rotations[0]
+    run = CuPairRun(config(), cell)
+
+    def missed(start=x, shift=0.0, product=turn.min2_positions):
+        path = ReconstructionOutput(start, turn.saddle_positions + [shift, 0, 0], product, 0.0)  # fmt: skip
+        return Err(ErrorInfo(ErrorType.RECONSTRUCTION_INVALID_MIN2, "missed", variables={"landing": path}))  # fmt: skip
+
+    def judged(outcome, refine=None):
+        active = ActiveEventTable(SimpleNamespace(), None)
+        active.table = table(energy_barrier=[0.0967, 0.228286, 0.228631], k=[0.106, 0.0050, 0.00496]).assign(neighbors=[np.arange(4)] * 3, final_positions=None, saddle_positions=None, outer_atoms=None, outer_saddle_displacements=None)  # fmt: skip
+        outcomes = {0: Ok(hops[0]), 1: Ok(turn), 2: outcome}
+
+        def reconstruct(i, table):
+            if table.table.at[i, "energy_barrier"] == 0.2284:  # refined further
+                return Ok(turn)
+            return outcomes[i]
+
+        run.remove_repeats(active, x, 12, reconstruct, refine)
+        run.inspect(active, x, 12, reconstruct)
+        return active.table, run.review
+
+    rows, review = judged(missed(shift=0.004))
+    assert list(rows.num_reference_event) == [0, 1] and not review["flagged"]
+    assert review["filters"][0]["total_after_ps_inv"] == pytest.approx(0.111)
+    assert [s["outcome"] for s in review["settled"]] == ["copy"]
+    other = hops[1].min2_positions
+    for shift, product, close in ((0.0, other, 0), (0.3, turn.min2_positions, 1)):
+        rows, review = judged(missed(shift=shift, product=product))
+        assert len(rows) == 3 and not review["flagged"]
+        assert rows.checked[2].min2_positions is product
+        np.testing.assert_array_equal(rows.final_positions[2], product[:4])
+        assert len(review["close_saddles"]) == close
+    # A saddle 0.11 A off along a soft direction, which more force calls bring together
+    for ends, size in (((0.0, 0.0004), 2), ((0.0, 0.04), 3), ((None, 0.0), 3)):
+        found = [None if d is None else (turn.saddle_positions + [d, 0, 0], 0.2279) for d in ends]  # fmt: skip
+        rows, review = judged(missed(shift=0.11), lambda _, i, f=found: f[: len(i)])
+        assert len(rows) == size and not review["flagged"]
+        assert len(review["close_saddles"]) == size - 2
+        for removed in [r for f in review["filters"] for r in f["removed"]]:
+            assert removed["saddle_max_A"] == pytest.approx(0.0004)
+            assert removed["first_saddle_max_A"] == pytest.approx(0.11)
+    gone = Err(ErrorInfo(ErrorType.RECONSTRUCTION_INVALID_MIN1, "missed"))
+    for outcome in (missed(start=x + 0.02), Ok(missed(x + 0.02).err_value().variables["landing"]), gone):  # fmt: skip
+        rows, review = judged(outcome)
+        assert len(rows) == 3 and review["flagged"]
+        (warning,) = review["warnings"]
+        assert warning["kind"] == "unresolved_exit" and warning["reference"] == 2
+        assert judged(outcome, lambda *_: [None])[1]["flagged"]
+    rows, review = judged(gone, lambda _, i: [(turn.saddle_positions, 0.2284)] * len(i))
+    assert len(rows) == 2 and not review["flagged"]
+    lines = run.failures.read_text().splitlines()
+    assert {"atoms", "minimum_A", "landing_shift_A"} <= set(json.loads(lines[0]))
+
+
+def test_a_list_in_doubt_is_held_before_time_passes(monkeypatch):
+    """No draw is made from a flagged list. The step, its list and its frames are saved, and no event is purged.
+
+    Gap: every example draws from any list.
+    """
+    cell, _ = pair()
+    run = CuPairRun(config(), cell)
+    kmc = KMC.__new__(KMC)
+    kmc.cu_pair, kmc.system, kmc.total_energy = run, cell, 0.0
+    kmc.loggers = SimpleNamespace(warning=lambda *_: None, error=lambda *_: None, info=lambda *_: None)  # fmt: skip
+    kmc.atomic_environment = SimpleNamespace(atomic_environment_list=[1])
+    kmc.manager = SimpleNamespace(shutdown=lambda: None)
+    kmc._save = lambda: None
+    kmc.active_table = ActiveEventTable(SimpleNamespace(), None)
+    kmc.active_table.table = table(energy_barrier=[0.1, 0.23])
+    x = cell.positions
+    good = ReconstructionOutput(x, x + 0.1, x + 0.2, 0.0)
+    lost = Err(ErrorInfo(ErrorType.RECONSTRUCTION_INVALID_MIN2, "missed"))
+    kmc._reconstruction_active_event = lambda i, *_, **__: lost if i else Ok(good)
+    monkeypatch.setattr(KMC, "_refine_further", lambda *_: [None])
+    monkeypatch.setattr(run, "note_placements", lambda *_: None)
+    monkeypatch.setattr(run, "further_cut", lambda *_: None)
+    with pytest.raises(SystemExit):
+        kmc._settle_cu_pair(None, None)
+    row = json.loads(run.summary.read_text())
+    assert row["status"] == "unresolved" and row["steps"] == 0 and row["T_last_ps"] == 0
+    assert len(row["held_step"]["candidates"]) == 2 and run.held.is_file()
+    assert run.steps.read_text() == ""
+    run.hold = False
+    kmc._settle_cu_pair(None, None)
+    assert run.review["flagged"]
+
+    # The tail that was not verified can still be drawn: its start is checked too
+    moved = ReconstructionOutput(x + 0.02, x + 0.1, x + 0.2, 0.0)
+    assert run.confirm(Ok(good), x).is_ok() and not run.confirm(Ok(moved), x).is_ok()
+    purge = ([], [])
+    kmc.event_cache = None
+    kmc._discard_failed_active(kmc.active_table, (1, lost, *purge))
+    assert purge == ([], []) and len(kmc.active_table.table) == 1
 
 
 @pytest.mark.parametrize("environments", [6, 12])
@@ -518,4 +639,4 @@ def test_failing_slow_exits_near_the_vacancy_are_reported():
     assert reviewed(Ok(held), 0.07) == ([], False)
     assert reviewed(Ok(held), 0.23) == (["slow_exit_not_placed"], False)
     assert run.warned_rates()["slow_exit_not_placed"] == pytest.approx(0.02)
-    assert reviewed(lost, 0.07) == (["slow_exit_unresolved"], True)
+    assert reviewed(lost, 0.07) == (["unresolved_exit"], True)

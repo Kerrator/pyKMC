@@ -61,6 +61,7 @@ cu_check_paths = {args.check_paths}
 cu_check_rotations = {args.check_rotations}
 cu_unique_fast = {args.unique_fast}
 cu_unique_all = {args.unique_all}
+cu_hold = {args.hold}
 refine_thr = {args.refine_thr}
 refine_all = {args.refine_all}
 n_steps = {args.steps}
@@ -262,6 +263,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--unique-all",
         action="store_true",
         help="experimental: also drop copies that both hold, at any separation (off)",
+    )
+    add(
+        "--hold",
+        action=flag,
+        default=True,
+        help="end a run before a draw in doubt (on)",
     )
     add("--potential", type=Path, default=POTENTIAL, help="Cu01 EAM/alloy table")
     return parser

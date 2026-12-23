@@ -1,7 +1,8 @@
 """Record a run of one Frenkel pair in cubic periodic fcc Cu, and audit each draw.
 
-The observer changes no rate, no draw and no clock. On request, `remove_repeats` drops
-verified copies of one path before the rates are summed. See docs/cu_frenkel_pairs.md.
+The list is checked before the draw. `remove_repeats` drops verified copies of one path and
+settles the placements that fail. A list that stays in doubt is held, and no time passes.
+See docs/cu_frenkel_pairs.md.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import pandas as pd
 import scipy.spatial
 
 from .constants import KB
-from .result import ErrorInfo, ErrorType, ReconstructionOutput, Result
+from .result import Err, ErrorInfo, ErrorType, Ok, ReconstructionOutput, Result
 from .symmetries import native_copies
 
 if TYPE_CHECKING:
@@ -31,6 +32,10 @@ FAR_A = 18.0  # from this separation on, all eight translations are expected
 FAR_ENVIRONMENTS = 6  # labels of a cell whose two defects do not overlap
 SAME_A = 0.01  # largest atom distance between two copies of one path
 SAME_EV = 0.001  # and largest difference of their barriers
+CLOSE_A = (
+    0.4  # nearer saddles to one product are refined further before they count apart
+)
+ROTATION_BARRIER_EV = 0.23  # of the on-site rotation, to weigh one that is missing
 RETURN_A = 0.05  # largest atom distance between a hop and its way back
 LAMMPS_SKIN_A = 2.0  # neighbour skin of LAMMPS in metal units, if none is set
 RETURN_EV = 0.05  # and largest difference of the way back from its expected barrier
@@ -167,10 +172,21 @@ class CuPairRun:
     summary = Path("cu_pair.json")
     steps = Path("cu_pair_steps.jsonl")
     transition = Path("cu_pair_transition.npz")
+    failures = Path("cu_pair_failures.jsonl")
+    held = Path("cu_pair_held.npz")
 
     def __init__(self, config: Config, system: System) -> None:
         """Start a fresh record after the initial minimization, on the driver."""
-        if any(p.exists() for p in (self.summary, self.transition, self.steps)):
+        if any(
+            p.exists()
+            for p in (
+                self.summary,
+                self.transition,
+                self.steps,
+                self.failures,
+                self.held,
+            )
+        ):
             raise FileExistsError("Use a fresh run directory for Cu pair outputs")
         from . import __version__
 
@@ -181,8 +197,14 @@ class CuPairRun:
         self.check_rotations = c.cu_check_rotations
         self.unique_fast = c.cu_unique_fast
         self.unique_all = c.cu_unique_all
+        self.hold = c.cu_hold and c.cu_check_paths
+        self.saddle_disp_thr = config.reconstruction.saddle_disp_thr
+        self._refine: Callable | None = None
+        self._tight: dict[int, tuple[np.ndarray, float] | None] = {}
         self.rejected: list[dict] = []
         self.filters: list[dict[str, Any]] = []
+        # The failed placements of the step, and what became of each
+        self.settled: list[dict[str, Any]] = []
         # The last hop: its start, its saddle and the barrier of its way back
         self.last_hop: tuple[np.ndarray, np.ndarray, float] | None = None
         self.placements: dict[str, Any] = {}
@@ -207,6 +229,7 @@ class CuPairRun:
             check_rotations=self.check_rotations,
             unique_fast=self.unique_fast,
             unique_all=self.unique_all,
+            hold=self.hold,
             sites=len(self.fcc.sites),
             a_A=self.fcc.a,
             steps=0,
@@ -217,6 +240,7 @@ class CuPairRun:
             rejected_placements=0,
             failed_placements=0,
             removed_paths=0,
+            settled_placements=0,
             initial_pair=self.geometry,
         )
         self.steps.touch(exist_ok=False)
@@ -312,22 +336,6 @@ class CuPairRun:
             and self.geometry.get("recombination_distance_A", 0) >= FAR_A
         )
 
-    def _reconstruct(
-        self, active: ActiveEventTable, idx: int, reconstruct: Callable
-    ) -> Result[ReconstructionOutput, ErrorInfo]:
-        """Reconstruct a row on the current minimum, once per step if it holds.
-
-        The path is kept in the row's ``checked`` cell, and the draw executes it.
-        """
-        result = reconstruct(idx, active)
-        if result.is_ok():
-            if "checked" not in active.table:
-                active.table["checked"] = pd.Series(
-                    [None] * len(active.table), dtype=object
-                )
-            active.table.at[idx, "checked"] = result.ok_value()
-        return result
-
     def _path(
         self,
         active: ActiveEventTable,
@@ -335,14 +343,61 @@ class CuPairRun:
         before: np.ndarray,
         reconstruct: Callable,
     ) -> tuple[ReconstructionOutput | None, str]:
-        """Return a row's path if it starts at the current minimum, and its state."""
-        result = self._reconstruct(active, idx, reconstruct)
-        if not result.is_ok():
-            return None, "unresolved"
-        path = result.ok_value()
-        if not self.fcc.gap(path.min1_positions, before) <= SAME_A:
-            return None, "source_mismatch"
-        return path, "measured"
+        """Return a row's path if it starts at the current minimum, and its state.
+
+        Each row is reconstructed once per step. A path that holds is kept in the
+        row's ``checked`` cell, and the draw executes it. It is kept only once its
+        start is confirmed here, because the engine accepts a start within the
+        matching tolerance. A failure is kept in the ``failed`` cell.
+        """
+        rows = active.table
+        for column in ("checked", "failed"):
+            if column not in rows:
+                rows[column] = pd.Series([None] * len(rows), index=rows.index, dtype=object)  # fmt: skip
+        failed = rows.at[idx, "failed"]
+        if isinstance(failed, dict):
+            return None, failed["kind"]
+        checked = rows.at[idx, "checked"]
+        known = isinstance(checked, ReconstructionOutput)
+        result = Ok(checked) if known else reconstruct(idx, active)
+        if result.is_ok():
+            path = result.ok_value()
+            gap = self.fcc.gap(path.min1_positions, before)
+            if gap <= SAME_A:
+                rows.at[idx, "checked"] = path
+                return path, "measured"
+            failed = dict(kind="source_mismatch", error="SOURCE_GAP", landing=path)
+            failed["message"] = f"the path starts {gap:.4g} A from the minimum"
+        else:
+            error = result.err_value()
+            landing = (error.variables or {}).get("landing")
+            failed = dict(kind="unresolved", error=error.type.name, landing=landing)
+            failed["message"] = str(error.message)
+        rows.at[idx, "checked"] = None
+        rows.at[idx, "failed"] = failed
+        return None, failed["kind"]
+
+    def _material(self, active: ActiveEventTable) -> list[int]:
+        """Return the refined rows whose path has to be verified before the draw.
+
+        The rest are the slowest rows, which together carry at most
+        ``1 - refine_thr`` of the rate.
+        """
+        rate = active.table.k.astype(float).sort_values()
+        heavy = rate.index[rate.cumsum() > (1 - self.data["refine_thr"]) * rate.sum()]
+        return sorted(int(i) for i in heavy if active.table.at[i, "refined"] == "T")
+
+    def confirm(
+        self, result: Result[ReconstructionOutput, ErrorInfo], before: np.ndarray
+    ) -> Result[ReconstructionOutput, ErrorInfo]:
+        """Refuse a drawn path that does not start at the current minimum."""
+        if not self.check_paths or not result.is_ok():
+            return result
+        gap = self.fcc.gap(result.ok_value().min1_positions, before)
+        if gap <= SAME_A:
+            return result
+        message = f"the path starts {gap:.4g} A from the minimum"
+        return Err(ErrorInfo(ErrorType.RECONSTRUCTION_INVALID_PLACEMENT, message))
 
     def remove_repeats(
         self,
@@ -350,22 +405,38 @@ class CuPairRun:
         before: np.ndarray,
         environments: int,
         reconstruct: Callable,
+        refine: Callable | None = None,
     ) -> None:
-        """Drop verified copies of one path before the rates are summed.
+        """Drop verified copies of one path, and settle failed placements.
 
         Two rows are copies if their barriers agree within 1 meV and every atom of
         the cell agrees within 0.01 A at the saddle and at the product. A doubtful
-        case changes nothing and is flagged.
+        case changes nothing and is flagged. ``refine(active, rows)`` refines rows
+        again from their own saddles to a tenth of the force limit, and gives the
+        saddle of the whole cell and the barrier of each, or None.
         """
-        self.filters = []
-        if not self.unique_fast:
+        self.filters, self.settled = [], []
+        self._tight, self._refine = {}, refine
+        if not self.check_paths:
             return
-        if self._is_distant(environments):
-            self._filter_distant(active, before, reconstruct)
-        else:
-            self._filter_failed_captures(active, before, reconstruct)
-        if self.unique_all:
-            self._filter_all(active, before, reconstruct)
+        if self.unique_fast:
+            self._settle_failed(active, before, reconstruct)
+            if self._is_distant(environments):
+                self._filter_distant(active, before, reconstruct)
+        self._filter_all(active, before, reconstruct)
+        if self.unique_fast:
+            # A failed row may have matched two copies, of which one is left
+            self._settle_failed(active, before, reconstruct)
+
+    @staticmethod
+    def _label(row: pd.Series, prefix: str = "") -> dict[str, Any]:
+        """Name a row in the record."""
+        return {
+            f"{prefix}reference": int(row["num_reference_event"]),
+            f"{prefix}atom": int(row["atom_index"]),
+            f"{prefix}barrier_eV": float(row["energy_barrier"]),
+            f"{prefix}rate_ps_inv": float(row["k"]),
+        }
 
     def _drop(
         self,
@@ -378,18 +449,17 @@ class CuPairRun:
         rows = active.table
         before = float(rows.k.sum())
 
-        def label(idx: int, prefix: str = "") -> dict[str, Any]:
-            row = rows.loc[idx]
-            return {
-                f"{prefix}reference": int(row["num_reference_event"]),
-                f"{prefix}atom": int(row["atom_index"]),
-                f"{prefix}barrier_eV": float(row["energy_barrier"]),
-                f"{prefix}rate_ps_inv": float(row["k"]),
-            }
-
-        removed = [label(i) | label(j, "kept_") | gaps for i, j, gaps in copies]
+        removed = [
+            self._label(rows.loc[i]) | self._label(rows.loc[j], "kept_") | gaps
+            for i, j, gaps in copies
+        ]
         if copies:
-            active.remove([i for i, _, _ in copies])
+            gone = [i for i, _, _ in copies]
+            kept = [i for i in rows.index if i not in gone]
+            self._tight = {
+                n: self._tight[i] for n, i in enumerate(kept) if i in self._tight
+            }
+            active.remove(gone)
         if removed or refused:
             self.filters.append(
                 dict(
@@ -410,6 +480,25 @@ class CuPairRun:
             saddle_max_A=self.fcc.gap(a.saddle_positions, b.saddle_positions),
             product_max_A=self.fcc.gap(a.min2_positions, b.min2_positions),
         )
+
+    def _proof(
+        self, paths: dict[int, ReconstructionOutput], i: int, j: int
+    ) -> dict[str, float]:
+        """Return the distances that made two paths one.
+
+        If their saddles had to be refined further, ``saddle_max_A`` is measured
+        after that, and the first distance and both barriers are given too.
+        """
+        gaps = self._gaps(paths[i], paths[j])
+        first, second = self._tight.get(i), self._tight.get(j)
+        if gaps["saddle_max_A"] > SAME_A and first is not None and second is not None:
+            gaps |= dict(
+                first_saddle_max_A=gaps["saddle_max_A"],
+                saddle_max_A=self.fcc.gap(first[0], second[0]),
+                refined_barrier_eV=float(first[1]),
+                kept_refined_barrier_eV=float(second[1]),
+            )
+        return gaps
 
     def _filter_distant(
         self, active: ActiveEventTable, before: np.ndarray, reconstruct: Callable
@@ -451,7 +540,7 @@ class CuPairRun:
                 ):
                     reason = "distinct paths share a direction"
                 if i != kept:
-                    copies.append((i, kept, self._gaps(paths[i], paths[kept])))
+                    copies.append((i, kept, self._proof(paths, i, kept)))
         if reason is not None:
             self._drop(active, "distant", [], [reason])
         else:
@@ -468,76 +557,230 @@ class CuPairRun:
         paths: dict[int, ReconstructionOutput],
         i: int,
         j: int,
+        further: bool = False,
     ) -> bool | None:
-        """Whether two valid rows are one path. None if only their barriers differ."""
-        if not self._same_path(paths[i], paths[j]):
-            return False
-        barrier = active.table["energy_barrier"]
-        return True if abs(barrier.at[i] - barrier.at[j]) <= SAME_EV else None
+        """Whether two paths are one. None if that cannot be told.
 
-    def _filter_failed_captures(
+        At the force limit of a refinement, copies of a translation or a capture
+        stop up to about 0.01 A apart. Close saddles of that band are refined
+        further and compared again, and so are those of the slower band if
+        ``further``. A rotation can have a direction along which its energy changes
+        by some 0.01 meV over 0.1 A. More force calls do not always settle that, so
+        its close saddles then count apart, and `_close_saddles` lists them.
+        """
+        a, b = paths[i], paths[j]
+        if self.fcc.gap(a.min2_positions, b.min2_positions) > SAME_A:
+            return False
+        gap = self.fcc.gap(a.saddle_positions, b.saddle_positions)
+        barrier = active.table["energy_barrier"]
+        difference = abs(float(barrier.at[i]) - float(barrier.at[j]))
+        if gap <= SAME_A and difference <= SAME_EV:
+            return True
+        slow = max(float(barrier.at[i]), float(barrier.at[j])) >= FAST_EV
+        if gap > CLOSE_A or (slow and not further) or self._refine is None:
+            return False if gap > SAME_A else None
+        self._tighten(active, [i, j])
+        first, second = self._tight[i], self._tight[j]
+        if first is None or second is None:
+            return False if slow else None
+        gap = self.fcc.gap(first[0], second[0])
+        difference = abs(first[1] - second[1])
+        if gap <= SAME_A:
+            return True if difference <= SAME_EV else None
+        # Two saddles, unless they may still be moving toward each other
+        apart = slow or gap > 10 * SAME_A or difference > SAME_EV
+        return False if apart else None
+
+    def _tighten(self, active: ActiveEventTable, labels: list[int]) -> None:
+        """Refine these rows further, each once per step."""
+        assert self._refine is not None
+        new = [i for i in labels if i not in self._tight]
+        if new:
+            self._tight.update(zip(new, self._refine(active, new), strict=True))
+
+    def _tighten_close(
+        self,
+        active: ActiveEventTable,
+        paths: dict[int, ReconstructionOutput],
+        further: bool = False,
+    ) -> None:
+        """Refine at once all the rows that `_is_copy` will ask for."""
+        if self._refine is None:
+            return
+        wanted: set[int] = set()
+        for n, (i, a) in enumerate(paths.items()):
+            for j, b in list(paths.items())[:n]:
+                gap = self.fcc.gap(a.saddle_positions, b.saddle_positions)
+                if (
+                    SAME_A < gap <= CLOSE_A
+                    and (further or active.table.at[i, "energy_barrier"] < FAST_EV)
+                    and self.fcc.gap(a.min2_positions, b.min2_positions) <= SAME_A
+                ):
+                    wanted |= {i, j}
+        self._tighten(active, sorted(wanted))
+
+    def _verify(
+        self, active: ActiveEventTable, before: np.ndarray, reconstruct: Callable
+    ) -> tuple[dict[int, ReconstructionOutput], list[int]]:
+        """Reconstruct every material row. Return the paths that hold, and the rest."""
+        paths, failed = {}, []
+        for idx in self._material(active):
+            path, _ = self._path(active, idx, before, reconstruct)
+            if path is None:
+                failed.append(idx)
+            else:
+                paths[idx] = path
+        return paths, failed
+
+    def _settle_failed(
         self, active: ActiveEventTable, before: np.ndarray, reconstruct: Callable
     ) -> None:
-        """Drop a failed placement that repeats a capture another reference verifies.
+        """Decide what each failed placement is, before it can shorten the wait.
 
-        It misses its own product but lands on the same crystal, so its rate would
-        shorten the wait. Only isolated pairs of refined native rows at one atom
-        are compared.
+        A placement fails if the relaxation from its saddle misses the end that its
+        event predicts. Where it went decides:
+
+        - Exactly one verified row has the same start, saddle and product: the
+          placement repeats that row and leaves the draw.
+        - No verified row does, and it links the current minimum to another one: it
+          is an exit of its own, and keeps the end that was measured.
+        - It went nowhere known: it is refined once more from its own saddle.
+
+        Anything else stays as it is, and holds the draw. No catalogue event is
+        purged, because one failed placement does not show that its event is wrong.
         """
         rows = active.table
-        native = rows[(rows.energy_barrier < FAST_EV) & (rows.refined == "T")]
-        if "added" in native:
-            native = native[~native.added.eq(True)]
+        paths, failed = self._verify(active, before, reconstruct)
         copies = []
-        for _, group in native.groupby("atom_index"):
-            energies = group.energy_barrier.to_numpy(dtype=float)
-            close = np.abs(energies[:, None] - energies) <= SAME_EV
-            for n in range(len(group)):
-                partners = np.flatnonzero(close[n])
-                if len(partners) != 2 or partners[0] != n or close[partners[1]].sum() != 2:  # fmt: skip
-                    continue
-                i, j = (int(group.index[m]) for m in partners)
-                reference = rows["num_reference_event"]
-                if reference.at[i] == reference.at[j]:
-                    continue
-                a, b = (self._reconstruct(active, m, reconstruct) for m in (i, j))
-                if a.is_ok() == b.is_ok():
-                    continue
-                (bad, failed), (good, held) = (
-                    ((j, b), (i, a)) if a.is_ok() else ((i, a), (j, b))
-                )
-                error, kept = failed.err_value(), held.ok_value()
-                missed = (error.variables or {}).get("landing")
-                if (
-                    error.type != ErrorType.RECONSTRUCTION_INVALID_MIN2
-                    or missed is None
-                ):
-                    continue
-                if (
-                    all(gap <= SAME_A for gap in self._gaps(kept, missed).values())
-                    and all(
-                        self.fcc.gap(p.min1_positions, before) <= SAME_A
-                        and self.fcc.assign(p.min2_positions)[0] == "perfect"
-                        for p in (kept, missed)
-                    )
-                ):  # fmt: skip
-                    copies.append((bad, good, self._gaps(kept, missed)))
-        self._drop(active, "failed_capture", copies, [])
+        for idx in failed:
+            report = rows.at[idx, "failed"]
+            entry = self._label(rows.loc[idx]) | dict(
+                error=report["error"], message=report["message"], outcome="unresolved"
+            )
+            landing = self._landing(report, before)
+            if landing is None and self._refine is not None:
+                landing = self._place_again(active, idx, before, reconstruct)
+                entry["refined_again"] = True
+            if landing is not None:
+                trial = paths | {idx: landing}
+                near = {idx: landing} | self._near(landing, paths)
+                self._tighten_close(active, near, further=True)
+                same = {j: self._is_copy(active, trial, idx, j, True) for j in paths}
+                twins = [j for j, copy in same.items() if copy is True]
+                if len(twins) == 1 and None not in same.values():
+                    (kept,) = twins
+                    copies.append((idx, kept, self._proof(trial, idx, kept)))
+                    entry |= dict(outcome="copy") | self._label(rows.loc[kept], "kept_")
+                elif not twins and None not in same.values():
+                    self._adopt(active, idx, landing)
+                    paths[idx] = landing
+                    entry["outcome"] = "own_exit"
+            self._note_settled(entry, landing or report["landing"], before)
+        self._drop(active, "failed", copies, [])
+
+    def _near(
+        self, path: ReconstructionOutput, paths: dict[int, ReconstructionOutput]
+    ) -> dict[int, ReconstructionOutput]:
+        """Return the paths whose saddle is close to that of ``path``."""
+        return {
+            j: other
+            for j, other in paths.items()
+            if self.fcc.gap(path.saddle_positions, other.saddle_positions) <= CLOSE_A
+        }
+
+    def _landing(
+        self, report: dict[str, Any], before: np.ndarray
+    ) -> ReconstructionOutput | None:
+        """Return the measured path of a failed row, if it is an exit of this minimum."""
+        path = report["landing"]
+        if (
+            path is None
+            or self.fcc.gap(path.min1_positions, before) > SAME_A
+            or self.fcc.gap(path.min2_positions, before) <= CLOSE_A
+            or self.fcc.assign(path.min2_positions)[0] == "ambiguous"
+        ):
+            return None
+        return path
+
+    def _place_again(
+        self,
+        active: ActiveEventTable,
+        idx: int,
+        before: np.ndarray,
+        reconstruct: Callable,
+    ) -> ReconstructionOutput | None:
+        """Refine a failed row further and reconstruct it from the new saddle."""
+        self._tighten(active, [idx])
+        tight = self._tight[idx]
+        if tight is None:
+            return None
+        rows, (saddle, barrier) = active.table, tight
+        atoms = np.asarray(rows.at[idx, "neighbors"], dtype=int)
+        shift = self.fcc.wrap(saddle - before)
+        moved = np.linalg.norm(shift, axis=1) > self.saddle_disp_thr
+        moved[atoms] = False
+        outer = np.flatnonzero(moved)
+        rows.at[idx, "saddle_positions"] = saddle[atoms]
+        rows.at[idx, "outer_atoms"] = outer
+        rows.at[idx, "outer_saddle_displacements"] = shift[outer]
+        rows.at[idx, "energy_barrier"] = barrier
+        kt = KB * self.data["temperature_K"]
+        rows.at[idx, "k"] = self.data["k0_ps_inv"] * float(np.exp(-barrier / kt))
+        rows.at[idx, "failed"] = None
+        path, _ = self._path(active, idx, before, reconstruct)
+        if path is not None:
+            return path
+        return self._landing(rows.at[idx, "failed"], before)
+
+    @staticmethod
+    def _adopt(active: ActiveEventTable, idx: int, path: ReconstructionOutput) -> None:
+        """Give a row the path that was measured, so the draw executes that one."""
+        rows = active.table
+        rows.at[idx, "checked"], rows.at[idx, "failed"] = path, None
+        atoms = rows.loc[idx].get("neighbors")
+        if isinstance(atoms, np.ndarray):
+            rows.at[idx, "final_positions"] = path.min2_positions[atoms]
+
+    def _note_settled(
+        self,
+        entry: dict[str, Any],
+        path: ReconstructionOutput | None,
+        before: np.ndarray,
+    ) -> None:
+        """Keep what a failed placement was, with the atoms its path moves."""
+        entry["step"] = self.data["steps"] + 1
+        self.settled = [
+            e for e in self.settled
+            if (e["reference"], e["atom"], e["barrier_eV"])
+            != (entry["reference"], entry["atom"], entry["barrier_eV"])
+        ] + [entry]  # fmt: skip
+        evidence: dict[str, Any] = dict(entry)
+        if path is not None:
+            frames = dict(
+                saddle=path.saddle_positions,
+                start=path.min1_positions,
+                landing=path.min2_positions,
+            )
+            shifts = {k: self.fcc.wrap(x - before) for k, x in frames.items()}
+            moved = np.max([np.linalg.norm(s, axis=1) for s in shifts.values()], axis=0)
+            atoms = np.flatnonzero(moved > 0.02)
+            evidence["atoms"] = atoms.tolist()
+            evidence["minimum_A"] = before[atoms].round(5).tolist()
+            for name, shift in shifts.items():
+                evidence[f"{name}_shift_A"] = shift[atoms].round(5).tolist()
+        with self.failures.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(evidence, allow_nan=False) + "\n")
 
     def _filter_all(
         self, active: ActiveEventTable, before: np.ndarray, reconstruct: Callable
     ) -> None:
         """Keep one row of each set of valid copies, at any separation and atom.
 
-        A set in which some pair is not a copy is left whole and flagged.
+        A set in which some pair is not a copy is left whole and flagged. Without
+        ``cu_unique_all`` every set is.
         """
-        rows = active.table
-        band = rows.index[(rows.energy_barrier < ROTATION_EV) & (rows.refined == "T")]
-        paths: dict[int, ReconstructionOutput] = {}
-        for idx in band:
-            path, _ = self._path(active, idx, before, reconstruct)
-            if path is not None:
-                paths[int(idx)] = path
+        paths, _ = self._verify(active, before, reconstruct)
+        self._tighten_close(active, paths)
         copies, refused = [], []
         left = sorted(paths, key=lambda i: self._rank(active, i))
         while left:
@@ -548,17 +791,20 @@ class CuPairRun:
                 ]
                 members += linked
                 left = [j for j in left if j not in linked]
-            if all(
+            if len(members) == 1:
+                continue
+            whole = all(
                 self._is_copy(active, paths, i, j) is True
                 for n, i in enumerate(members)
                 for j in members[:n]
-            ):
-                kept = members[0]
-                copies += [
-                    (i, kept, self._gaps(paths[i], paths[kept])) for i in members[1:]
-                ]
-            else:
+            )
+            if not whole:
                 refused.append(f"rows {sorted(members)} are only partly copies")
+            elif self.unique_all:
+                kept = members[0]
+                copies += [(i, kept, self._proof(paths, i, kept)) for i in members[1:]]
+            else:
+                refused.append(f"rows {sorted(members)} are copies of one path")
         self._drop(active, "all", copies, refused)
 
     def inspect(
@@ -568,10 +814,10 @@ class CuPairRun:
         environments: int,
         reconstruct: Callable,
     ) -> None:
-        """Check the candidates of an accepted draw. Nothing is changed.
+        """Judge the final list, before a draw is made from it. Nothing is changed.
 
         A far pair must have eight different translations. A repeated direction
-        alone does not show a repeated saddle.
+        alone does not show a repeated saddle. A flagged list is held.
         """
         distant = self._is_distant(environments)
         rows = active.table
@@ -581,6 +827,7 @@ class CuPairRun:
             environments=int(environments),
             fast_rows=len(fast),
             filters=self.filters,
+            settled=self.settled,
             warnings=[],
             flagged=any(report["refused"] for report in self.filters),
         )
@@ -619,12 +866,24 @@ class CuPairRun:
                 or (distant and (missing or repeated or len(fast) != len(directions)))
             ),
         )
+        valid, failed = self._verify(active, before, reconstruct)
+        self.review["close_saddles"] = self._close_saddles(active, valid)
+        for idx in failed:
+            row = rows.loc[idx]
+            self._warn(
+                "unresolved_exit",
+                float(row["k"]),
+                True,
+                reference=int(row["num_reference_event"]),
+                atom=int(row["atom_index"]),
+                reason=row["failed"]["kind"],
+            )
         self._check_return(active, before, reconstruct)
         if self.check_rotations:
             if distant:
                 self._inspect_rotations(active, before, reconstruct)
             else:
-                self._check_slow_exits(active, before, reconstruct)
+                self._note_missing_slow_exits()
 
     def _warn(self, kind: str, rate: float, flagged: bool, **details: Any) -> None:
         """Report a possible error of the total rate."""
@@ -669,29 +928,35 @@ class CuPairRun:
         flagged = share > 1 - self.data["refine_thr"]
         self._warn("lost_return", rate, flagged, barrier_eV=float(barrier))
 
-    def _check_slow_exits(
-        self, active: ActiveEventTable, before: np.ndarray, reconstruct: Callable
-    ) -> None:
-        """Warn of slower exits near the vacancy that fail.
+    def _close_saddles(
+        self, active: ActiveEventTable, paths: dict[int, ReconstructionOutput]
+    ) -> list[dict[str, Any]]:
+        """List the rows whose saddle is close to that of another row to the same end.
 
-        A row that fails its reconstruction still counts in the draw, so it is
-        flagged. An event whose refinement failed may simply not apply there.
+        Each may be a second saddle of that hop or the same one, less converged.
         """
-        rows = active.table
-        for idx in rows.index[
-            rows.energy_barrier.between(FAST_EV, ROTATION_EV, "left")
-        ]:
-            path, kind = self._path(active, idx, before, reconstruct)
-            if path is None:
-                row = rows.loc[idx]
-                self._warn(
-                    "slow_exit_unresolved",
-                    float(row["k"]),
-                    True,
-                    reference=int(row["num_reference_event"]),
-                    atom=int(row["atom_index"]),
-                    reason=kind,
-                )
+        found = []
+        for n, (i, a) in enumerate(paths.items()):
+            for j, b in list(paths.items())[:n]:
+                gaps = self._gaps(a, b)
+                if (
+                    gaps["product_max_A"] <= SAME_A
+                    and SAME_A < gaps["saddle_max_A"] <= CLOSE_A
+                ):
+                    rows = active.table
+                    found.append(
+                        self._label(rows.loc[i])
+                        | self._label(rows.loc[j], "other_")
+                        | gaps
+                    )
+                    break
+        return found
+
+    def _note_missing_slow_exits(self) -> None:
+        """Warn of slower events near the vacancy that could not be refined.
+
+        Such an event may simply not apply there.
+        """
         for failure in self.placements.get("failed", ()):
             if FAST_EV <= failure["barrier_eV"] < ROTATION_EV:
                 self._warn(
@@ -743,7 +1008,13 @@ class CuPairRun:
             observations.append(dict(index=int(idx), orientation=tag, kind=kind))
         duplicates = self._overlaps(paths)
         missing = sorted(expected - {o["orientation"] for o in observations})
-        flagged = bool(duplicates or missing or len(paths) != len(band))
+        # Turns that would carry less than refine_thr may leave out are no reason to hold
+        lost = len(missing) * self.data["k0_ps_inv"] * float(
+            np.exp(-ROTATION_BARRIER_EV / (KB * self.data["temperature_K"]))
+        )  # fmt: skip
+        failed = float(rows.k[[i for i in band if i not in dict(paths)]].sum())
+        share = (lost + failed) / (float(rows.k.sum()) + lost)
+        flagged = bool(duplicates) or share > 1 - self.data["refine_thr"]
         self.review["rotations"] = dict(
             observations=observations,
             missing=missing,
@@ -762,18 +1033,7 @@ class CuPairRun:
         after: np.ndarray,
     ) -> None:
         """Log the final BKL draw, without the rows rejected during reconstruction."""
-        added = table["added"].eq(True) if "added" in table else [False] * len(table)
-        candidates = [
-            dict(
-                atom=int(row["atom_index"]),
-                reference=int(row["num_reference_event"]),
-                rate_ps_inv=float(row["k"]),
-                barrier_eV=float(row["energy_barrier"]),
-                refined=str(row["refined"]),
-                added=bool(extra),
-            )
-            for (_, row), extra in zip(table.iterrows(), added, strict=True)
-        ]
+        candidates = self._candidates(table)
         event = candidates[int(draw.selected)]
         record = dict(
             step=int(draw.step),
@@ -804,8 +1064,9 @@ class CuPairRun:
         self.data["rejected_placements"] += len(self.rejected)
         self.data["failed_placements"] += failed_copies(self.placements)
         self.data["removed_paths"] += sum(len(f["removed"]) for f in self.filters)
+        self.data["settled_placements"] += len(self.settled)
         self.review, self.placements, self.rejected = {}, {}, []
-        self.filters = []
+        self.filters, self.settled = [], []
         self.last_hop = None
         if path.min1_etot is not None:
             reverse = event["barrier_eV"] + path.min1_etot - path.min2_etot
@@ -816,6 +1077,46 @@ class CuPairRun:
                 ids, before, path.saddle_positions, after, event["refined"]
             )
         self.geometry = geometry
+
+    @staticmethod
+    def _candidates(table: pd.DataFrame) -> list[dict[str, Any]]:
+        """Return the list as it is recorded."""
+        added = table["added"].eq(True) if "added" in table else [False] * len(table)
+        return [
+            dict(
+                atom=int(row["atom_index"]),
+                reference=int(row["num_reference_event"]),
+                rate_ps_inv=float(row["k"]),
+                barrier_eV=float(row["energy_barrier"]),
+                refined=str(row["refined"]),
+                added=bool(extra),
+            )
+            for (_, row), extra in zip(table.iterrows(), added, strict=True)
+        ]
+
+    def keep_held(self, active: ActiveEventTable, before: np.ndarray) -> None:
+        """Save the list and the minimum of a held step, from which no draw was made."""
+        rows = active.table
+        if self.rejected:
+            self.review["flagged"] = True
+        self.data["held_step"] = dict(
+            step=self.data["steps"] + 1,
+            candidates=self._candidates(rows),
+            audit=self.review,
+            rejected=self.rejected,
+            placements=self.placements,
+            **self.geometry,
+        )
+        frames = {}
+        for idx, failed in rows.get("failed", pd.Series(dtype=object)).items():
+            if isinstance(failed, dict) and failed["landing"] is not None:
+                path = failed["landing"]
+                frames[f"row{idx}_start_A"] = path.min1_positions
+                frames[f"row{idx}_saddle_A"] = path.saddle_positions
+                frames[f"row{idx}_landing_A"] = path.min2_positions
+        np.savez_compressed(
+            self.held, minimum_A=before, cell_A=np.eye(3) * self.fcc.length, **frames
+        )
 
     def _transition(
         self,

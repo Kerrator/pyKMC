@@ -81,19 +81,23 @@ class ControlConfig(BaseModel):
     )
     cu_check_paths: bool = Field(
         default=False,
-        description="With cu_pair_run_id, reconstruct every candidate under 0.16 eV and flag missing, repeated and unresolved paths in the record. Also look for the way back of the last hop.",
+        description="With cu_pair_run_id, reconstruct before each draw every candidate that refine_thr does not allow to be wrong, and flag missing, repeated and unresolved paths. Also look for the way back of the last hop.",
     )
     cu_check_rotations: bool = Field(
         default=False,
-        description="With cu_check_paths, also check the exits from 0.16 to 0.35 eV: the on-site rotations of a pair at least 18 Angstroms apart, and any that fail closer to the vacancy.",
+        description="With cu_check_paths, also check the exits from 0.16 to 0.35 eV: the on-site rotations of a pair at least 18 Angstroms apart, and events that could not be refined closer to the vacancy.",
     )
     cu_unique_fast: bool = Field(
         default=False,
-        description="With cu_check_paths, remove verified copies of one fast path before the draw: the overfull list of a pair at least 18 Angstroms apart, and below that a failed placement that repeats a verified capture.",
+        description="With cu_check_paths, reduce the overfull list of a pair at least 18 Angstroms apart to its eight translations, and settle each failed placement before the draw: one that repeats a single verified path is removed, and one that reaches another minimum keeps the end it reached.",
     )
     cu_unique_all: bool = Field(
         default=False,
-        description="Experimental. With cu_unique_fast, also remove copies whose reconstructions both hold, at any separation and up to 0.35 eV. Not yet checked on saved near-vacancy states.",
+        description="With cu_unique_fast, also remove copies whose reconstructions both hold, at any separation. Without it such copies flag the draw.",
+    )
+    cu_hold: bool = Field(
+        default=True,
+        description="With cu_check_paths, end a run as `unresolved` before a draw from a flagged list. If False, the draw is made and stays flagged.",
     )
 
     n_steps: int = Field(

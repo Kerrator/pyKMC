@@ -43,19 +43,23 @@
   </details>
 - **`cu_check_paths`** : `bool`, default = `False`
   <details><summary>Description</summary>
-  With cu_pair_run_id, reconstruct every candidate under 0.16 eV and flag missing, repeated and unresolved paths in the record. Also look for the way back of the last hop.
+  With cu_pair_run_id, reconstruct before each draw every candidate that refine_thr does not allow to be wrong, and flag missing, repeated and unresolved paths. Also look for the way back of the last hop.
   </details>
 - **`cu_check_rotations`** : `bool`, default = `False`
   <details><summary>Description</summary>
-  With cu_check_paths, also check the exits from 0.16 to 0.35 eV: the on-site rotations of a pair at least 18 Angstroms apart, and any that fail closer to the vacancy.
+  With cu_check_paths, also check the exits from 0.16 to 0.35 eV: the on-site rotations of a pair at least 18 Angstroms apart, and events that could not be refined closer to the vacancy.
   </details>
 - **`cu_unique_fast`** : `bool`, default = `False`
   <details><summary>Description</summary>
-  With cu_check_paths, remove verified copies of one fast path before the draw: the overfull list of a pair at least 18 Angstroms apart, and below that a failed placement that repeats a verified capture.
+  With cu_check_paths, reduce the overfull list of a pair at least 18 Angstroms apart to its eight translations, and settle each failed placement before the draw: one that repeats a single verified path is removed, and one that reaches another minimum keeps the end it reached.
   </details>
 - **`cu_unique_all`** : `bool`, default = `False`
   <details><summary>Description</summary>
-  Experimental. With cu_unique_fast, also remove copies whose reconstructions both hold, at any separation and up to 0.35 eV. Not yet checked on saved near-vacancy states.
+  With cu_unique_fast, also remove copies whose reconstructions both hold, at any separation. Without it such copies flag the draw.
+  </details>
+- **`cu_hold`** : `bool`, default = `True`
+  <details><summary>Description</summary>
+  With cu_check_paths, end a run as `unresolved` before a draw from a flagged list. If False, the draw is made and stays flagged.
   </details>
 - **`n_steps`** : `int`, mandatory
   <details><summary>Description</summary>

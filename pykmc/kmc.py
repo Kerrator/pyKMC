@@ -406,19 +406,6 @@ class KMC:
             if self.hooks.stopped():
                 refused = True
                 break
-            if self.cu_pair is not None:
-                self.cu_pair.inspect(
-                    active_table,
-                    step_start_positions,
-                    len(l_ids),
-                    partial(self._reconstruction_active_event, before_draw=True),
-                )
-                for kind, rate in self.cu_pair.warned_rates().items():
-                    self.loggers.warning(
-                        "log",
-                        f"Cu Frenkel pair: {kind.replace('_', ' ')}, "
-                        f"{rate:.3g} of {ktot:.3g} ps^-1",
-                    )
             events_info = info_active_events(
                 self.system.types, self.reference_table, active_table
             )
@@ -1030,13 +1017,6 @@ class KMC:
             pbc=self.system.pbc,
             log=partial(self.loggers.info, "log"),
         )
-        if self.cu_pair is not None:
-            self.cu_pair.remove_repeats(
-                active_table,
-                self.system.positions,
-                len(set(self.atomic_environment.atomic_environment_list)),
-                partial(self._reconstruction_active_event, before_draw=True),
-            )
         self.loggers.info(
             "log",
             "\t :=> {} active events after removing duplicates.".format(
@@ -1045,17 +1025,92 @@ class KMC:
         )
 
     def _settle_cu_pair(self, refinement: Refinement, subset: pd.DataFrame) -> None:
-        """Refine further until the final list of a Cu pair meets ``refine_thr``."""
+        """Check the list of a Cu pair before the draw, and hold it if in doubt.
+
+        Verified repeats and failed placements are settled first. More events are
+        refined if the list that is left does not meet ``refine_thr``.
+        """
         run, active = self.cu_pair, self.active_table
         assert run is not None and active is not None
-        while (cut := run.further_cut(refinement, subset, active)) is not None:
+        minimum = self.system.positions.copy()
+        labels = len(set(self.atomic_environment.atomic_environment_list))
+        reconstruct = partial(self._reconstruction_active_event, before_draw=True)
+        while True:
+            run.remove_repeats(
+                active, minimum, labels, reconstruct, self._refine_further
+            )
+            cut = run.further_cut(refinement, subset, active)
+            if cut is None:
+                break
             refinement.lower_cut(subset, self.total_energy, cut)
             active.table = active.table.iloc[0:0].drop(
-                columns=["added", "checked"], errors="ignore"
+                columns=["added", "checked", "failed"], errors="ignore"
             )
             self.add_active_events(refinement.get_successes_results())
             self._deduplicate(active)
         run.note_placements(refinement, subset, active)
+        run.inspect(active, minimum, labels, reconstruct)
+        for kind, rate in run.warned_rates().items():
+            self.loggers.warning(
+                "log",
+                f"Cu Frenkel pair: {kind.replace('_', ' ')}, "
+                f"{rate:.3g} of {active.table.k.sum():.3g} ps^-1",
+            )
+        if run.hold and run.review["flagged"]:
+            self._hold_cu_pair()
+
+    def _hold_cu_pair(self) -> None:
+        """End a Cu pair run on a list in doubt, before time passes."""
+        assert self.cu_pair is not None and self.active_table is not None
+        self.cu_pair.keep_held(self.active_table, self.system.positions)
+        self.loggers.error(
+            "log",
+            "Cu Frenkel pair: the list of this step is in doubt. No draw was made. "
+            "See held_step in cu_pair.json.",
+        )
+        self._save()
+        self._close("unresolved")
+
+    def _refine_further(
+        self, active_table: ActiveEventTable, labels: list[int]
+    ) -> list[tuple[np.ndarray, float] | None]:
+        """Refine rows from their own saddles to a tenth of the force limit.
+
+        Return the saddle of the whole cell and the barrier of each row, or None.
+        The rows and the random numbers of the draw are left alone.
+        """
+        config = self.config.model_copy(deep=True)
+        assert config.partn is not None
+        config.partn.r_forc_thr /= 10
+        config.partn.r_nevalf_max = max(config.partn.r_nevalf_max, 6000)
+        # A soft direction can take the saddle far. The caller compares the result.
+        config.partn.r_delr_sad_thr = max(config.partn.r_delr_sad_thr, 1.5)
+        live = (self.system.positions, self.system.cell, self.system.pbc)
+        futures = []
+        for label in labels:
+            row = active_table.table.loc[label]
+            saddle = active_table._saddle_on(
+                label, np.arange(len(self.system.positions)), live, self.neighbors_list
+            )
+            futures.append(
+                self.manager.partn_refine(
+                    config=config,
+                    central_atom_idx=int(row["atom_index"]),
+                    positions=saddle,
+                    types=self.system.types.copy(),
+                    saddle_idx=np.union1d(row["neighbors"], row["outer_atoms"]).astype(
+                        int
+                    ),
+                    zseed=draw_seed(self.added_rng),
+                )
+            )
+        found = [future.result() for future in futures]
+        return [
+            (r.ok_value().saddle_positions, r.ok_value().E_saddle - self.total_energy)
+            if r.is_ok()
+            else None
+            for r in found
+        ]
 
     def execute_refinements(
         self,
@@ -1223,12 +1278,18 @@ class KMC:
             result_reconstruction = self._reconstruction_active_event(
                 idx_selected_event, active_table
             )
+            if self.cu_pair is not None:
+                result_reconstruction = self.cu_pair.confirm(
+                    result_reconstruction, self.system.positions
+                )
             if result_reconstruction.is_ok():
                 break
             self._discard_failed_active(
                 active_table,
                 (idx_selected_event, result_reconstruction, err_reference, err_ae),
             )
+            if self.cu_pair is not None and self.cu_pair.hold:
+                self._hold_cu_pair()
         else:
             self._log_adaptive_withdrawals()
             self.loggers.error("log", "All event reconstuctions failed.")
@@ -1289,8 +1350,9 @@ class KMC:
         idx, result, err_reference, err_ae = failed
         error = result.err_value()
         # Neither an exterior mismatch nor a non-finite relaxation says the
-        # template is wrong, so only this placement is dropped.
-        placement_only = error.type in (
+        # template is wrong, so only this placement is dropped. The events of a Cu
+        # pair apply at many distant sites, so none is purged for one of them.
+        placement_only = self.cu_pair is not None or error.type in (
             ErrorType.RECONSTRUCTION_INVALID_PLACEMENT,
             ErrorType.RECONSTRUCTION_NON_FINITE,
         )
