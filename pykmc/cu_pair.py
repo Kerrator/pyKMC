@@ -588,10 +588,10 @@ class CuPairRun:
 
         Two rows are copies if their barriers agree within 1 meV and every atom of
         the cell agrees within 0.01 A at the start, the saddle and the product. All
-        rows are compared before any is removed: those the engine kept, those it
-        dropped and the failed ones that landed somewhere. A group of linked rows
-        loses its copies only if every pair of it agrees. Any other group stays
-        whole and is flagged. ``refine(active, rows)`` refines rows again from their
+        paths selected for comparison are compared before any row is removed, also
+        those of dropped rows and of failed ones that landed somewhere. A group of
+        linked rows loses its copies only if every pair of it agrees. Any other group
+        stays whole and is flagged. ``refine(active, rows)`` refines rows again from their
         own saddles to a tenth of the force limit, and gives the saddle of the whole
         cell and the barrier of each, or None. ``relax(positions)`` gives the
         minimum that a frame relaxes to.

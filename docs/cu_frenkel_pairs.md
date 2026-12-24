@@ -8,7 +8,7 @@ guide of the example, `examples/Cu_FP/README.md`.
 much of its rate is not refined, [slower events are refined as well](#placements-that-failed) before the draw.
 With `cu_check_paths`, which a prepared input sets, the list is also checked before each draw. Before the draw,
 only two things then change it: that further refinement, and the treatment of repeated and failed paths, which
-includes the rows that the engine's own duplicate checks dropped. The cell must be a cubic,
+includes the refined rows that the engine's own duplicate checks dropped. The cell must be a cubic,
 periodic fcc Cu cell with an ideal site at the origin and 4n³ atoms. The run needs `[IRA] added_copies = True`, a nonzero seed, native pARTn, a constant
 prefactor and fresh searches. Basins, recycling, event caches, active volumes, bias, loaded
 catalogues and restarts are refused, because each of them can change the list of exits or the
@@ -37,10 +37,12 @@ labels.
 On this page, a range of 0.16 to 0.35 eV includes 0.16 eV and leaves out 0.35 eV.
 
 Two candidates are the same path if all atoms of the cell agree within 0.01 Å at the start, at the
-saddle and at the product, and their barriers within 1 meV. Every check below uses this one comparison.
-All rows are compared before any is removed: those the engine kept, those it dropped, and the failed ones
-that landed somewhere. **Rows linked by a comparison form a group, and a group loses copies only if every
-pair of it agrees.** Any other group stays whole and flags the list, whatever the order of its rows.
+saddle and at the product, and their barriers within 1 meV. Every check for copies below uses this one
+comparison. All paths selected for comparison are compared before any row is removed. These are the listed refined
+rows except the slowest, every refined row that the engine dropped, the listed refined rows whose barrier is within
+10 meV of a dropped one, and, for a distant pair with `cu_unique_fast`, every row below 0.16 eV. A failed row among
+them takes part only if its path links the current minimum to another one. **Rows linked by a comparison form a
+group, and a group loses copies only if every pair of it agrees.** Any other group stays whole and flags the list, whatever the order of its rows.
 Two different saddles that reach one product are two paths. A path is `unresolved` if
 its reconstruction fails, and a `source_mismatch` if it does not start within 0.01 Å of the current
 minimum. Among the paths of the first check, a repeated one or one in either of these two states sets `flagged`,
@@ -53,9 +55,9 @@ to 0.35 eV that fail but are too slow for the first check, set it only if togeth
 with the list under `held_step` in `cu_pair.json`, the frames in `cu_pair_held.npz` and the catalogue in
 `reference_table.pickle`.
 
-A run is held after a draw in one case. The slowest candidates are not verified beforehand. If one of
-them is drawn and then fails its reconstruction, the draw was made, but no time passes and the run ends
-as `unresolved` too. That candidate leaves the list, and `rejected` in `held_step` keeps it (see
+A run is held after a draw in one case. The slowest candidates, and unrefined ones from 0.16 eV on, are not
+part of the first check. If one of them is drawn and then fails its reconstruction, the draw was made, but no
+time passes and the run ends as `unresolved` too. That candidate leaves the list, and `rejected` in `held_step` keeps it (see
 [Files](#files)).
 
 With `cu_hold = False` (`--no-hold`) a flagged list is drawn from and stays flagged, and a failed
@@ -69,7 +71,7 @@ These checks write to `audit.warnings` and to `pykmc.log`.
 |---|---|---|
 | `unresolved_exit` | A candidate fails its reconstruction, and the rules below could not settle it. One of the slowest gets no such warning, but can still flag the list (see [below](#failed-placements-in-the-list)) | Yes |
 | `lost_return` | No exit undoes the last hop through the same saddle. If the hop was an on-site rotation, told by the labels of its atoms, a saddle within 0.4 Å is enough. An atom that crosses the 9 Å shell can hide it | If its share of the rate is above `1 - refine_thr` |
-| `slow_exit_not_placed` | A pair closer than 18 Å: an event from 0.16 to 0.35 eV could not be refined at an atom. It may not apply there | No |
+| `slow_exit_not_placed` | With `cu_check_rotations`, for a pair that is not distant: an event from 0.16 to 0.35 eV could not be refined at an atom. It may not apply there | No |
 
 There is no automatic cure for a lost return. `audit.way_back` names the exit that undoes the last hop.
 
@@ -82,7 +84,7 @@ in the later checks, or once it is drawn, is not settled.
 
 | Outcome | Condition | Effect |
 |---|---|---|
-| `copy` | It is in a group in which every pair is a copy. Saddles up to 0.4 Å apart are first refined to a tenth of the force limit. If the group holds two or more verified rows, `cu_unique_all` is needed too | It leaves the list, and one row of the group stays |
+| `copy` | It is in a group in which every pair is a copy. If the direct comparison does not settle a pair with saddles up to 0.4 Å apart, both rows are first refined to a tenth of the force limit (see [Repeated paths](#repeated-paths), also for rotations). If the group holds two or more verified rows, `cu_unique_all` is needed too | It leaves the list, and one row of the group stays |
 | `own_exit` | The path links the current minimum to another one, and no other candidate is linked to it. In a group of failed rows only, in which every pair is a copy, the one that is kept counts as this too | It stays, with the end that was measured |
 | `elsewhere` | Its saddle is on the ridge of a rotation that the list holds, but joins two other minima (see below) | It leaves the list, and the rotation stays |
 | `unresolved` | Anything else, also after one more refinement from its own saddle to a tenth of the force limit | It stays, and the list is flagged. For a row among the slowest, see below |
@@ -157,16 +159,20 @@ decides, whatever the rate.
 
 | Key | Case | Rule |
 |---|---|---|
-| `cu_unique_fast` | Distant pair, more than eight rows under 0.16 eV | Every row must be refined and valid, all eight directions present, and every pair within a direction a copy. Otherwise nothing is removed |
-| `cu_unique_all` | Any state, all checked rows | One row is kept of each group in which every pair is a copy. Without this key, such a group flags the list |
+| `cu_unique_fast` | Distant pair, more than eight rows under 0.16 eV | Every one of these rows must be refined and valid, all eight directions present, and every pair within a direction a copy. Otherwise nothing is removed |
+| `cu_unique_all` | Any state, all paths selected for comparison | One row is kept of each group in which every pair is a copy. Without this key, such a group flags the list if two or more verified rows of it are left after the other rules |
 
 `cu_unique_fast` also switches on all of [Failed placements in the list](#failed-placements-in-the-list), at
-any separation. A prepared input sets both keys. A grown catalogue often holds several events for one hop, and at
-less than 18 Å only `cu_unique_all` removes the copies.
+any separation. A prepared input sets both keys. A grown catalogue often holds several events for one hop. If
+two or more listed rows of such a group are verified, only `cu_unique_all` removes the copies, except where
+`cu_unique_fast` reduces a distant pair to its eight translations. A failed copy whose group has at most one
+verified row leaves with `cu_unique_fast` alone, at any separation.
 
-Two copies of a hop can stop up to about 0.01 Å apart at the force limit of a refinement. If two rows
+Two copies of a hop can stop up to about 0.01 Å apart at the force limit of a refinement. If the
+saddles agree within 0.01 Å and the barriers within 1 meV, the direct comparison decides. If not, and two rows
 reach one product through saddles up to 0.4 Å apart, both are refined further and compared again. Close
-saddles of one on-site rotation are the exception (see below). A further refinement counts only if it
+saddles of one on-site rotation are the exception (see below): they are refined further only to compare a
+failed row with a listed one. A further refinement counts only if it
 still describes the path it started from:
 
 - The saddle moved by at most 0.1 Å, or 0.4 Å for a rotation, and its barrier by at most 5 meV.
@@ -174,13 +180,14 @@ still describes the path it started from:
 
 The two starts, the two saddles and the two products are then compared again on these new paths. The starts
 and products have to agree within 0.01 Å before and after. If one pair of a group needs the further
-refinement, every pair of that group is compared on it. Otherwise the comparison is not settled, and the
-list is held. The kept row takes over the path that was compared, so the draw executes that one. If its
+refinement, every pair of that group is compared on it. If a further refinement does not count, two rows of one
+on-site rotation count as two paths. For any other pair the comparison is then not settled, and the list is held.
+The kept row takes over the path that was compared, so the draw executes that one. If its
 barrier is more than 1 meV from the listed one, it gets that barrier and its rate too (`rerated`).
 
 **The engine removes duplicates first,** within its matching threshold, 0.4 Å in the prepared input, and, at one
 atom, within 0.1 eV. Each refined row it drops is reconstructed and compared again, whatever its rate.
-`audit.merged` lists every row that stays out, with its evidence. The collector checks each.
+`audit.merged` lists every one of these that stays out, with its evidence. The collector checks each.
 
 | `kind` | A dropped row stays out because |
 |---|---|
@@ -219,8 +226,8 @@ Rows with the same event number, atom and barrier have a `tied_rank` in `restore
 positions, which does not depend on the table. It says which row is which within the step and is no ranking by
 distance.
 
-Any other row returns to the list (`audit.restored`) and is judged with it. A comparison that cannot be
-settled then holds the list. `placements.left_out` gives the engine's own reason for each added copy.
+Any other refined row that the engine dropped returns to the list (`audit.restored`) and is judged with it. A
+comparison that cannot be settled then holds the list. `placements.left_out` gives the engine's own reason for each added copy.
 
 `audit.filters` lists each path removed later with its kept path, the distances, the rates that were
 resolved, and the total rate before and after. A doubtful case is left whole, named in `refused`, and
@@ -301,7 +308,7 @@ The run writes these. The collector reads the first two.
 |---|---|
 | `cu_pair.json` | Settings, digests, outcome, clock, last two holds and barriers, counts |
 | `cu_pair_steps.jsonl` | One line per accepted step: geometry before the event, hold in ps, every candidate with its rate, the selected one, the two random numbers of the draw, `audit`, `rejected`, `placements` |
-| `cu_pair_failures.jsonl` | One line per failed placement that was settled, held or drawn, with its path |
+| `cu_pair_failures.jsonl` | One line per failed placement that was judged while the list was settled, or drawn, with its path if known. If the list is settled again after a further refinement, a placement can have several lines |
 | `cu_pair_held.npz` | The minimum of a held step, the known paths of the unresolved candidates of its list (`row<n>_…`), and those of drawn candidates that failed and left the list (`rejected<n>_…`) |
 | `cu_pair_transition.npz` | The cell before the last event, at its saddle and after it, once the pair closes |
 
@@ -329,13 +336,15 @@ workers differ.
 `scripts/collect_cu_pairs.py` reads the accepted steps. It recomputes the rate of every candidate and the total,
 and repeats the accepted choice and wait from their random numbers. It checks the recorded evidence for the
 removed, merged and settled paths, that a group in doubt is still whole, and that each kept row is in the draw
-or left the list in turn. Every finished run that passes is listed, whatever its outcome.
+or left the list in turn. It also tests that the unplaced and the unrefined rate together stay within
+`1 - refine_thr` of the total. Every finished run that passes is listed, whatever its outcome.
 
 Some things are not checked:
 
 - **A rejected draw** is counted, but its choice is not repeated. In a step with a rejection the list changed
-  after it was settled, so three checks are left out: that groups in doubt are whole, that kept rows are in the
-  draw, and that the total and the unrefined rate agree with the record from before the draw.
+  after it was settled, so these checks are left out for that step: that groups in doubt are whole, that kept
+  rows are in the draw, that the total and the unrefined rate agree with the record from before the draw, and
+  that the unplaced and the unrefined rate together stay within `1 - refine_thr` of the total.
 - **The list under `held_step`** is never checked.
 
 These stop the collection before any table is written, normally with an error that names the folder:
@@ -415,12 +424,12 @@ The three geometry columns are filled only if the pair closed.
 | Column | Meaning |
 |---|---|
 | `runs_to_review` | Runs with a flagged draw or a rejected placement in an accepted step. A hold alone does not count. Check the column `unresolved` separately |
-| `runs_of_unknown_code` | Runs with a missing digest |
+| `runs_of_unknown_code` | Runs with a missing version or identity digest |
 | `mean_ps` | Mean time to recombination |
 | `bulk_barrier_eV`, `nu_path_ps_inv` | `--bulk-barrier-eV`, and the rate of that one path |
 | `V_rate_omega` | V/Ω |
 
 The mean time is given only if every run at a temperature recombined, none has a flagged draw or a
-rejected placement, and no digest is missing. With `--bulk-barrier-eV`, V/Ω is the number of sites divided by the mean time
-and by the rate of one lone-interstitial path. The collector cannot know about a folder that is not
+rejected placement, and no version or identity digest is missing. With `--bulk-barrier-eV`, V/Ω is the number
+of sites divided by the mean time and by the rate of one lone-interstitial path. The collector cannot know about a folder that is not
 given to it. Keep a list of every planned start.

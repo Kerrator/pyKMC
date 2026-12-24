@@ -85,7 +85,7 @@ class ControlConfig(BaseModel):
     )
     cu_check_rotations: bool = Field(
         default=False,
-        description="With cu_check_paths, also check the exits from 0.16 to 0.35 eV: the on-site rotations of a pair at least 18 Angstroms apart, and events that could not be refined closer to the vacancy.",
+        description="With cu_check_paths, also check the exits from 0.16 eV up to but not including 0.35 eV: the on-site rotations of a distant pair (at least 18 Angstroms apart, six environment labels). Otherwise warn of the events in this range that could not be refined at an atom.",
     )
     cu_unique_fast: bool = Field(
         default=False,
@@ -93,7 +93,7 @@ class ControlConfig(BaseModel):
     )
     cu_unique_all: bool = Field(
         default=False,
-        description="With cu_unique_fast, also remove copies whose reconstructions both hold, at any separation. Without it such copies flag the draw.",
+        description="With cu_unique_fast, also remove copies whose reconstructions both hold, at any separation. Without it such copies flag the draw, except those that cu_unique_fast removes from a distant pair.",
     )
     cu_hold: bool = Field(
         default=True,

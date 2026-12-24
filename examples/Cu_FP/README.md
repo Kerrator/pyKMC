@@ -158,7 +158,7 @@ run serves every temperature, because the prefactor is constant and the barrier 
 | `--skin` | 0.5 | Neighbour skin in Å. `default` keeps LAMMPS's own 2.0 Å. Use one value for a whole set |
 | `--refine-attempts` | 5 | Tries per refinement. Fewer has not been checked with `fire/artn` |
 | `--refine-all` | off | Reference run that places every copy. Compare its candidates with a normal run from the same start |
-| `--unique-all` | on | Removes verified copies of one path at every separation. With `--no-unique-all` such a list is flagged, which stops the run unless `--no-hold` is set |
+| `--unique-all` | on | Removes verified copies of one path at every separation. With `--no-unique-all` a list with such copies is flagged, except for those left out when the exits below 0.16 eV of a distant pair are reduced to its eight translations. A flag stops the run unless `--no-hold` is set |
 | `--no-hold` | off | For tests: draw from a list in doubt, and flag it |
 
 ## 4. Collect and report
@@ -174,11 +174,12 @@ name all of its code and libraries.
 
 **An unfinished folder, or one that fails a check, stops the collection.** No table is written, and the error
 normally names the folder. A killed job usually leaves `status = running` in `cu_pair.json`, which has this
-effect. So have a missing file, a changed input, and accepted steps that do not agree with their record. Not
+effect. So have a missing required file, a changed input, and accepted steps that do not agree with their record. Not
 all damage is found: the list of a held step, for example, is
-[not checked](../../docs/cu_frenkel_pairs.md#collecting-runs). Leave such a folder out of the command, keep it,
-and list it separately with its path, run number and seed. The collector does not know of it, so an estimate
-made without it is not complete.
+[not checked](../../docs/cu_frenkel_pairs.md#collecting-runs). Leave out only unfinished folders and folders that
+fail the collection. Keep them, and list each separately with its path, run number and seed. The collector does
+not know of them, so an estimate made without them is not complete. A finished run that stopped as `unresolved`
+belongs in the command.
 
 Send back the SHA of the pyKMC commit (the supplied one if you have an archive), `all_runs.csv`, `summary.csv`, the seeds, the list of every planned
 start, and the whole folder of each run, also of those that stopped or were killed. The `cu_pair*` files
