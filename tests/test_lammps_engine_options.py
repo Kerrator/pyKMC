@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -320,3 +321,20 @@ def test_group_instance_under_kokkos_needs_min_style_cg(
     # Without KOKKOS, and on the other instances, min_style is not checked.
     _started_engine(monkeypatch, cfg, kokkos=False, group_instance=True)
     _started_engine(monkeypatch, cfg, kokkos=True)
+
+
+@pytest.mark.parametrize("ranks", [1, 2])
+def test_new_positions_hand_each_atom_to_its_domain(monkeypatch, ranks) -> None:
+    """An engine on several ranks moves every atom to its domain after the positions are set.
+
+    Gap: LAMMPS loses an atom that crossed a whole thin domain between two
+    minimizations, and the examples run on domains too wide for that.
+    """
+    comm = SimpleNamespace(Get_size=lambda: ranks, Get_rank=lambda: 0)
+    engine, _ = _started_engine(monkeypatch, _OldConfig(), comm=comm)
+    engine._is_orthorhombic = True
+    calls = engine.lmp.commands
+    engine.lmp.scatter_atoms = lambda *_: calls.append("scatter")
+    engine.set_positions(np.zeros((2, 3)))
+    assert calls[0] == "scatter" and len(calls) == ranks
+    assert ranks == 1 or calls[1].startswith("displace_atoms all move 0 0 0")

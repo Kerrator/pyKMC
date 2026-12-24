@@ -8,6 +8,7 @@ All notable changes to pyKMC are listed in this file. The format follows
 
 ### Fixed
 
+- LAMMPS no longer loses an atom when many ranks minimize one cell together in thin domains and an atom moved far between two minimizations. New positions now hand every atom to its domain.
 - XYZ trajectories are written by rank zero alone. The writer no longer starts an ASE broadcast that the workers can mistake for a pyKMC message.
 - A refinement that ends in an invalid minimum is counted in `pykmc.info`. The count used a missing key and would have stopped the run.
 - `[Control] refine_thr` refines the events that carry that fraction of the total rate, as documented. Each event is counted once per placement. The rule compared single rates with the total before, so at the default 0.9999 only exits within about 0.1 eV of the fastest one were refined. Runs refine more events than before, and an input that lowered `refine_thr` to work around the old rule should return to 0.9999.

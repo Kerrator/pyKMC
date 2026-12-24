@@ -440,6 +440,11 @@ class LammpsEngine(Engine):
         self.lmp.scatter_atoms(
             "x", 1, 3, positions.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
         )
+        if self.comm is not None and self.comm.Get_size() > 1:
+            # The coordinates changed in place. The next run hands an atom only to
+            # a neighbouring domain, and loses one that went further. A displacement
+            # of zero hands every atom to its domain, however far that is.
+            self.lmp.command("displace_atoms all move 0 0 0 units box")
 
     @lammps_error_handler
     def get_total_energy(
