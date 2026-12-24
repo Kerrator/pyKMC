@@ -3,6 +3,7 @@
 import ctypes
 import hashlib
 import json
+from dataclasses import replace
 from itertools import permutations
 from pathlib import Path
 from types import SimpleNamespace
@@ -685,6 +686,38 @@ def test_a_group_loses_rows_only_if_every_pair_agrees(where):
                 assert "0.016 A apart" in pair["reason"]
             kept, review = judged((0.0, 0.004, -0.004), size, refine)
             assert kept == 1 and not review["flagged"]
+
+
+def test_a_removal_that_makes_slow_rows_count_brings_them_into_the_comparison():
+    """Three slow rows, of which two do not match, hold the list in every order once a fast copy leaves it.
+
+    Gap: under the first total one of them may be wrong, so it was never compared.
+    """
+    cell, hops, _ = far_pair()
+    x, run = cell.positions, CuPairRun(config(), cell)
+    barriers = np.array([0.1, 0.1, 0.48, 0.48, 0.48])
+    missed = ErrorInfo(ErrorType.RECONSTRUCTION_INVALID_MIN2, "", variables=dict(landing=hops[1]))  # fmt: skip
+
+    def judged(shifts):
+        slow = []
+        for shift in shifts:
+            saddle = hops[0].saddle_positions.copy()
+            saddle[0, 0] += shift
+            slow.append(Ok(replace(hops[0], saddle_positions=saddle)))
+        active = ActiveEventTable(SimpleNamespace(), None)
+        active.table = table(energy_barrier=barriers, k=1.25 * np.exp(-barriers / (KB * 500)))  # fmt: skip
+        assert len(run._material(active)) == 4
+        outcomes = [Ok(hops[1]), Err(missed), *slow]
+        rec = lambda i, t: outcomes[t.table.at[i, "num_reference_event"]]  # noqa: E731
+        run.remove_repeats(active, x, 12, rec, lambda _, rows: [None] * len(rows))
+        run.inspect(active, x, 12, rec)
+        assert run.settled[0]["outcome"] == "copy"
+        return active.table.num_reference_event.tolist(), run.review["flagged"]
+
+    for shifts in permutations((0.0, 0.008, -0.008)):
+        assert judged(shifts) == ([0, 2, 3, 4], True)
+    for shifts in permutations((0.0, 0.004, -0.004)):
+        assert judged(shifts) == ([0, 2], False)
 
 
 def test_the_paths_that_were_compared_last_are_the_evidence_and_the_draw():

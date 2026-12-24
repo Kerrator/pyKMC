@@ -82,6 +82,27 @@ class Group(NamedTuple):
         return all(same is True for same, _ in self.pairs.values())
 
 
+class Plan(NamedTuple):
+    """What the comparisons say of the list, before any row leaves it.
+
+    Each dict gives the kept row of a copy: one the engine dropped, a failed one,
+    one of an overfull far list, or any other. ``own`` are failed rows that are exits
+    of their own. ``refused`` says why groups were left, by filter.
+    """
+
+    twins: dict[int, int]
+    copies: dict[int, int]
+    own: set[int]
+    far: dict[int, int]
+    others: dict[int, int]
+    refused: dict[str, list[str]]
+
+    @property
+    def kept(self) -> dict[int, int]:
+        """Return the kept row of every copy."""
+        return self.twins | self.copies | self.far | self.others
+
+
 class FCC:
     """Assign atoms to ideal Wigner-Seitz cells in the fixed cubic reference."""
 
@@ -438,14 +459,19 @@ class CuPairRun:
         )
 
     def _material(
-        self, active: ActiveEventTable, out: Collection[int] = ()
+        self,
+        active: ActiveEventTable,
+        out: Collection[int] = (),
+        rates: pd.Series | None = None,
     ) -> list[int]:
         """Return the refined rows whose path has to be verified before the draw.
 
         The rest are the slowest rows, which together carry at most
-        ``1 - refine_thr`` of the rate. The rows in ``out`` take no part.
+        ``1 - refine_thr`` of the rate. The rows in ``out`` take no part. The
+        rates are those of the list, or ``rates``.
         """
-        rate = active.table.k.drop(list(out)).astype(float).sort_values()
+        rates = active.table.k if rates is None else rates
+        rate = rates.drop(list(out)).astype(float).sort_values()
         heavy = rate.index[rate.cumsum() > (1 - self.data["refine_thr"]) * rate.sum()]
         return sorted(int(i) for i in heavy if active.table.at[i, "refined"] == "T")
 
@@ -531,24 +557,27 @@ class CuPairRun:
                 judged |= {i: self._judge(active, i, paths) for i in late}
                 wanted = set()
                 continue
-            # The rate that has to be verified depends on what stays
-            wanted = set(self._material(active, out)) - seen
+            # The rate that has to be verified depends on what stays, and at which
+            # rate. Nothing has left yet, so a row that counts now is compared with
+            # every member of its group.
+            twins = {i for i in merged if merged[i]["kind"] == "copy"}
+            plan = self._plan(active, paths, groups, judged, out, twins, distant)
+            rates = self._planned_rates(active, groups, plan)
+            wanted = set(self._material(active, out | plan.kept.keys(), rates)) - seen
             if not wanted:
                 break
         self.restored = [restored[i] for i in sorted(restored.keys() - out)]
-        # From here on, each dict gives the kept row of every copy
-        twins = {i: self._kept(active, groups[i], out, judged) for i in merged if merged[i]["kind"] == "copy"}  # fmt: skip
-        copies = self._settle_failed(active, paths, groups, judged, out)
-        gone = out | copies.keys()
-        far, reason = self._filter_distant(active, groups, gone) if distant else ({}, None)  # fmt: skip
-        gone |= far.keys()
-        others, refused = self._filter_all(active, groups, judged, gone)
-        kept = twins | copies | far | others
+        kept = plan.kept
+        for i in plan.own:
+            self._adopt(active, i, paths[i])
+            judged[i][0]["outcome"] = "own_exit"
+        for i in plan.copies:
+            judged[i][0]["outcome"] = "copy"
         proof = {i: self._proof(active, paths, groups[i], i, j) for i, j in kept.items()}  # fmt: skip
         for j in sorted({j for i, j in kept.items() if groups[i].further}):
             self._resolve(active, j)
         for i, entry in merged.items():
-            j = twins[i] if i in twins else entry.pop("kept")
+            j = plan.twins[i] if i in twins else entry.pop("kept")
             entry |= self._label(rows.loc[i]) | self._kept_label(rows, j)
             entry |= proof.get(i, {})
         merged |= returns
@@ -556,17 +585,67 @@ class CuPairRun:
         doubts = {g.rows[0]: self._doubt(active, g) for g in groups.values() if not g.whole}  # fmt: skip
         if doubts:
             self._report(active, out, "groups", {}, [], list(doubts.values()))
-        for kind, found, why in (
-            ("failed", copies, []),
-            ("distant", far, [reason] if reason else []),
-            ("all", others, refused),
+        for kind, found in (
+            ("failed", plan.copies),
+            ("distant", plan.far),
+            ("all", plan.others),
         ):
-            self._report(active, out, kind, {i: (j, proof[i]) for i, j in found.items()}, why)  # fmt: skip
+            self._report(active, out, kind, {i: (j, proof[i]) for i, j in found.items()}, plan.refused.get(kind, []))  # fmt: skip
         for i, (entry, report) in judged.items():
-            if i in copies:
-                entry |= self._label(rows.loc[copies[i]], "kept_")
+            if i in plan.copies:
+                entry |= self._label(rows.loc[plan.copies[i]], "kept_")
             self._note_settled(entry, self._frames(report, paths.get(i)), before)
         self._remove(active, sorted(out))
+
+    def _plan(
+        self,
+        active: ActiveEventTable,
+        paths: dict[int, ReconstructionOutput],
+        groups: dict[int, Group],
+        judged: Collection[int],
+        out: Collection[int],
+        twins: Collection[int],
+        distant: bool,
+    ) -> Plan:
+        """Decide what every group loses, without a change to the list.
+
+        ``out`` are the rows that the engine dropped and that stay out. Those in
+        ``twins`` are copies.
+        """
+        first = {i: self._kept(active, groups[i], out, judged) for i in twins}
+        copies, own = self._settle_failed(active, paths, groups, judged, out)
+        gone = {*out, *copies}
+        refused: dict[str, list[str]] = {}
+        far: dict[int, int] = {}
+        if distant:
+            far, reason = self._filter_distant(active, paths, groups, gone, own)
+            refused["distant"] = [reason] if reason else []
+        gone |= far.keys()
+        others, refused["all"] = self._filter_all(active, groups, judged, gone, own)
+        return Plan(first, copies, own, far, others, refused)
+
+    def _planned_rates(
+        self, active: ActiveEventTable, groups: dict[int, Group], plan: Plan
+    ) -> pd.Series:
+        """Return the rate of every row once `_resolve` has rated the kept ones."""
+        rates = active.table.k.astype(float).copy()
+        for i, j in plan.kept.items():
+            tight = self._tight.get(j)
+            if groups[i].further and isinstance(tight, Tight):
+                if self._is_rerated(active, j, tight):
+                    rates.at[j] = self._rate(tight.barrier)
+        return rates
+
+    @staticmethod
+    def _is_rerated(active: ActiveEventTable, idx: int, tight: Tight) -> bool:
+        """Whether a further refinement gives a row another barrier."""
+        listed = float(active.table.at[idx, "energy_barrier"])
+        return abs(tight.barrier - listed) > SAME_EV
+
+    def _rate(self, barrier: float) -> float:
+        """Return the rate over a barrier, in inverse picoseconds."""
+        kt = KB * self.data["temperature_K"]
+        return self.data["k0_ps_inv"] * float(np.exp(-barrier / kt))
 
     def _remove(self, active: ActiveEventTable, gone: list[int]) -> None:
         """Remove rows, and keep what is known of the others under their new labels."""
@@ -857,7 +936,7 @@ class CuPairRun:
         assert isinstance(tight, Tight)
         rows = active.table
         old = self._label(rows.loc[idx])
-        moved = abs(tight.barrier - old["barrier_eV"]) > SAME_EV
+        moved = self._is_rerated(active, idx, tight)
         self._place(rows, idx, tight.path.saddle_positions, tight.barrier if moved else None)  # fmt: skip
         self._adopt(active, idx, tight.path)
         if moved:
@@ -882,9 +961,8 @@ class CuPairRun:
         rows.at[idx, "outer_saddle_displacements"] = shift[outer]
         rows.at[idx, "failed"] = None
         if barrier is not None:
-            kt = KB * self.data["temperature_K"]
             rows.at[idx, "energy_barrier"] = barrier
-            rows.at[idx, "k"] = self.data["k0_ps_inv"] * float(np.exp(-barrier / kt))
+            rows.at[idx, "k"] = self._rate(barrier)
 
     def _gaps(
         self, a: ReconstructionOutput, b: ReconstructionOutput
@@ -897,7 +975,12 @@ class CuPairRun:
         )
 
     def _filter_distant(
-        self, active: ActiveEventTable, groups: dict[int, Group], gone: set[int]
+        self,
+        active: ActiveEventTable,
+        paths: dict[int, ReconstructionOutput],
+        groups: dict[int, Group],
+        gone: set[int],
+        own: set[int],
     ) -> tuple[dict[int, int], str | None]:
         """Reduce an overfull far list to its eight translations.
 
@@ -911,10 +994,11 @@ class CuPairRun:
             return {}, None
         directions: dict[str, list[int]] = {}
         for i in fast:
-            path = rows.at[i, "checked"]
-            if not isinstance(path, ReconstructionOutput):
+            if i not in own and not isinstance(
+                rows.at[i, "checked"], ReconstructionOutput
+            ):
                 return {}, rows.at[i, "failed"]["kind"]
-            end = self.fcc.assign(path.min2_positions)[2]
+            end = self.fcc.assign(paths[i].min2_positions)[2]
             direction = self.fcc.direction(self.geometry, end)
             if rows.at[i, "refined"] != "T" or direction is None:
                 return {}, "unclassified"
@@ -1153,9 +1237,9 @@ class CuPairRun:
         active: ActiveEventTable,
         paths: dict[int, ReconstructionOutput],
         groups: dict[int, Group],
-        judged: dict[int, tuple[dict, dict]],
-        out: set[int],
-    ) -> dict[int, int]:
+        judged: Collection[int],
+        out: Collection[int],
+    ) -> tuple[dict[int, int], set[int]]:
         """Decide what each failed placement is, before it can shorten the wait.
 
         A placement fails if the relaxation from its saddle misses the end that its
@@ -1169,21 +1253,20 @@ class CuPairRun:
 
         Anything else stays as it is, and holds the draw. No catalogue event is
         purged, because one failed placement does not show that its event is wrong.
-        Return each copy with its kept row.
+        Return each copy with its kept row, and the exits of their own.
         """
-        copies = {}
-        for idx, (entry, _) in judged.items():
+        copies: dict[int, int] = {}
+        own: set[int] = set()
+        for idx in judged:
             if idx not in paths or not groups[idx].whole:
                 continue
             verified = [i for i in groups[idx].rows if i not in out and i not in judged]
             kept = self._kept(active, groups[idx], out, judged)
             if kept == idx:
-                self._adopt(active, idx, paths[idx])
-                entry["outcome"] = "own_exit"
+                own.add(idx)
             elif len(verified) < 2 or self.unique_all:
                 copies[idx] = kept
-                entry["outcome"] = "copy"
-        return copies
+        return copies, own
 
     def _landing(
         self, report: dict[str, Any], before: np.ndarray
@@ -1307,6 +1390,7 @@ class CuPairRun:
         groups: dict[int, Group],
         judged: Collection[int],
         gone: set[int],
+        own: set[int],
     ) -> tuple[dict[int, int], list[str]]:
         """Keep one row of each whole group, at any separation and atom.
 
@@ -1321,7 +1405,9 @@ class CuPairRun:
                 i
                 for i in group.rows
                 if i not in gone
-                and isinstance(rows.at[i, "checked"], ReconstructionOutput)
+                and (
+                    i in own or isinstance(rows.at[i, "checked"], ReconstructionOutput)
+                )
             ]
             if len(left) < 2:
                 continue
