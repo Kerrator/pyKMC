@@ -167,6 +167,10 @@ rate, the first set counts. `audit.choices` gives the returned rows, the total r
 that was judged, if there was more than one. A list with more than 64 different sets is held, and so is one
 that needs more than 1024 orders of the rows to find them.
 
+Rows with the same event number, atom and barrier have a `tied_rank` in `restored`, `choices`, `merged` and
+`removed` (`kept_tied_rank` for a kept row). It counts them from 0 in an order set by their positions, which
+does not depend on the table. It says which row is which within the step and is no ranking by distance.
+
 Any other row returns to the list (`audit.restored`) and is judged with it. A comparison that cannot be
 settled then holds the list. `placements.left_out` gives the engine's own reason for each added copy.
 

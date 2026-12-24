@@ -356,6 +356,8 @@ class CuPairRun:
         self.restored: list[dict[str, Any]] = []
         # The place of each row in an order that does not depend on the table's
         self._ranks: dict[int, int] = {}
+        # And that among the rows that the record would name alike
+        self._tied: dict[int, int] = {}
         self._returned: frozenset[int] = frozenset()
         self._rounds: list[Choice] = []
         self._turns: dict[bytes, str | None] = {}  # by product, for this minimum
@@ -839,7 +841,7 @@ class CuPairRun:
             if not self._step_back(active, paths, judged, back):
                 break
         self._returned = frozenset(restored.keys() - out)
-        self.restored = [restored[i] for i in sorted(self._returned)]
+        self.restored = [restored[i] | self._tie(i) for i in sorted(self._returned)]
         kept = plan.kept
         for i in plan.own:
             self._adopt(active, i, paths[i])
@@ -857,7 +859,7 @@ class CuPairRun:
             entry |= self._label(rows.loc[i]) | self._kept_label(rows, j)
             entry |= proof.get(i, {})
         merged |= returns
-        self.merged = [merged[i] for i in sorted(merged)]
+        self.merged = [merged[i] | self._tie(i) for i in sorted(merged)]
         unsettled = {g.rows[0]: g for g in groups.values() if not g.whole}
         doubts = [self._doubt(active, g) for g in unsettled.values()]
         doubts += self._new_overlaps(active, final, resolved)
@@ -1139,6 +1141,10 @@ class CuPairRun:
         rows = active.table
         order = sorted(range(len(rows)), key=lambda i: self._content(rows.loc[i]))
         self._ranks = {i: n for n, i in enumerate(order)}
+        alike: dict[tuple, list[int]] = {}
+        for i in order:
+            alike.setdefault(tuple(self._label(rows.loc[i]).values()), []).append(i)
+        self._tied = {i: n for tied in alike.values() if len(tied) > 1 for n, i in enumerate(tied)}  # fmt: skip
         for column in ("checked", "failed"):
             if column not in rows:
                 rows[column] = pd.Series([None] * len(rows), index=rows.index, dtype=object)  # fmt: skip
@@ -1416,9 +1422,15 @@ class CuPairRun:
             f"{prefix}rate_ps_inv": float(row["k"]),
         }
 
+    def _tie(self, idx: int, prefix: str = "") -> dict[str, int]:
+        """Tell a row from those with the same name, by its place among them."""
+        if idx not in self._tied:
+            return {}
+        return {f"{prefix}tied_rank": self._tied[idx]}
+
     def _kept_label(self, rows: pd.DataFrame, idx: int) -> dict[str, Any]:
         """Name a kept row, with its listed barrier if its rate was resolved."""
-        label = self._label(rows.loc[idx], "kept_")
+        label = self._label(rows.loc[idx], "kept_") | self._tie(idx, "kept_")
         if idx in self._listed:
             label["kept_listed_barrier_eV"] = self._listed[idx]
         return label
@@ -1445,7 +1457,7 @@ class CuPairRun:
         change = sum(r["new_rate_ps_inv"] - r["rate_ps_inv"] for r in rerated)
         before = float(rows.k.drop(list(out)).sum()) - change
         removed = [
-            self._label(rows.loc[i]) | self._kept_label(rows, j) | proof
+            self._label(rows.loc[i]) | self._tie(i) | self._kept_label(rows, j) | proof
             for i, (j, proof) in copies.items()
         ]
         out.update(copies)

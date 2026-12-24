@@ -1010,7 +1010,7 @@ def test_a_merged_rotation_needs_a_row_that_supports_it_as_it_is_drawn():
 
 
 def test_the_order_of_dropped_rows_does_not_decide_which_of_them_return(monkeypatch):
-    """Two copies of which only one supports a third row, and a chain of three rotations, give one list in every order. If another choice of the rows that return would hold the list, it is held, and so is a list with more distinct choices than the limit.
+    """Two copies of which only one supports a third row, and a chain of three rotations, give one list in every order. If another choice of the rows that return would hold the list, it is held, and so is a list with more distinct choices than the limit. The record tells rows with one name apart.
 
     Gap: the first row taken from the table stood for the others, so the number of rates and the hold followed the table. A choice that was found twice counted twice.
     """
@@ -1027,8 +1027,8 @@ def test_the_order_of_dropped_rows_does_not_decide_which_of_them_return(monkeypa
             frame[1, 0] += shift
         return ReconstructionOutput(x, *frames, 0.0)
 
-    def judged(ends, order, final=None):
-        """Reference 1, at another atom, misses its product and makes 0 take ``final``."""
+    def judged(ends, order, final=None, tied=()):
+        """Reference 1, at another atom, misses its product and makes 0 take ``final``. The ``tied`` rows share reference 7."""
         rows = [i for i in (0, 1) if i in ends] + list(order)
         paths = {i: path(*ends[i][:2]) for i in rows}
         products = {i: p.min2_positions for i, p in paths.items()}
@@ -1036,17 +1036,18 @@ def test_the_order_of_dropped_rows_does_not_decide_which_of_them_return(monkeypa
         atoms = [int(i == 1) for i in rows]
         barriers = np.array([ends[i][2] for i in rows])
         active = ActiveEventTable(cfg, None)
-        active.table = table(energy_barrier=barriers, num_reference_event=rows, atom_index=atoms, k=1.25 * np.exp(-barriers / (KB * 500))).assign(neighbors=[around[a] for a in atoms], saddle_positions=[paths[i].saddle_positions[around[a]] for i, a in zip(rows, atoms, strict=True)], final_positions=[products[i][around[a]] for i, a in zip(rows, atoms, strict=True)], outer_atoms=None, outer_saddle_displacements=None)  # fmt: skip
+        active.table = table(energy_barrier=barriers, num_reference_event=[7 if i in tied else i for i in rows], atom_index=atoms, k=1.25 * np.exp(-barriers / (KB * 500))).assign(neighbors=[around[a] for a in atoms], saddle_positions=[paths[i].saddle_positions[around[a]] for i, a in zip(rows, atoms, strict=True)], final_positions=[products[i][around[a]] for i, a in zip(rows, atoms, strict=True)], outer_atoms=None, outer_saddle_displacements=None)  # fmt: skip
         active.remove_duplicates(cell.cell, near)
-        assert list(active.dropped.num_reference_event) == list(order)
+        assert len(active.dropped) == len(order)
 
         def reconstruct(i, t):
             if t is not active:
                 return Ok(path(*final[:2]))
-            reference = t.table.at[i, "num_reference_event"]
-            if reference == 1:
+            row = t.table.loc[i]
+            if row["num_reference_event"] == 1:
                 return Err(ErrorInfo(ErrorType.RECONSTRUCTION_INVALID_MIN2, "missed", variables=dict(landing=paths[1])))  # fmt: skip
-            return Ok(paths[reference])
+            saddles = (np.abs(p.saddle_positions[row["neighbors"]] - row["saddle_positions"]).max() for p in paths.values())  # fmt: skip
+            return Ok(list(paths.values())[int(np.argmin(list(saddles)))])
 
         def refine(t, labels):  # only the first two find a saddle again
             return [(path(*final[:2]).saddle_positions, final[2]) if t.table.at[i, "num_reference_event"] < 2 else None for i in labels]  # fmt: skip
@@ -1088,6 +1089,14 @@ def test_the_order_of_dropped_rows_does_not_decide_which_of_them_return(monkeypa
         for order in swapped:
             found = judged(steps, order, (saddle, 0.008, 0.234))
             assert (found[0], found[2]) == (kept, len(kept) == 3), order
+    # The ends of the chain or its middle return, told apart by their ranks alone
+    records = []
+    for order in ((2, 3, 4), (3, 4, 2)):
+        judged(chain, order, tied=order)
+        records.append([[r["tied_rank"] for r in c["restored"]] for c in run.choices])
+    assert records[0] == records[1]
+    assert sorted(sum(records[0], [])) == [0, 1, 2]
+    assert sorted(map(len, records[0])) == [1, 2]
     # Four chains, each of a middle row and two ends, give 16 sets
     chains = {0: (0, 0, 0.23)}
     for n in range(12):
