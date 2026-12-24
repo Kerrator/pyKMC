@@ -164,7 +164,8 @@ are supported by a third, so more than one set of rows can be valid to return. T
 the order of the table: rows are taken by event number, then atom. All other valid sets are judged too. If one
 of them gives a list that is flagged, that list is left and held. If they differ only in the rows or the
 rate, the first set counts. `audit.choices` gives the returned rows, the total rate and the flag of each set
-that was judged, if there was more than one. A list with more than 64 sets is held.
+that was judged, if there was more than one. A list with more than 64 different sets is held, and so is one
+that needs more than 1024 orders of the rows to find them.
 
 Any other row returns to the list (`audit.restored`) and is judged with it. A comparison that cannot be
 settled then holds the list. `placements.left_out` gives the engine's own reason for each added copy.

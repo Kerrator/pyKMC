@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import replace
-from itertools import islice
+from itertools import chain
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable, Collection, Iterator, NamedTuple
@@ -47,7 +47,8 @@ MOVED_A = (
 RETURN_A = 0.05  # largest atom distance between a hop and its way back
 LAMMPS_SKIN_A = 2.0  # neighbour skin of LAMMPS in metal units, if none is set
 RETURN_EV = 0.05  # and largest difference of the way back from its expected barrier
-MOST_CHOICES = 64  # ways to choose the rows that return, before a list is held
+MOST_CHOICES = 64  # sets of rows that may return, before a list is held
+MOST_ORDERS = 1024  # and orders of the rows tried to find them
 
 
 class Draw(NamedTuple):
@@ -355,7 +356,9 @@ class CuPairRun:
         self.restored: list[dict[str, Any]] = []
         # The place of each row in an order that does not depend on the table's
         self._ranks: dict[int, int] = {}
+        self._returned: frozenset[int] = frozenset()
         self._rounds: list[Choice] = []
+        self._turns: dict[bytes, str | None] = {}  # by product, for this minimum
         self.choices: list[dict[str, Any]] = []
         # The last hop: its start, its saddle and the barrier of its way back
         self.last_hop: tuple[np.ndarray, np.ndarray, float] | None = None
@@ -598,6 +601,7 @@ class CuPairRun:
         """
         self.filters, self.settled, self.merged, self.restored = [], [], [], []
         self.choices, self._listed, self._before = [], {}, before
+        self._turns = {}
         if not self.check_paths:
             return
         first = self._take_back(active)
@@ -605,34 +609,39 @@ class CuPairRun:
         distant = self.unique_fast and self._is_distant(environments)
         self._remember(active, reconstruct, refine, relax)
         assert self._reconstruct is not None
-        todo: list[tuple[Choice, ...]] = [()]
-        orders, flagged, many = [], False, False
-        while todo and not flagged and len(orders) < MOST_CHOICES:
-            fixed = todo.pop(0)
+        orders, sets, flagged, many = [], set(), False, ""
+        todo: list[Iterator[tuple[Choice, ...]]] = [iter([()])]
+        ways = chain.from_iterable(todo)  # reads what is added to it below as well
+        fixed = next(ways, None)
+        while fixed is not None and not flagged:
             order = self._order(fixed)
-            if order is None:
-                continue  # no order of the rows gives these choices
-            orders.append(order)
+            assert order is not None
             active.table = listed.copy()
             failures = self._settle(active, first, distant, order)
-            for n, (links, back) in enumerate(self._rounds[len(fixed) :], len(fixed)):
-                others = list(islice(self._covers(links), MOST_CHOICES + 1))
-                many |= len(others) > MOST_CHOICES
-                todo += [(*self._rounds[:n], Choice(links, o)) for o in dict.fromkeys(others) if o != back]  # fmt: skip
-            if todo or len(orders) > 1:
+            sets.add(self._returned)
+            if len(sets) > MOST_CHOICES:
+                many = f"more than {MOST_CHOICES} ways to choose the rows that return"
+            elif len(orders) == MOST_ORDERS:
+                many = f"more than {MOST_ORDERS} orders of the rows to try"
+            if many:
+                break
+            orders.append(order)
+            todo += [self._others(self._rounds[:n], self._rounds[n]) for n in range(len(fixed), len(self._rounds))]  # fmt: skip
+            fixed = next(ways, None)
+            if fixed is not None or len(orders) > 1:
                 rate, restored = float(active.table.k.sum()), self.restored
                 self.inspect(active, before, environments, self._reconstruct)
                 flagged = self.review["flagged"]
-                self.choices.append(dict(restored=restored, total_rate_ps_inv=rate, flagged=flagged))  # fmt: skip
-        if not flagged and len(orders) > 1:
+                choice = dict(restored=restored, total_rate_ps_inv=rate, flagged=flagged)  # fmt: skip
+                if choice not in self.choices:
+                    self.choices.append(choice)
+        if not flagged and (many or len(orders) > 1):
             active.table = listed.copy()
             failures = self._settle(active, first, distant, orders[0])
-        if len(orders) < 2:
+        if len(self.choices) < 2:
             self.choices = []
-        many |= any(self._order(fixed) is not None for fixed in todo)
-        if many and not flagged:
-            reason = f"more than {MOST_CHOICES} ways to choose the rows that return"
-            self._report(active, set(), "choices", {}, [reason])
+        if many:
+            self._report(active, set(), "choices", {}, [many])
         for entry, frames in failures:
             self._keep_failure(entry, frames, before)
 
@@ -700,20 +709,54 @@ class CuPairRun:
             left.remove(i)
         return order
 
-    def _covers(self, links: dict[int, set[int]]) -> Iterator[frozenset[int]]:
-        """Yield each set of rows that stands for all others and holds no linked two.
+    def _others(
+        self, fixed: list[Choice], last: Choice
+    ) -> Iterator[tuple[Choice, ...]]:
+        """Yield the ``fixed`` choices with each other choice that could follow them."""
+        for back in self._ways(fixed, last.links):
+            if back != last.back:
+                yield (*fixed, Choice(last.links, back))
 
-        The first takes the rows by their rank. A set can come up twice.
+    def _ways(
+        self, fixed: Collection[Choice], links: dict[int, set[int]]
+    ) -> Iterator[frozenset[int]]:
+        """Yield each set of these rows that some order returns after ``fixed``, once.
+
+        Rows that no chain of links joins are chosen one group after the other, so a
+        choice that no order gives is not combined with those of the other groups.
         """
         if not links:
             yield frozenset()
             return
-        lowest = min(links, key=self._ranks.__getitem__)
-        for i in (lowest, *sorted(links[lowest], key=self._ranks.__getitem__)):
-            gone = links[i] | {i}
-            rest = {j: near - gone for j, near in links.items() if j not in gone}
-            for others in self._covers(rest):
+        linked = [min(links, key=self._ranks.__getitem__)]
+        for i in linked:  # grows while linked rows are found
+            linked += sorted(links[i] - set(linked), key=self._ranks.__getitem__)
+        group = {i: links[i] for i in linked}
+        rest = {i: near for i, near in links.items() if i not in group}
+        for back in self._covers(group, set(group), set()):
+            chosen = (*fixed, Choice(group, back))
+            if self._order(chosen) is not None:
+                for others in self._ways(chosen, rest):
+                    yield back | others
+
+    def _covers(
+        self, links: dict[int, set[int]], left: set[int], tried: set[int]
+    ) -> Iterator[frozenset[int]]:
+        """Yield each set that stands for all of ``left`` and holds no linked two, once.
+
+        The first takes the rows by their rank. The sets with a row of ``tried`` came
+        before, so a set that could still take one of them is left out.
+        """
+        if not left:
+            if not tried:
+                yield frozenset()
+            return
+        lowest = min(left, key=self._ranks.__getitem__)
+        for i in (lowest, *sorted(links[lowest] & left, key=self._ranks.__getitem__)):
+            left = left - {i}
+            for others in self._covers(links, left - links[i], tried - links[i]):
                 yield others | {i}
+            tried = tried | {i}
 
     def _settle(
         self, active: ActiveEventTable, first: int, distant: bool, order: list[int]
@@ -795,7 +838,8 @@ class CuPairRun:
             back = [i for i in judged if i not in paths and i not in plan.elsewhere]
             if not self._step_back(active, paths, judged, back):
                 break
-        self.restored = [restored[i] for i in sorted(restored.keys() - out)]
+        self._returned = frozenset(restored.keys() - out)
+        self.restored = [restored[i] for i in sorted(self._returned)]
         kept = plan.kept
         for i in plan.own:
             self._adopt(active, i, paths[i])
@@ -1357,7 +1401,10 @@ class CuPairRun:
 
     def _turn(self, path: ReconstructionOutput) -> str | None:
         """Name the on-site rotation a path makes, from the atoms' labels."""
-        return self.fcc.rotation(self.geometry, path.min2_positions)
+        key = path.min2_positions.tobytes()
+        if key not in self._turns:
+            self._turns[key] = self.fcc.rotation(self.geometry, path.min2_positions)
+        return self._turns[key]
 
     @staticmethod
     def _label(row: pd.Series, prefix: str = "") -> dict[str, Any]:
@@ -2204,7 +2251,7 @@ class CuPairRun:
             self._transition(
                 ids, before, path.saddle_positions, after, event["refined"]
             )
-        self.geometry = geometry
+        self.geometry, self._turns = geometry, {}
 
     @staticmethod
     def _candidates(table: pd.DataFrame) -> list[dict[str, Any]]:

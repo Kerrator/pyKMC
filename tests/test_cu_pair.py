@@ -1010,9 +1010,9 @@ def test_a_merged_rotation_needs_a_row_that_supports_it_as_it_is_drawn():
 
 
 def test_the_order_of_dropped_rows_does_not_decide_which_of_them_return(monkeypatch):
-    """Two copies of which only one supports a third row, and a chain of three rotations, give one list in every order. If another choice of the rows that return would hold the list, it is held.
+    """Two copies of which only one supports a third row, and a chain of three rotations, give one list in every order. If another choice of the rows that return would hold the list, it is held, and so is a list with more distinct choices than the limit.
 
-    Gap: the first row taken from the table stood for the others, so the number of rates and the hold followed the table.
+    Gap: the first row taken from the table stood for the others, so the number of rates and the hold followed the table. A choice that was found twice counted twice.
     """
     cell, _, rotations = far_pair()
     x, turn, cfg = cell.positions, rotations[0], config()
@@ -1088,11 +1088,17 @@ def test_the_order_of_dropped_rows_does_not_decide_which_of_them_return(monkeypa
         for order in swapped:
             found = judged(steps, order, (saddle, 0.008, 0.234))
             assert (found[0], found[2]) == (kept, len(kept) == 3), order
-    # Too many choices to look at all of them
-    monkeypatch.setattr("pykmc.cu_pair.MOST_CHOICES", 1)
-    for order in ((2, 3, 4), (3, 2, 4)):
-        assert judged(chain, order)[2]
-        assert "more than 1 ways" in run.filters[-1]["refused"][0]
+    # Four chains, each of a middle row and two ends, give 16 sets
+    chains = {0: (0, 0, 0.23)}
+    for n in range(12):
+        chains[2 + n] = (0.021 * (n + 1), 0.025 + 0.035 * (n // 3) + (0, -0.008, 0.008)[n % 3], 0.23)  # fmt: skip
+    rows = tuple(chains)[1:]
+    for limit, order in ((16, rows), (15, rows[::-1])):
+        monkeypatch.setattr("pykmc.cu_pair.MOST_CHOICES", limit)
+        kept, _, flagged = judged(chains, order)
+        assert (kept, flagged) == ([0, 2, 5, 8, 11], limit < 16)
+        sets = {tuple(r["reference"] for r in c["restored"]) for c in run.choices}
+        assert len(sets) == len(run.choices) == limit
 
 
 def test_a_failed_rotation_may_step_back_along_its_ridge_by_the_width_of_one_saddle():
