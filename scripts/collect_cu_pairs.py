@@ -313,6 +313,12 @@ def check_filters(step, run):
                     raise ValueError("a group in doubt lost a row")
         if total is not None:
             agree(total, step["total_rate_ps_inv"], "filtered rate")
+        for path in (p for r in reports if r["kind"] == "elsewhere" for p in r["removed"]):  # fmt: skip
+            keys = ("atom", "reference", "barrier_eV", "rate_ps_inv")
+            final = [[row[key] for key in keys] for row in step["candidates"]]
+            for role in ("near", "kept"):
+                if [path[f"{role}_{key}"] for key in keys] not in final:
+                    raise ValueError(f"the {role} path of one that starts elsewhere is missing from the draw")  # fmt: skip
         keys = ("atom", "reference", "rate_ps_inv")
         known = [[row[key] for key in keys] for row in step["candidates"] + removed]
         for path in removed + [m for m in merged if m["kind"] != "returns"]:

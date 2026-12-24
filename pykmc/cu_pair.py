@@ -88,7 +88,8 @@ class Plan(NamedTuple):
     Each dict gives the kept row of a copy: one the engine dropped, a failed one,
     one of an overfull far list, or any other. ``own`` are failed rows that are exits
     of their own. ``elsewhere`` are failed rows whose saddle belongs to another
-    minimum, with the row that is this minimum's exit there and the evidence.
+    minimum, with the row that is this minimum's exit there, the row that leads to
+    that minimum and the evidence.
     ``refused`` says why groups were left, by filter.
     """
 
@@ -97,7 +98,7 @@ class Plan(NamedTuple):
     own: set[int]
     far: dict[int, int]
     others: dict[int, int]
-    elsewhere: dict[int, tuple[int, dict[str, Any]]]
+    elsewhere: dict[int, tuple[int, int, dict[str, Any]]]
     refused: dict[str, list[str]]
 
     @property
@@ -626,8 +627,9 @@ class CuPairRun:
             ("all", plan.others),
         ):
             self._report(active, out, kind, {i: (j, proof[i]) for i, j in found.items()}, plan.refused.get(kind, []))  # fmt: skip
-        self._report(active, out, "elsewhere", plan.elsewhere, [])
-        settled = plan.copies | {i: j for i, (j, _) in plan.elsewhere.items()}
+        gone_by = {i: (j, self._label(rows.loc[near], "near_") | shown) for i, (j, near, shown) in plan.elsewhere.items()}  # fmt: skip
+        self._report(active, out, "elsewhere", gone_by, [])
+        settled = plan.copies | {i: j for i, (j, _) in gone_by.items()}
         for i, (entry, report) in judged.items():
             if i in settled:
                 entry |= self._label(rows.loc[settled[i]], "kept_")
@@ -660,28 +662,31 @@ class CuPairRun:
         gone |= far.keys()
         others, refused["all"] = self._filter_all(active, groups, judged, gone, own)
         gone |= others.keys()
-        verified = [i for i in paths if i not in gone and i not in judged]
-        elsewhere = {}
+        plan = Plan(first, copies, own, far, others, {}, refused)
+        final, barriers = self._planned_paths(active, paths, groups, plan)
+        verified = {i: p for i, p in final.items() if i not in gone and i not in judged}
         for idx in judged:
             if idx not in paths:
-                found = self._find_elsewhere(active, paths, verified, idx)
+                found = self._find_elsewhere(active, verified, barriers, idx)
                 if found is not None:
-                    elsewhere[idx] = found
-        return Plan(first, copies, own, far, others, elsewhere, refused)
+                    plan.elsewhere[idx] = found
+        return plan
 
     def _find_elsewhere(
         self,
         active: ActiveEventTable,
-        paths: dict[int, ReconstructionOutput],
-        verified: list[int],
+        verified: dict[int, ReconstructionOutput],
+        barriers: pd.Series,
         idx: int,
-    ) -> tuple[int, dict[str, Any]] | None:
+    ) -> tuple[int, int, dict[str, Any]] | None:
         """Show that a failed row crosses a rotation's ridge from another minimum.
 
         The energy is nearly flat along the ridge of an on-site rotation, and the
         ridge goes on to the next site. A refinement can stop there, where the two
         sides are the neighbouring minimum and its rotation. That is no exit of the
-        current minimum. The row leaves the list only if all of this holds:
+        current minimum. ``verified`` are the rows that stay, each with the path that
+        the draw would execute, and ``barriers`` are those they would have. The row
+        leaves the list only if all of this holds:
 
         - No relaxation from its saddle comes to the current minimum, whether pushed
           toward it by the share that a reconstruction uses, by a third of that, or
@@ -693,18 +698,18 @@ class CuPairRun:
         - The product that the event predicts is the one of that rotation, or it
           lies on the far side of the failed row's saddle.
 
-        Return the row of that rotation and the evidence.
+        Return the row of that rotation, the one that ends on the near side and the
+        evidence.
         """
         sides = self._look_around(active, idx)
-        if sides is None:
+        if sides is None or not verified:
             return None
-        barriers = active.table["energy_barrier"].astype(float)
-        source, _ = min(((self.fcc.gap(paths[i].min2_positions, sides.source), i) for i in verified), default=(np.inf, -1))  # fmt: skip
+        source, near = min((self.fcc.gap(p.min2_positions, sides.source), i) for i, p in verified.items())  # fmt: skip
         atoms = np.asarray(active.table.at[idx, "neighbors"], dtype=int)
         predicted = np.asarray(active.table.at[idx, "final_positions"])
         far = min(self.fcc.gap(end[atoms], predicted) for end in sides.ends)
-        for i in sorted(verified, key=lambda i: self.fcc.gap(paths[i].saddle_positions, sides.saddle)):  # fmt: skip
-            path, turn = paths[i], self._turn(paths[i])
+        for i in sorted(verified, key=lambda i: self.fcc.gap(verified[i].saddle_positions, sides.saddle)):  # fmt: skip
+            path, turn = verified[i], self._turn(verified[i])
             proof = dict(
                 clear_A=sides.clear,
                 parted_A=sides.parted,
@@ -720,7 +725,7 @@ class CuPairRun:
                 and max(proof["saddle_max_A"], proof["product_max_A"]) <= CLOSE_A
                 and source <= SAME_A
             ):
-                return i, proof
+                return i, near, proof
         return None
 
     def _step_back(
@@ -810,6 +815,24 @@ class CuPairRun:
             parted = min(parted, *(self.fcc.gap(x, source) for x in ends))
             found.append((saddle, source, ends))
         return Sides(*found[0], clear, parted)
+
+    def _planned_paths(
+        self,
+        active: ActiveEventTable,
+        paths: dict[int, ReconstructionOutput],
+        groups: dict[int, Group],
+        plan: Plan,
+    ) -> tuple[dict[int, ReconstructionOutput], pd.Series]:
+        """Return every path and barrier once `_resolve` has changed the kept rows."""
+        final = dict(paths)
+        barriers = active.table["energy_barrier"].astype(float).copy()
+        for i, j in plan.kept.items():
+            tight = self._tight.get(j)
+            if groups[i].further and isinstance(tight, Tight):
+                final[j] = tight.path
+                if self._is_rerated(active, j, tight):
+                    barriers.at[j] = tight.barrier
+        return final, barriers
 
     def _planned_rates(
         self, active: ActiveEventTable, groups: dict[int, Group], plan: Plan

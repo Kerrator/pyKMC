@@ -817,19 +817,24 @@ def test_a_failed_row_over_a_neighbouring_minimum_leaves_only_if_all_of_it_is_sh
             return close if part < 0.1 else near
         return far
 
-    def judged(rows=(hop, turn), predicted=beyond, off=0.001, again=further, **ends):
+    def judged(rows=(hop, turn), predicted=beyond, off=0.001, again=further, last=None, **ends):  # fmt: skip
+        """``last`` is the path of the hops once they are refined further."""
         paths = [Ok(path) for path in rows]
-        size, barriers = len(rows), [0.1 if path is hop else 0.23 for path in rows]
+        size, barriers = len(rows), [0.23 if path is turn else 0.1 for path in rows]
         active = ActiveEventTable(SimpleNamespace(), None)
         active.table = table(energy_barrier=[*barriers, 0.23 + off]).assign(neighbors=[np.arange(len(x))] * (size + 1), saddle_positions=[*(p.saddle_positions for p in rows), saddle], final_positions=[*(p.min2_positions for p in rows), predicted], outer_atoms=None, outer_saddle_displacements=None)  # fmt: skip
 
         def reconstruct(i, t):
+            if i < size and last is not None and t is not active:
+                return Ok(last)
             if i < size:
                 return paths[i]
             lost = dict(start=beside, saddle=t.table.at[i, "saddle_positions"])
             return Err(ErrorInfo(ErrorType.RECONSTRUCTION_INVALID_MIN1, "missed", variables=lost))  # fmt: skip
 
         def refine(_, labels):
+            if last is not None and labels != [size]:
+                return [(last.saddle_positions, 0.1)] * len(labels)
             return [None if again is None else (again, 0.23)] * len(labels)
 
         run.remove_repeats(active, x, 12, reconstruct, refine, lambda frame: relax(frame, **ends))  # fmt: skip
@@ -843,12 +848,17 @@ def test_a_failed_row_over_a_neighbouring_minimum_leaves_only_if_all_of_it_is_sh
         assert (left, flagged) == (0, False)
         (entry,), (report,) = run.settled, run.filters
         assert entry["outcome"] == report["kind"] == "elsewhere"
-        assert entry["kept_reference"] == 1 and report["removed"][0]["kept_rotation"]
+        (proof,) = report["removed"]
+        assert entry["kept_reference"] == 1 and proof["near_reference"] == 0
         assert collector.check_filters(step, settings) == 1
-    (proof,) = report["removed"]
-    for key, value in (("clear_A", 0.01), ("parted_A", 0.0), ("saddle_max_A", 0.5), ("near_side_max_A", 0.1), ("kept_rotation", None), ("product_max_A", 0.5)):  # fmt: skip
-        with pytest.raises(ValueError):
-            collector.check_elsewhere(proof | {key: value})
+        for key, value in (("clear_A", 0.01), ("parted_A", 0.0), ("saddle_max_A", 0.5), ("near_side_max_A", 0.1), ("kept_rotation", None), ("product_max_A", 0.5)):  # fmt: skip
+            with pytest.raises(ValueError):
+                collector.check_elsewhere(proof | {key: value})
+        for key in ("near_reference", "kept_reference", "near_rate_ps_inv"):
+            old, proof[key] = proof[key], 9
+            with pytest.raises(ValueError, match="missing from the draw"):
+                collector.check_filters(step, settings)
+            proof[key] = old
     entry["reference"] = 7
     with pytest.raises(ValueError, match="without its evidence"):
         collector.check_filters(step, settings)
@@ -863,6 +873,26 @@ def test_a_failed_row_over_a_neighbouring_minimum_leaves_only_if_all_of_it_is_sh
         dict(off=0.006),
     ):
         assert judged(**options)[:2] == (1, True), options
+
+    def near(gap, shift):
+        end, top = beside.copy(), hop.saddle_positions.copy()
+        end[5, 0] += gap
+        top[5, 0] += shift
+        return replace(hop, min2_positions=end, saddle_positions=top)
+
+    # Two copies of the hop end 0.008 A from the near side, and the one that stays
+    # takes another path. Only where that one ends counts
+    for gap, left in ((0.0, -1), (0.016, 0)):
+        rows = (near(0.008, 0.0), near(0.008, 0.02), turn)
+        found = judged(rows=rows, last=near(gap, 0.01))
+        assert found[:2] == (left, gap > 0)
+        assert run.settled[0]["outcome"] == ("unresolved" if gap else "elsewhere")
+        reports = {r["kind"]: r["removed"] for r in run.filters}
+        assert len(reports["all"]) == 1
+        if not gap:
+            (proof,) = reports["elsewhere"]
+            assert proof["near_side_max_A"] == 0.0 and proof["near_reference"] == 0
+            assert collector.check_filters(found[2], settings) == 2
 
 
 def test_a_failed_rotation_may_step_back_along_its_ridge_by_the_width_of_one_saddle():

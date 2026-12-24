@@ -91,9 +91,13 @@ and `audit.filters` keeps it under `elsewhere`:
 |---|---|
 | `clear_A` | Relaxations from the saddle toward the start, at the push of a reconstruction and at a third of it, and to the other side all end more than 0.4 Å from the current minimum. So do those from its further refinement, if there is one |
 | `parted_A` | The two sides are more than 0.4 Å apart |
-| `near_side_max_A` | The near side is the end of a verified row, within 0.01 Å |
+| `near_side_max_A`, `near_*` | The near side is the end of a verified row, within 0.01 Å. `near_atom`, `near_reference`, `near_barrier_eV` and `near_rate_ps_inv` name that row |
 | `saddle_max_A`, `kept_rotation` | A verified row makes an on-site rotation within 0.4 Å of the saddle and 5 meV of its barrier |
 | `product_max_A` | The product that the event predicts is the one of that rotation, or lies on the far side, within 0.4 Å |
+
+The rows are compared as they would be drawn: without those that leave the list, and with the path and the
+barrier that a further refinement gives a kept row. The collector checks that the near row and the
+rotation are both among the candidates of the draw.
 
 If no such rotation is listed, the turn that the event predicts would be lost. Its saddle is then moved back
 along the ridge by 0.01 Å, straight away from the further refinement. Saddles that close count as one here.
