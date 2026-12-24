@@ -978,7 +978,9 @@ def test_a_merged_rotation_needs_a_row_that_supports_it_as_it_is_drawn():
         (entry,) = run.merged
         assert entry["saddle_max_A"] == pytest.approx(0.3 + final[0])
         assert entry["product_max_A"] == pytest.approx(final[1])
-        assert entry["kept_barrier_eV"] == final[2]
+        # It has a new barrier only where that is more than 1 meV from the listed one
+        assert len(run.filters[0]["rerated"]) == (final[2] == 0.234)
+        assert entry["kept_barrier_eV"] == pytest.approx(final[2])
         for key, value in (("kept_barrier_eV", 0.236), ("kept_reference", 1), ("kept_rate_ps_inv", 0.1)):  # fmt: skip
             old, entry[key] = entry[key], value
             with pytest.raises(ValueError, match="same rotation|missing from the draw"):
