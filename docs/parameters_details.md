@@ -59,7 +59,7 @@
   </details>
 - **`cu_hold`** : `bool`, default = `True`
   <details><summary>Description</summary>
-  With cu_check_paths, end a run as `unresolved` before a draw from a flagged list. If False, the draw is made and stays flagged.
+  With cu_check_paths, end a run as `unresolved` before a draw from a flagged list. A drawn candidate that then fails its reconstruction ends the run too. If False, a flagged list is drawn from and stays flagged, and a failed draw is repeated.
   </details>
 - **`n_steps`** : `int`, mandatory
   <details><summary>Description</summary>

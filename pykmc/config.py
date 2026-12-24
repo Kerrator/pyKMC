@@ -97,7 +97,7 @@ class ControlConfig(BaseModel):
     )
     cu_hold: bool = Field(
         default=True,
-        description="With cu_check_paths, end a run as `unresolved` before a draw from a flagged list. If False, the draw is made and stays flagged.",
+        description="With cu_check_paths, end a run as `unresolved` before a draw from a flagged list. A drawn candidate that then fails its reconstruction ends the run too. If False, a flagged list is drawn from and stays flagged, and a failed draw is repeated.",
     )
 
     n_steps: int = Field(

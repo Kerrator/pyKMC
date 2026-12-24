@@ -23,8 +23,8 @@ All notable changes to pyKMC are listed in this file. The format follows
 - `[Control] cu_unique_fast` removes verified copies of one path from such a run before the draw. `cu_unique_all` extends this to copies that both hold at any separation. A prepared input sets both.
 - Such a run refines further events if the final list, after its refinement and its duplicate checks, still leaves more than `1 - refine_thr` of its rate unrefined.
 - Such a run verifies its candidates before each draw. A placement that fails its reconstruction is removed if it repeats one verified path, and keeps the end it reached if that is another exit. Otherwise, or if the way back of the last hop is lost, the run ends as `unresolved` before time passes (`[Control] cu_hold`).
-- The record of such a run names the LAMMPS, pARTn and IRA libraries by digest and keeps the random numbers of each draw. The collector repeats the choice and the wait from them.
-- Such a run compares again every row that the engine's duplicate checks dropped. A distinct exit returns to the list, and a close saddle of a rotation is reported with its rate.
+- The record of such a run names the loaded LAMMPS, pARTn and IRA libraries and their Python wrappers by digest, and a run with an unknown one gives no estimate. It keeps the random numbers of each draw. The collector repeats the choice and the wait from them.
+- Such a run compares again every row that the engine's duplicate checks dropped. A distinct exit returns to the list. Each row that stays out is reported with its evidence, and a comparison that cannot be settled holds the run.
 - `scripts/prepare_cu_pair.py --refine-attempts` sets the tries per refinement. The default stays five.
 - `scripts/prepare_cu_pair.py --skin` sets the neighbour skin of a run, or `default` for LAMMPS's own. The prepared value stays 0.5 Å.
 - Event searches with the dimer method (`[EventSearch] style = dimer`) and with Python ARTn (`style = py_artn`), which can also refine events (`refine_style = py_artn`).
