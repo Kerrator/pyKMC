@@ -10,9 +10,10 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import replace
+from itertools import islice
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Callable, Collection, NamedTuple
+from typing import TYPE_CHECKING, Any, Callable, Collection, Iterator, NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -46,6 +47,7 @@ MOVED_A = (
 RETURN_A = 0.05  # largest atom distance between a hop and its way back
 LAMMPS_SKIN_A = 2.0  # neighbour skin of LAMMPS in metal units, if none is set
 RETURN_EV = 0.05  # and largest difference of the way back from its expected barrier
+MOST_CHOICES = 64  # ways to choose the rows that return, before a list is held
 
 
 class Draw(NamedTuple):
@@ -105,6 +107,16 @@ class Plan(NamedTuple):
     def kept(self) -> dict[int, int]:
         """Return the kept row of every copy."""
         return self.twins | self.copies | self.far | self.others
+
+
+class Choice(NamedTuple):
+    """Dropped rows that no row of the list supports, and those that returned.
+
+    ``links`` gives, for each such row, the others that could stand for it.
+    """
+
+    links: dict[int, set[int]]
+    back: frozenset[int]
 
 
 class Sides(NamedTuple):
@@ -341,6 +353,10 @@ class CuPairRun:
         # Rows the engine had dropped: those that stay out, and those that return
         self.merged: list[dict[str, Any]] = []
         self.restored: list[dict[str, Any]] = []
+        # The place of each row in an order that does not depend on the table's
+        self._ranks: dict[int, int] = {}
+        self._rounds: list[Choice] = []
+        self.choices: list[dict[str, Any]] = []
         # The last hop: its start, its saddle and the barrier of its way back
         self.last_hop: tuple[np.ndarray, np.ndarray, float] | None = None
         self.placements: dict[str, Any] = {}
@@ -574,16 +590,144 @@ class CuPairRun:
         own saddles to a tenth of the force limit, and gives the saddle of the whole
         cell and the barrier of each, or None. ``relax(positions)`` gives the
         minimum that a frame relaxes to.
+
+        Several sets of dropped rows can be valid to return, because a row may stand
+        for two others that do not stand for each other. `_settle` first takes the
+        set that the lowest event numbers give. If any other set gives a list that is
+        flagged, that one is left, so that it holds the step.
         """
-        self._relax, self._again, self._sides = relax, {}, {}
-        self._stepped = set()
         self.filters, self.settled, self.merged, self.restored = [], [], [], []
-        self._tight, self._refine, self._rerated = {}, refine, []
-        self._pairs, self._listed = {}, {}
-        self._before, self._reconstruct = before, reconstruct
+        self.choices, self._listed, self._before = [], {}, before
         if not self.check_paths:
             return
         first = self._take_back(active)
+        listed = active.table
+        distant = self.unique_fast and self._is_distant(environments)
+        self._remember(active, reconstruct, refine, relax)
+        assert self._reconstruct is not None
+        todo: list[tuple[Choice, ...]] = [()]
+        orders, flagged, many = [], False, False
+        while todo and not flagged and len(orders) < MOST_CHOICES:
+            fixed = todo.pop(0)
+            order = self._order(fixed)
+            if order is None:
+                continue  # no order of the rows gives these choices
+            orders.append(order)
+            active.table = listed.copy()
+            failures = self._settle(active, first, distant, order)
+            for n, (links, back) in enumerate(self._rounds[len(fixed) :], len(fixed)):
+                others = list(islice(self._covers(links), MOST_CHOICES + 1))
+                many |= len(others) > MOST_CHOICES
+                todo += [(*self._rounds[:n], Choice(links, o)) for o in dict.fromkeys(others) if o != back]  # fmt: skip
+            if todo or len(orders) > 1:
+                rate, restored = float(active.table.k.sum()), self.restored
+                self.inspect(active, before, environments, self._reconstruct)
+                flagged = self.review["flagged"]
+                self.choices.append(dict(restored=restored, total_rate_ps_inv=rate, flagged=flagged))  # fmt: skip
+        if not flagged and len(orders) > 1:
+            active.table = listed.copy()
+            failures = self._settle(active, first, distant, orders[0])
+        if len(orders) < 2:
+            self.choices = []
+        many |= any(self._order(fixed) is not None for fixed in todo)
+        if many and not flagged:
+            reason = f"more than {MOST_CHOICES} ways to choose the rows that return"
+            self._report(active, set(), "choices", {}, [reason])
+        for entry, frames in failures:
+            self._keep_failure(entry, frames, before)
+
+    def _remember(
+        self,
+        active: ActiveEventTable,
+        reconstruct: Callable,
+        refine: Callable | None,
+        relax: Callable | None,
+    ) -> None:
+        """Keep these three for the step, each called once for one and the same input.
+
+        So the same paths are judged whichever dropped rows return.
+        """
+        paths: dict[tuple, Any] = {}
+        saddles: dict[tuple, Any] = {}
+        minima: dict[bytes, np.ndarray] = {}
+
+        def once(idx: int, table: Any) -> Any:
+            key = (table is active, *self._content(table.table.loc[idx]))
+            if key not in paths:
+                paths[key] = reconstruct(idx, table)
+            return paths[key]
+
+        def refined(table: ActiveEventTable, labels: list[int]) -> list:
+            assert refine is not None
+            keys = {i: self._content(table.table.loc[i]) for i in labels}
+            new = [i for i in labels if keys[i] not in saddles]
+            if new:
+                found = zip(new, refine(table, new), strict=True)
+                saddles.update({keys[i]: saddle for i, saddle in found})
+            return [saddles[keys[i]] for i in labels]
+
+        def relaxed(positions: np.ndarray) -> np.ndarray:
+            assert relax is not None
+            key = positions.tobytes()
+            if key not in minima:
+                minima[key] = relax(positions)
+            return minima[key]
+
+        self._reconstruct = once
+        self._refine = None if refine is None else refined
+        self._relax = None if relax is None else relaxed
+
+    def _order(self, fixed: Collection[Choice]) -> list[int] | None:
+        """Return the first order of the rows that makes all these choices, or None.
+
+        A row that did not return comes after one that stands for it.
+        """
+        order: list[int] = []
+        left = sorted(self._ranks, key=self._ranks.__getitem__)
+        while left:
+            ready = (
+                i
+                for i in left
+                if all(
+                    i not in links or i in back or links[i] & back & set(order)
+                    for links, back in fixed
+                )
+            )
+            i = next(ready, None)
+            if i is None:
+                return None
+            order.append(i)
+            left.remove(i)
+        return order
+
+    def _covers(self, links: dict[int, set[int]]) -> Iterator[frozenset[int]]:
+        """Yield each set of rows that stands for all others and holds no linked two.
+
+        The first takes the rows by their rank. A set can come up twice.
+        """
+        if not links:
+            yield frozenset()
+            return
+        lowest = min(links, key=self._ranks.__getitem__)
+        for i in (lowest, *sorted(links[lowest], key=self._ranks.__getitem__)):
+            gone = links[i] | {i}
+            rest = {j: near - gone for j, near in links.items() if j not in gone}
+            for others in self._covers(rest):
+                yield others | {i}
+
+    def _settle(
+        self, active: ActiveEventTable, first: int, distant: bool, order: list[int]
+    ) -> list[tuple[dict[str, Any], dict[str, np.ndarray]]]:
+        """Do what `remove_repeats` describes for one order of the dropped rows.
+
+        Return the entry and the frames of each failed placement.
+        """
+        self.filters, self.settled, self.merged, self.restored = [], [], [], []
+        self._again, self._sides, self._stepped = {}, {}, set()
+        self._tight, self._pairs, self._listed, self._rerated = {}, {}, {}, []
+        self._rounds = []
+        before, reconstruct = self._before, self._reconstruct
+        assert reconstruct is not None
         rows = active.table
         dropped = set(range(first, len(rows)))
         paths: dict[int, ReconstructionOutput] = {}
@@ -593,7 +737,6 @@ class CuPairRun:
         returns: dict[int, dict[str, Any]] = {}
         seen: set[int] = set()
         wanted = {*self._partners(active, first), *dropped}
-        distant = self.unique_fast and self._is_distant(environments)
         if distant:
             wanted |= {int(i) for i in rows.index[rows.energy_barrier < FAST_EV]}
         while True:
@@ -616,7 +759,7 @@ class CuPairRun:
             seen |= wanted
             dropped -= judged.keys()
             groups = self._groups(active, paths, judged, dropped)
-            merged = self._stay_out(active, paths, groups, dropped)
+            merged = self._stay_out(active, paths, groups, dropped, order)
             out = {*returns, *merged}
             back = dropped - out
             restored |= {i: self._label(rows.loc[i]) for i in back}
@@ -685,11 +828,14 @@ class CuPairRun:
         gone_by = {i: (j, self._label(rows.loc[near], "near_") | shown) for i, (j, near, shown) in plan.elsewhere.items()}  # fmt: skip
         self._report(active, out, "elsewhere", gone_by, [])
         settled = plan.copies | {i: j for i, (j, _) in gone_by.items()}
+        failures = []
         for i, (entry, report) in judged.items():
             if i in settled:
                 entry |= self._label(rows.loc[settled[i]], "kept_")
-            self._note_settled(entry, self._frames(report, paths.get(i)), before)
+            self._note_settled(entry)
+            failures.append((entry, self._frames(report, paths.get(i))))
         self._remove(active, sorted(out))
+        return failures
 
     def _plan(
         self,
@@ -937,14 +1083,18 @@ class CuPairRun:
 
         Those checks accept 0.4 A and, at one atom, 0.1 eV. Every refined row they
         dropped is compared again over the whole cell, whatever its rate, because
-        the total it is weighed against is not final yet. Return the first label.
+        the total it is weighed against is not final yet. They are sorted, so that
+        nothing depends on the order in which they were dropped. Return the first label.
         """
         dropped, active.dropped = active.dropped, None
         first = len(active.table)
         if dropped is not None and (dropped.refined == "T").any():
             dropped = dropped[dropped.refined == "T"]
-            active.table = pd.concat([active.table, dropped], ignore_index=True)
+            order = sorted(range(len(dropped)), key=lambda n: self._content(dropped.iloc[n]))  # fmt: skip
+            active.table = pd.concat([active.table, dropped.iloc[order]], ignore_index=True)  # fmt: skip
         rows = active.table
+        order = sorted(range(len(rows)), key=lambda i: self._content(rows.loc[i]))
+        self._ranks = {i: n for n, i in enumerate(order)}
         for column in ("checked", "failed"):
             if column not in rows:
                 rows[column] = pd.Series([None] * len(rows), index=rows.index, dtype=object)  # fmt: skip
@@ -1017,27 +1167,39 @@ class CuPairRun:
         paths: dict[int, ReconstructionOutput],
         groups: dict[int, Group],
         dropped: set[int],
+        order: list[int],
     ) -> dict[int, dict[str, Any]]:
         """Say which rows that the engine dropped stay out, and why.
 
         A row stays out if it is a copy of a row in the list and its whole group
         agrees, or if it is a close saddle of the same on-site rotation. Any other
-        row returns to the list and is judged with it. `_recheck_turns` looks at the
-        rotations again once the paths of the draw are known.
+        row returns to the list and is judged with it. A row that returns can stand
+        for others, so they are taken in the given ``order``. `_recheck_turns` looks
+        at the rotations again once the paths of the draw are known.
         """
+        barriers = active.table["energy_barrier"]
+
+        def stands(i: int, j: int) -> dict[str, Any] | None:
+            """Return why row ``i`` stays out if row ``j`` is in the list."""
+            if j in groups[i].rows:
+                return dict(kind="copy")
+            return self._same_turn(paths, barriers, i, j)
+
+        whole = [i for i in order if i in dropped & paths.keys() and groups[i].whole]
+        listed = [j for j in order if j in paths and j not in whole]
+        free = [i for i in whole if all(stands(i, j) is None for j in listed)]
+        links = {i: {j for j in free if j != i and stands(i, j)} for i in free}
+        back: list[int] = []
+        for i in free:
+            if not links[i] & set(back):
+                back.append(i)
+        if free:
+            self._rounds.append(Choice(links, frozenset(back)))
         out: dict[int, dict[str, Any]] = {}
-        for idx in sorted(dropped & paths.keys()):
-            if not groups[idx].whole:
-                continue
-            listed = [j for j in paths if j not in out and (j not in dropped or j < idx)]  # fmt: skip
-            if any(j in groups[idx].rows for j in listed):
-                out[idx] = dict(kind="copy")
-                continue
-            for j in listed:
-                entry = self._same_turn(paths, active.table["energy_barrier"], idx, j)
-                if entry is not None:
-                    out[idx] = entry
-                    break
+        for i in sorted(set(whole) - set(back)):
+            # As a copy, if it is one of any row in the list
+            near = sorted(listed + back, key=lambda j: j not in groups[i].rows)
+            out[i] = next(entry for j in near if (entry := stands(i, j)))
         return out
 
     def _recheck_turns(
@@ -1066,7 +1228,7 @@ class CuPairRun:
         found: dict[int, dict[str, Any] | None] = {}
         for i in (i for i, entry in merged.items() if entry["kind"] == "rotation"):
             both = final | {i: paths[i]}
-            tried = (self._same_turn(both, barriers, i, j) for j in final)
+            tried = (self._same_turn(both, barriers, i, j) for j in sorted(final, key=self._ranks.__getitem__))  # fmt: skip
             found[i] = next((entry for entry in tried if entry is not None), None)
         return final, found
 
@@ -1108,14 +1270,14 @@ class CuPairRun:
             or max(barriers) >= ROTATION_EV
         ):
             return None
-        turns = [self._turn(paths[i]) for i in (idx, j)]
         gaps = self._gaps(paths[idx], paths[j])
         if (
-            turns[0] is None
-            or turns[0] != turns[1]
-            or max(gaps["product_max_A"], gaps["source_max_A"]) > SAME_A
+            max(gaps["product_max_A"], gaps["source_max_A"]) > SAME_A
             or gaps["saddle_max_A"] > CLOSE_A
         ):
+            return None
+        turns = [self._turn(paths[i]) for i in (idx, j)]
+        if turns[0] is None or turns[0] != turns[1]:
             return None
         entry = dict(kind="rotation", rotation=turns[0], kept_rotation=turns[1], kept=j)
         return entry | gaps
@@ -1129,7 +1291,7 @@ class CuPairRun:
     ) -> int:
         """Choose the row that stands for a group: a verified one, by its rank."""
         left = [i for i in group.rows if i not in out]
-        return min(left, key=lambda i: (i in judged, self._rank(active, i)))
+        return min(left, key=lambda i: (i in judged, self._ranks[i]))
 
     def _proof(
         self,
@@ -1344,10 +1506,22 @@ class CuPairRun:
             copies |= {i: kept for i in members if i != kept}
         return copies, None
 
-    def _rank(self, active: ActiveEventTable, idx: int) -> tuple[int, int, int]:
-        """Order the copies of a path whatever their rates, to choose the kept one."""
-        row = active.table.loc[idx]
-        return int(row["num_reference_event"]), int(row["atom_index"]), int(idx)
+    @staticmethod
+    def _content(row: pd.Series) -> tuple:
+        """Return what a row holds, to order rows whatever their place in the table.
+
+        The event number comes first, then the atom. The rest tells apart the copies
+        that one event has at one atom.
+        """
+        names = ("saddle_positions", "final_positions", "outer_atoms", "outer_saddle_displacements")  # fmt: skip
+        arrays = [row.get(name) for name in names]
+        return (
+            int(row["num_reference_event"]),
+            int(row["atom_index"]),
+            row.get("added") is True,
+            float(row["energy_barrier"]),
+            *(np.asarray([] if a is None else a, float).tobytes() for a in arrays),
+        )
 
     def _compare(
         self,
@@ -1692,17 +1866,14 @@ class CuPairRun:
             landing=path.min2_positions,
         )
 
-    def _note_settled(
-        self, entry: dict[str, Any], frames: dict[str, np.ndarray], before: np.ndarray
-    ) -> None:
-        """Keep what a failed placement was, with the atoms its path moves."""
+    def _note_settled(self, entry: dict[str, Any]) -> None:
+        """Keep what a failed placement was."""
         entry["step"] = self.data["steps"] + 1
         self.settled = [
             e for e in self.settled
             if (e["reference"], e["atom"], e["barrier_eV"])
             != (entry["reference"], entry["atom"], entry["barrier_eV"])
         ] + [entry]  # fmt: skip
-        self._keep_failure(entry, frames, before)
 
     def _keep_failure(
         self, entry: dict[str, Any], frames: dict[str, np.ndarray], before: np.ndarray
@@ -1777,6 +1948,7 @@ class CuPairRun:
             settled=self.settled,
             merged=self.merged,
             restored=self.restored,
+            choices=self.choices,
             warnings=[],
             flagged=any(report["refused"] for report in self.filters),
         )

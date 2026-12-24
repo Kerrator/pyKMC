@@ -1009,6 +1009,93 @@ def test_a_merged_rotation_needs_a_row_that_supports_it_as_it_is_drawn():
     assert [r["reference"] for r in doubt["rows"]] == [0, 2]
 
 
+def test_the_order_of_dropped_rows_does_not_decide_which_of_them_return(monkeypatch):
+    """Two copies of which only one supports a third row, and a chain of three rotations, give one list in every order. If another choice of the rows that return would hold the list, it is held.
+
+    Gap: the first row taken from the table stood for the others, so the number of rates and the hold followed the table.
+    """
+    cell, _, rotations = far_pair()
+    x, turn, cfg = cell.positions, rotations[0], config()
+    near = NeighborsList(cell, 3.1, 6.5)
+    around = [np.asarray(near.get_neighbors("rcut", i), dtype=int) for i in (0, 1)]
+    settings = dict(unique_fast=True, unique_all=True)
+    run = CuPairRun(cfg, cell)
+
+    def path(saddle, end):
+        frames = [turn.saddle_positions.copy(), turn.min2_positions.copy()]
+        for frame, shift in zip(frames, (saddle, end), strict=True):
+            frame[1, 0] += shift
+        return ReconstructionOutput(x, *frames, 0.0)
+
+    def judged(ends, order, final=None):
+        """Reference 1, at another atom, misses its product and makes 0 take ``final``."""
+        rows = [i for i in (0, 1) if i in ends] + list(order)
+        paths = {i: path(*ends[i][:2]) for i in rows}
+        products = {i: p.min2_positions for i, p in paths.items()}
+        products[1] = rotations[1].min2_positions
+        atoms = [int(i == 1) for i in rows]
+        barriers = np.array([ends[i][2] for i in rows])
+        active = ActiveEventTable(cfg, None)
+        active.table = table(energy_barrier=barriers, num_reference_event=rows, atom_index=atoms, k=1.25 * np.exp(-barriers / (KB * 500))).assign(neighbors=[around[a] for a in atoms], saddle_positions=[paths[i].saddle_positions[around[a]] for i, a in zip(rows, atoms, strict=True)], final_positions=[products[i][around[a]] for i, a in zip(rows, atoms, strict=True)], outer_atoms=None, outer_saddle_displacements=None)  # fmt: skip
+        active.remove_duplicates(cell.cell, near)
+        assert list(active.dropped.num_reference_event) == list(order)
+
+        def reconstruct(i, t):
+            if t is not active:
+                return Ok(path(*final[:2]))
+            reference = t.table.at[i, "num_reference_event"]
+            if reference == 1:
+                return Err(ErrorInfo(ErrorType.RECONSTRUCTION_INVALID_MIN2, "missed", variables=dict(landing=paths[1])))  # fmt: skip
+            return Ok(paths[reference])
+
+        def refine(t, labels):  # only the first two find a saddle again
+            return [(path(*final[:2]).saddle_positions, final[2]) if t.table.at[i, "num_reference_event"] < 2 else None for i in labels]  # fmt: skip
+
+        run.remove_repeats(active, x, 12, reconstruct, refine)
+        run.inspect(active, x, 12, reconstruct)
+        rate = float(active.table.k.sum())
+        step = dict(audit=run.review, candidates=run._candidates(active.table), rejected=[], total_rate_ps_inv=rate)  # fmt: skip
+        collector.check_filters(step, settings)
+        if run.choices:
+            hidden = step | dict(audit=run.review | dict(flagged=False, filters=[]))
+            assert run.choices[-1]["flagged"] == run.review["flagged"]
+            if run.review["flagged"]:
+                with pytest.raises(ValueError, match="another choice"):
+                    collector.check_filters(hidden, settings)
+        return list(active.table.num_reference_event), rate, run.review["flagged"]
+
+    rate = 1.25 * np.exp(-0.23 / (KB * 500))
+    pair = {0: (0.0, 0.008, 0.23), 1: (0.02, 0.008, 0.23), 2: (-0.3, 0.0, 0.23)}
+    copies = pair | {4: (-0.24, -0.006, 0.23), 5: (-0.235, -0.014, 0.23)}
+    wide = copies | {5: (-0.18, -0.014, 0.23)}  # 4 and 5 are close rotations
+    chain = {0: (0, 0, 0.23), 2: (0.06, 0.014, 0.23), 3: (0.12, 0.022, 0.23), 4: (0.18, 0.03, 0.23)}  # fmt: skip
+    moved = (0.18, 0.008, 0.23)
+    swapped = ((2, 4, 5), (2, 5, 4))
+    for ends, final, kept, flagged in (
+        (copies, moved, [0, 4], False),
+        (wide, moved, [0, 4], False),
+        (copies, (-0.3, 0.016, 0.23), [0, 2, 5], True),
+        (chain, None, [0, 2, 4], False),
+    ):
+        every = list(permutations([i for i in ends if i > 1]))
+        for order in swapped if ends is wide or flagged else every:
+            found = judged(ends, order, final)
+            assert (found[0], found[2]) == (kept, flagged), order
+            assert found[1] == pytest.approx(len(kept) * rate)
+            assert [c["flagged"] for c in run.choices] == [False, flagged]
+    # The barrier alone makes the same difference
+    steps = pair | {2: (-0.3, 0.008, 0.226), 4: (-0.24, 0.008, 0.2215), 5: (-0.235, 0.008, 0.2207)}  # fmt: skip
+    for saddle, kept in ((0.0, [0, 4]), (-0.3, [0, 2, 5])):
+        for order in swapped:
+            found = judged(steps, order, (saddle, 0.008, 0.234))
+            assert (found[0], found[2]) == (kept, len(kept) == 3), order
+    # Too many choices to look at all of them
+    monkeypatch.setattr("pykmc.cu_pair.MOST_CHOICES", 1)
+    for order in ((2, 3, 4), (3, 2, 4)):
+        assert judged(chain, order)[2]
+        assert "more than 1 ways" in run.filters[-1]["refused"][0]
+
+
 def test_a_failed_rotation_may_step_back_along_its_ridge_by_the_width_of_one_saddle():
     """A turn that is lost because its refinement slid too far by less than 0.01 A stays in the list with the path that was measured.
 

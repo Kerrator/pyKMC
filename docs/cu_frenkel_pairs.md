@@ -159,6 +159,13 @@ draw. If a further refinement moved the kept row out of these limits and no othe
 them, the dropped row returns, and the whole list is judged again. If a row that stays can no longer be told
 from the new path of a kept row, the list is held.
 
+A row that returns can itself stand for other dropped rows. Two rows need not support each other, though both
+are supported by a third, so more than one set of rows can be valid to return. The set does not depend on
+the order of the table: rows are taken by event number, then atom. All other valid sets are judged too. If one
+of them gives a list that is flagged, that list is left and held. If they differ only in the rows or the
+rate, the first set counts. `audit.choices` gives the returned rows, the total rate and the flag of each set
+that was judged, if there was more than one. A list with more than 64 sets is held.
+
 Any other row returns to the list (`audit.restored`) and is judged with it. A comparison that cannot be
 settled then holds the list. `placements.left_out` gives the engine's own reason for each added copy.
 
