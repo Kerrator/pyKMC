@@ -12,6 +12,7 @@ import pytest
 from ase.build import bulk
 
 from pykmc.config import Config
+from pykmc.constants import KB
 from pykmc.cu_pair import FCC, CuPairRun, Draw
 from pykmc.event_table import ActiveEventTable
 from pykmc.kmc import KMC
@@ -24,6 +25,7 @@ from pykmc.result import (
 )
 from pykmc.system import System
 from pykmc.utils import native
+from scripts import collect_cu_pairs as collector
 from scripts.prepare_cu_pair import build_parser, make_input, prepare
 
 REQUIRED = ["--demo", "far", "--temperature", "500", "--k0", "1.25", "--seed", "12", "--run-id", "3"]  # fmt: skip
@@ -488,12 +490,12 @@ def test_a_failed_placement_that_is_not_drawn_is_settled_or_holds_the_draw():
 
     def judged(outcome, refine=None):
         active = ActiveEventTable(SimpleNamespace(), None)
-        active.table = table(energy_barrier=[0.0967, 0.228286, 0.228631], k=[0.106, 0.0050, 0.00496]).assign(neighbors=[np.arange(4)] * 3, final_positions=None, saddle_positions=None, outer_atoms=None, outer_saddle_displacements=None)  # fmt: skip
+        active.table = table(energy_barrier=[0.0967, 0.228286, 0.228631], k=[0.106, 0.0050, 0.00496]).assign(neighbors=[np.arange(4)] * 3, final_positions=None, saddle_positions=[turn.saddle_positions[:4]] * 3, outer_atoms=None, outer_saddle_displacements=None)  # fmt: skip
         outcomes = {0: Ok(hops[0]), 1: Ok(turn), 2: outcome}
 
         def reconstruct(i, table):
-            if table.table.at[i, "energy_barrier"] == 0.2284:  # refined further
-                return Ok(turn)
+            if table.table.at[i, "energy_barrier"] in (0.2279, 0.2284):
+                return Ok(turn)  # refined further
             return outcomes[i]
 
         run.remove_repeats(active, x, 12, reconstruct, refine)
@@ -527,6 +529,10 @@ def test_a_failed_placement_that_is_not_drawn_is_settled_or_holds_the_draw():
         (warning,) = review["warnings"]
         assert warning["kind"] == "unresolved_exit" and warning["reference"] == 2
         assert judged(outcome, lambda *_: [None])[1]["flagged"]
+        # A further search that ends at another saddle says nothing of this row
+        for shift, barrier in ((0.5, 0.2284), (0.0, 0.2384)):
+            far = (turn.saddle_positions + [shift, 0, 0], barrier)
+            assert judged(outcome, lambda _, i, f=far: [f] * len(i))[1]["flagged"]
     rows, review = judged(gone, lambda _, i: [(turn.saddle_positions, 0.2284)] * len(i))
     assert len(rows) == 2 and not review["flagged"]
     lines = run.failures.read_text().splitlines()
@@ -537,9 +543,12 @@ def test_a_failed_placement_that_is_not_drawn_is_settled_or_holds_the_draw():
     assert "landing_shift_A" not in last
 
 
-def test_an_exit_the_engine_dropped_returns_unless_it_is_a_copy():
-    """The engine drops rows within 0.4 A. A dropped row to another product returns, and a close saddle is reported.
+def test_an_exit_the_engine_dropped_returns_unless_its_evidence_is_kept():
+    """The engine drops rows within 0.4 A. Only a copy, a close saddle of one rotation or a path back to the start stays out, with its evidence.
 
+    A close saddle of any other slow hop returns, and holds the list if a further
+    refinement cannot tell the two apart. The rate of a dropped row plays no part,
+    because the total is not final yet.
     Gap: the engine's own checks have no whole-cell comparison and no record of what they drop.
     """
     cell, hops, rotations = far_pair()
@@ -549,19 +558,94 @@ def test_an_exit_the_engine_dropped_returns_unless_it_is_a_copy():
     def off(path, shift):
         return ReconstructionOutput(x, path.saddle_positions + [shift, 0, 0], path.min2_positions, 0.0)  # fmt: skip
 
+    def judged(paths, barriers, refine=None, size=2, **columns):
+        rows = table(energy_barrier=barriers, k=1.25 * np.exp(-np.array(barriers) / (KB * 500))).assign(**columns)  # fmt: skip
+        active = ActiveEventTable(SimpleNamespace(), None)
+        active.table, active.dropped = rows[:size].copy(), rows[size:].copy()
+
+        def reconstruct(i, t):
+            return paths[t.table.at[i, "num_reference_event"]]
+
+        run.remove_repeats(active, x, 12, reconstruct, refine)
+        run.inspect(active, x, 12, reconstruct)
+        return list(active.table.num_reference_event), run.review
+
     lost = Err(ErrorInfo(ErrorType.RECONSTRUCTION_INVALID_MIN2, "missed"))
     paths = [Ok(hops[0]), Ok(turn), Ok(hops[0]), Ok(off(turn, 0.3)), Ok(hops[1]), Ok(off(hops[0], 0.3)), lost, lost, Ok(ReconstructionOutput(x, x + 0.1, x, 0.0))]  # fmt: skip
-    rows = table(energy_barrier=[0.1, 0.23, 0.1, 0.2302, 0.1, 0.1, 0.1, 0.1, 0.1], added=[None] * 6 + [True, None, True])  # fmt: skip
-    active = ActiveEventTable(SimpleNamespace(), None)
-    active.table, active.dropped = rows[:2].copy(), rows[2:].copy()
-    run.remove_repeats(active, x, 12, lambda i, t: paths[t.table.at[i, "num_reference_event"]])  # fmt: skip
-    # A copy, a close rotation, and added copies that fail or return to the start stay out
-    assert list(active.table.num_reference_event) == [0, 1, 4, 5, 7]
-    assert [r["reference"] for r in run.restored] == [4, 5]
-    (merged,) = run.merged
-    assert (merged["reference"], merged["kept_reference"]) == (3, 1)
-    assert merged["saddle_max_A"] == pytest.approx(0.3) and active.dropped is None
-    assert [s["outcome"] for s in run.settled] == ["unresolved"]
+    kept, review = judged(paths, [0.1, 0.23, 0.1, 0.2302, 0.1, 0.1, 0.1, 0.1, 0.1], added=[None] * 6 + [True, None, True])  # fmt: skip
+    # An added copy that fails without a trace is in doubt, like any other row
+    assert kept == [0, 1, 4, 5, 6, 7] and review["flagged"]
+    assert [r["reference"] for r in run.restored] == [4, 5, 6, 7]
+    assert [s["outcome"] for s in run.settled] == ["unresolved"] * 2
+    copy, rotation, back = run.merged
+    assert [m["kind"] for m in run.merged] == ["copy", "rotation", "returns"]
+    assert (copy["reference"], copy["kept_reference"]) == (2, 0)
+    assert (rotation["reference"], rotation["kept_reference"]) == (3, 1)
+    assert rotation["rotation"] == rotation["kept_rotation"] == "+y"
+    assert rotation["saddle_max_A"] == pytest.approx(0.3)
+    assert back["reference"] == 8 and back["return_max_A"] == 0
+    for entry in run.merged:
+        collector.check_merged(entry)
+
+    # A slow translation is no rotation, however close its saddles are
+    slow = [Ok(hops[0]), Ok(off(hops[0], 0.25))]
+    own = lambda t, rows: [(slow[t.table.at[i, "num_reference_event"]].ok_value().saddle_positions, 0.18) for i in rows]  # noqa: E731  # fmt: skip
+    for refine, flagged in ((None, False), (own, False), (lambda _, i: [None] * len(i), True)):  # fmt: skip
+        kept, review = judged(slow, [0.18, 0.18], refine, size=1)
+        assert kept == [0, 1] and run.merged == [] and review["flagged"] == flagged
+    # A rotation outside its band or its energy window returns too
+    for barriers in ([0.36, 0.36], [0.23, 0.236]):
+        assert judged([Ok(turn), Ok(off(turn, 0.3))], barriers, size=1)[0] == [0, 1]
+    # A dropped exit that carries less than 0.01 % of the first total
+    kept, _ = judged([Ok(hops[0]), Ok(hops[0]), Ok(turn)], [0.1, 0.1, 0.48])
+    assert kept == [0, 2]
+
+
+def test_one_comparison_decides_and_its_evidence_is_complete():
+    """Copies agree at the start too, and a further refinement has to stay on its path. The kept row gets the barrier that made it a copy.
+
+    Gap: the collector refuses such a record only once the run is over.
+    """
+    cell, hops, _ = far_pair()
+    x, p = cell.positions, hops[0]
+    run = CuPairRun(config(), cell)
+
+    def off(shift, start=0.0):
+        return ReconstructionOutput(x + [start, 0, 0], p.saddle_positions + [shift, 0, 0], p.min2_positions, 0.0)  # fmt: skip
+
+    def judged(paths, barriers, tight=None, again=None):
+        active = ActiveEventTable(SimpleNamespace(), None)
+        active.table = table(energy_barrier=barriers, k=1.25 * np.exp(-np.array(barriers) / (KB * 500))).assign(neighbors=[np.arange(4)] * 2, final_positions=None, saddle_positions=None, outer_atoms=None, outer_saddle_displacements=None)  # fmt: skip
+
+        def reconstruct(i, t):  # a trial is a table of one row
+            return Ok(again if len(t.table) == 1 and again else paths[i])
+
+        def refine(_, rows):
+            return [(p.saddle_positions + [tight[i][0], 0, 0], tight[i][1]) for i in rows]  # fmt: skip
+
+        run.remove_repeats(active, x, 12, reconstruct, refine if tight else None)
+        run.inspect(active, x, 12, reconstruct)
+        return active.table, run.review
+
+    # Each starts within 0.01 A of the minimum, but not of the other
+    rows, review = judged([off(0, 0.008), off(0, -0.008)], [0.1, 0.1])
+    assert len(rows) == 2 and review["flagged"]
+    # The two searches met at one saddle, which was not the first row's
+    for barriers in ([0.13, 0.10], [0.10, 0.10]):
+        rows, review = judged([off(0.25), off(0)], barriers, [(0, 0.10)] * 2, off(0))
+        assert len(rows) == 2 and review["flagged"]
+    # It moved a little, and no longer leads to the same product
+    rows, review = judged([off(0.05), off(0)], [0.1] * 2, [(0, 0.1)] * 2, hops[1])
+    assert len(rows) == 2 and review["flagged"]
+    # One saddle, 3 meV under the listed barrier of the kept row
+    rows, review = judged([off(0.05), off(0)], [0.103, 0.1], [(0, 0.1)] * 2, off(0))
+    assert len(rows) == 1 and not review["flagged"]
+    assert rows.energy_barrier[0] == 0.1 and rows.checked[0].saddle_positions[0, 0] == p.saddle_positions[0, 0]  # fmt: skip
+    (report,) = review["filters"]
+    assert report["rerated"][0]["barrier_eV"] == 0.103
+    kept = dict(atom=0, reference=0, rate_ps_inv=float(rows.k[0]))
+    step = dict(audit=review, candidates=[kept], rejected=[], total_rate_ps_inv=float(rows.k.sum()))  # fmt: skip
+    assert collector.check_filters(step, dict(unique_fast=True, unique_all=True)) == 1
 
 
 def test_a_list_in_doubt_is_held_before_time_passes(monkeypatch):
@@ -657,7 +741,7 @@ def test_a_hop_that_cannot_be_undone_is_reported():
     A lost way back is flagged if its share is above what `refine_thr` leaves out.
     Gap: the audit of near states expects no fixed set of exits, so nothing shows a lost one.
     """
-    cell, hops, _ = far_pair()
+    cell, hops, rotations = far_pair()
     run = CuPairRun(config("--no-check-rotations"), cell)
     x, hop, other = cell.positions, hops[0], hops[1]
     y = hop.min2_positions
@@ -674,9 +758,10 @@ def test_a_hop_that_cannot_be_undone_is_reported():
         return run.review
 
     assert reviewed([elsewhere, back], [0.12, 0.13], 0.05)["warnings"] == []
-    # A rotation may come back over another point of its flat saddle, a hop may not
+    assert run.review["way_back"]["reference"] == 1
+    # A hop may not come back over another saddle, however slow it is
     flat = ReconstructionOutput(y, hop.saddle_positions + [0.2, 0, 0], x, 0.0)
-    assert reviewed([flat], [0.25], 0.05, hopped=0.23)["warnings"] == []
+    assert reviewed([flat], [0.25], 0.05, hopped=0.23)["flagged"]
     assert reviewed([flat], [0.12], 0.05)["flagged"]
     lost = reviewed([elsewhere], [0.12], 0.05)
     (warning,) = lost["warnings"]
@@ -687,6 +772,14 @@ def test_a_hop_that_cannot_be_undone_is_reported():
     assert run.warned_rates() == {"lost_return": pytest.approx(rate)}
     slight = reviewed([elsewhere], [0.12], 1e4)
     assert slight["warnings"] and not slight["flagged"]
+    # A rotation may come back over another point of its flat saddle
+    run.geometry = FCC(cell).assign(x)[2]
+    turn = rotations[0]
+    y = turn.min2_positions
+    path = ReconstructionOutput(x, turn.saddle_positions, y, -1.0, min1_etot=-1.0)
+    flat = ReconstructionOutput(y, turn.saddle_positions + [0.2, 0, 0], x, 0.0)
+    assert reviewed([flat], [0.23], 0.05, hopped=0.23)["warnings"] == []
+    assert run.review["way_back"]["rotation"] in ("+x", "-x")
 
 
 def test_failing_slow_exits_near_the_vacancy_are_reported():

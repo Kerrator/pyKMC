@@ -82,8 +82,12 @@ REVIEW = (
     "removed_paths",
     "settled_placements",
     "restored_paths",
+    "merged_paths",
 )
-SAME_EV, SAME_A = 0.001, 0.01  # the limits of pykmc.cu_pair
+# The limits of pykmc.cu_pair
+SAME_EV, SAME_A = 0.001, 0.01
+MERGE_EV, CLOSE_A, RETURN_A = 0.005, 0.4, 0.05
+FAST_EV, ROTATION_EV = 0.16, 0.35
 PEAKS = (
     "peak_unplaced_rate_fraction",
     "peak_unrefined_rate_fraction",
@@ -159,6 +163,54 @@ def audit_step(step, index, elapsed, run):
     return elapsed
 
 
+def distance(path, name, limit):
+    if number(path[name], name) > limit:
+        raise ValueError(f"a removed path is not a copy: {name}")
+
+
+def check_copy(path):
+    """Check that a path that left the list agrees with its kept one everywhere."""
+    for part in ("source", "saddle", "product"):
+        distance(path, f"{part}_max_A", SAME_A)
+    listed = path["barrier_eV"], path.get("kept_listed_barrier_eV", path["kept_barrier_eV"])  # fmt: skip
+    if "refined_barrier_eV" not in path:
+        if abs(listed[0] - listed[1]) > SAME_EV:
+            raise ValueError("a removed path has another barrier")
+        return
+    refined = path["refined_barrier_eV"], path["kept_refined_barrier_eV"]
+    if abs(refined[0] - refined[1]) > SAME_EV:
+        raise ValueError("a removed path has another barrier")
+    for name in ("first_saddle_max_A", "moved_A", "kept_moved_A"):
+        distance(path, name, CLOSE_A)
+    if max(abs(a - b) for a, b in zip(listed, refined, strict=True)) > MERGE_EV:
+        raise ValueError("a further refinement left its path")
+    if abs(path["kept_barrier_eV"] - refined[1]) > SAME_EV:
+        raise ValueError("a kept path has the rate of another barrier")
+
+
+def check_merged(path):
+    """Check the evidence for a row that the engine dropped and that stayed out."""
+    if path["kind"] == "copy":
+        check_copy(path)
+    elif path["kind"] == "returns":
+        distance(path, "source_max_A", SAME_A)
+        distance(path, "return_max_A", RETURN_A)
+    elif path["kind"] == "rotation":
+        for name, limit in (("source", SAME_A), ("saddle", CLOSE_A), ("product", SAME_A)):  # fmt: skip
+            distance(path, f"{name}_max_A", limit)
+        kept = path.get("kept_listed_barrier_eV", path["kept_barrier_eV"])
+        barriers = sorted((path["barrier_eV"], kept))
+        if (
+            not path["rotation"]
+            or path["rotation"] != path["kept_rotation"]
+            or barriers[1] - barriers[0] > MERGE_EV
+            or not FAST_EV <= barriers[0] <= barriers[1] < ROTATION_EV
+        ):
+            raise ValueError("a merged path is not the same rotation")
+    else:
+        raise ValueError(f"unknown reason to merge a path: {path['kind']!r}")
+
+
 def check_filters(step, run):
     """Check that each path removed before the draw is a copy of a kept one."""
     reports = step["audit"]["filters"]
@@ -179,21 +231,26 @@ def check_filters(step, run):
             number(path["rate_ps_inv"], "removed rate", positive=True)
             for path in report["removed"]
         ]
-        agree(report["total_before_ps_inv"], math.fsum([total, *rates]), "removed rate")
+        resolved = [
+            number(row["rate_ps_inv"], "listed rate") - row["new_rate_ps_inv"]
+            for row in report["rerated"]
+        ]
+        expected = math.fsum([total, *rates, *resolved])
+        agree(report["total_before_ps_inv"], expected, "removed rate")
+    merged = step["audit"]["merged"]
     for path in removed:
-        gaps = [path[f"{part}_max_A"] for part in ("source", "saddle", "product")]
-        if max(number(gap, "path distance") for gap in gaps) > SAME_A:
-            raise ValueError("a removed path is not a copy")
-        key = "refined_barrier_eV" if "refined_barrier_eV" in path else "barrier_eV"
-        if abs(path[key] - path[f"kept_{key}"]) > SAME_EV:
-            raise ValueError("a removed path has another barrier")
-    if total is not None and not step["rejected"]:
+        check_copy(path)
+    for path in merged:
+        check_merged(path)
+    if not step["rejected"]:
         # With a rejection the list changed again after the filters
-        agree(total, step["total_rate_ps_inv"], "filtered rate")
+        if total is not None:
+            agree(total, step["total_rate_ps_inv"], "filtered rate")
         keys = ("atom", "reference", "rate_ps_inv")
         known = [[row[key] for key in keys] for row in step["candidates"] + removed]
-        if any([path[f"kept_{key}"] for key in keys] not in known for path in removed):
-            raise ValueError("a kept path is missing from the draw")
+        for path in removed + [m for m in merged if m["kind"] != "returns"]:
+            if [path[f"kept_{key}"] for key in keys] not in known:
+                raise ValueError("a kept path is missing from the draw")
     return len(removed)
 
 
@@ -211,6 +268,7 @@ def review_step(step, run):
         removed_paths=check_filters(step, run),
         settled_placements=len(audit["settled"]),
         restored_paths=len(audit["restored"]),
+        merged_paths=len(audit["merged"]),
     )
     total = step["total_rate_ps_inv"]
     unplaced = number(placed["unplaced_rate_ps_inv"], "unplaced rate")
@@ -232,9 +290,10 @@ def review_step(step, run):
             )
         ):
             raise ValueError(f"{warning['kind']} did not flag the draw")
+    turns = [path for path in audit["merged"] if path["kind"] == "rotation"]
     close, merged = (
-        math.fsum(number(pair["rate_ps_inv"], f"{key} rate") for pair in audit[key])
-        for key in ("close_saddles", "merged")
+        math.fsum(number(path["rate_ps_inv"], "close saddle rate") for path in paths)
+        for paths in (audit["close_saddles"], turns)
     )
     shares = (
         unplaced / (total + unplaced),

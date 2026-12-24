@@ -47,6 +47,7 @@ def records(run_id=1, status="recombined", temperature=400.0, k0=1.0):
         removed_paths=0,
         settled_placements=0,
         restored_paths=0,
+        merged_paths=0,
         unique_fast=True,
         unique_all=False,
     )
@@ -186,6 +187,7 @@ def test_a_removed_path_must_be_a_copy_of_a_kept_one(tmp_path):
         kind="failed",
         refused=[],
         removed=[removed],
+        rerated=[],
         total_before_ps_inv=total + chosen["rate_ps_inv"],
         total_after_ps_inv=total,
     )
@@ -205,6 +207,63 @@ def test_a_removed_path_must_be_a_copy_of_a_kept_one(tmp_path):
         with pytest.raises(ValueError, match=reason):
             collector.read_run(write(tmp_path / "run", run, step))
         target[key] = old
+    # A further refinement gave the kept row the barrier it now has
+    listed = dict(barrier_eV=BARRIER + 0.003, rate_ps_inv=rate(BARRIER + 0.003))
+    removed.update(first_saddle_max_A=0.05, moved_A=0.05, kept_moved_A=0.0)
+    removed.update(refined_barrier_eV=BARRIER, kept_refined_barrier_eV=BARRIER)
+    removed.update(kept_listed_barrier_eV=listed["barrier_eV"])
+    report["rerated"] = [listed | dict(new_rate_ps_inv=chosen["rate_ps_inv"])]
+    report["total_before_ps_inv"] += listed["rate_ps_inv"] - chosen["rate_ps_inv"]
+    assert collector.read_run(write(tmp_path / "run", run, step))
+    for target, key, value, reason in (
+        (removed, "moved_A", 0.5, "not a copy"),
+        (removed, "refined_barrier_eV", BARRIER + 0.002, "another barrier"),
+        (removed, "kept_listed_barrier_eV", BARRIER + 0.03, "left its path"),
+        (report, "rerated", [], "removed rate"),
+    ):
+        old, target[key] = target[key], value
+        with pytest.raises(ValueError, match=reason):
+            collector.read_run(write(tmp_path / "run", run, step))
+        target[key] = old
+
+
+def test_a_row_the_engine_dropped_needs_evidence_too(tmp_path):
+    """A merged row is a copy, a close saddle of one rotation or a path back to the start. Nothing else may stay out.
+
+    Gap: the engine drops rows before the list that is recorded.
+    """
+    run, step = records()
+    kept = step["candidates"][0]
+    merged = dict(
+        kept, reference=24, kind="rotation", rotation="+y", kept_rotation="+y"
+    ) | {  # fmt: skip
+        f"kept_{key}": kept[key]
+        for key in ("atom", "reference", "barrier_eV", "rate_ps_inv")
+    }
+    merged.update(source_max_A=0.001, saddle_max_A=0.3, product_max_A=0.001)
+    step["audit"]["merged"] = [merged]
+    run["merged_paths"] = 1
+    row = collector.read_run(write(tmp_path / "run", run, step))
+    assert row["peak_merged_rate_fraction"] > 0
+    for key, value, reason in (
+        ("rotation", None, "same rotation"),
+        ("kept_rotation", "-y", "same rotation"),
+        ("barrier_eV", SLOW + 0.006, "same rotation"),
+        ("product_max_A", 0.02, "not a copy"),
+        ("kept_reference", 42, "kept path is missing"),
+        ("kind", "copy", "not a copy"),
+        ("kind", "close", "unknown reason"),
+    ):
+        old, merged[key] = merged[key], value
+        with pytest.raises(ValueError, match=reason):
+            collector.read_run(write(tmp_path / "run", run, step))
+        merged[key] = old
+    back = dict(kind="returns", rate_ps_inv=0.1, source_max_A=0.0, return_max_A=0.01)
+    step["audit"]["merged"] = [back]
+    assert collector.read_run(write(tmp_path / "run", run, step))
+    back["return_max_A"] = 0.3
+    with pytest.raises(ValueError, match="return_max_A"):
+        collector.read_run(write(tmp_path / "run", run, step))
 
 
 def test_a_run_of_unknown_code_gives_no_estimate(tmp_path):
