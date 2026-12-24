@@ -51,7 +51,7 @@
   </details>
 - **`cu_unique_fast`** : `bool`, default = `False`
   <details><summary>Description</summary>
-  With cu_check_paths, reduce the overfull list of a pair at least 18 Angstroms apart to its eight translations. At any separation, also settle each failed placement before the draw. One that repeats a verified path is removed, and so is one whose saddle belongs to a listed rotation but joins two other minima. One that reaches another minimum keeps the end it reached, and one that a step of 0.01 Angstroms back along its ridge turns into the predicted rotation keeps that path. Any other flags the list, which cu_hold then holds.
+  With cu_check_paths, reduce the overfull list of a pair at least 18 Angstroms apart to its eight translations. At any separation, also settle each failed placement before the draw. One that repeats a verified path is removed, and so is one whose saddle belongs to a listed rotation but joins two other minima. One that reaches another minimum keeps the end it reached, and one that a step of 0.01 Angstroms back along its ridge turns into the predicted rotation keeps that path. Any other flags the list, which cu_hold then holds, unless it is among the slowest candidates that refine_thr leaves unchecked.
   </details>
 - **`cu_unique_all`** : `bool`, default = `False`
   <details><summary>Description</summary>

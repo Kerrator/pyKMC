@@ -197,5 +197,6 @@ barrier taken from it.
 - A rotation recovered by one step back (`retry = one step back` in `audit.settled`) can depend on the push of the
   reconstruction, 15 % of the way from the saddle toward each minimum. In the one state measured, the path
   came back to its start with 15 %, but missed it with 14 % and with 5 %.
-- No run of a close pair has gone from its own start to recombination with this version yet.
+- One run of a close pair, with `next_displ` and an earlier commit of this branch, recombined after four steps.
+  None has gone from its own start to recombination with this version yet.
 - These settings were tested on single states and short runs only.

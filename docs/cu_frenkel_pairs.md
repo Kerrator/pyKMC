@@ -5,8 +5,8 @@ behind it and its file formats. The commands are in the
 guide of the example, `examples/Cu_FP/README.md`.
 
 `[Control] cu_pair_run_id` switches the record on. With `cu_check_paths`, which a prepared input sets, the
-list of exits is also checked before each draw. Only the treatment of repeated and failed paths, described
-below, changes it. The cell must be a cubic,
+list of exits is also checked before each draw. Only two things change it, both described below: the treatment
+of repeated and failed paths, and a further refinement of slow events. The cell must be a cubic,
 periodic fcc Cu cell with an ideal site at the origin and 4n³ atoms. The run needs `[IRA] added_copies = True`, a nonzero seed, native pARTn, a constant
 prefactor and fresh searches. Basins, recycling, event caches, active volumes, bias, loaded
 catalogues and restarts are refused, because each of them can change the list of exits or the
@@ -19,7 +19,7 @@ a pair. The run ends as `recombined` only if an accepted event fills every site 
 finds only crystalline environments. A tie, several defects or a disagreement of the two tests is
 `ambiguous`. The other outcomes are `step_limit`, `time_limit`, `no_events`, `no_valid_event`,
 `invalid_clock`, `refused`, `initially_perfect` and `unresolved`. The last one ends a run at a list in
-doubt, before a draw is made from it. A status of `running` after the job ended means
+doubt, or at a drawn exit that failed, before time passes. A status of `running` after the job ended means
 an incomplete record.
 
 ## Checks of each draw
@@ -39,7 +39,7 @@ that landed somewhere. **Rows linked by a comparison form a group, and a group l
 pair of it agrees.** Any other group stays whole and flags the list, whatever the order of its rows.
 Two different saddles that reach one product are two paths. A path is `unresolved` if
 its reconstruction fails, and a `source_mismatch` if it does not start within 0.01 Å of the current
-minimum. A missing translation, a repeated path or an unresolved one sets `flagged`. On-site rotations that
+minimum. A missing translation, a repeated path or one in either of these two states sets `flagged`. On-site rotations that
 are missing, and candidates from 0.16 to 0.35 eV that fail but are too slow for the first check, set it only if
 together they would carry more than `1 - refine_thr` of the rate.
 
@@ -76,7 +76,7 @@ and `audit.settled` reports it.
 | `copy` | It is in a group in which every pair is a copy. Saddles up to 0.4 Å apart are first refined to a tenth of the force limit | It leaves the list, and one row of the group stays |
 | `own_exit` | No other candidate is linked to it, and the path links the current minimum to another one | It stays, with the end that was measured |
 | `elsewhere` | Its saddle is on the ridge of a rotation that the list holds, but joins two other minima (see below) | It leaves the list, and the rotation stays |
-| `unresolved` | Anything else, also after one more refinement from its own saddle to a tenth of the force limit | The list is held |
+| `unresolved` | Anything else, also after one more refinement from its own saddle to a tenth of the force limit | It stays, and the list is held. Only a row among the slowest, which the [checks](#checks-of-each-draw) leave out, does not hold it |
 
 That one more refinement (`refined_again`) counts only if it is still the saddle that was installed. No
 atom of the whole cell may be more than 0.1 Å from it, by minimum images, and the barrier may change by
@@ -112,12 +112,13 @@ rotation are both among the candidates of the draw.
 **One step back.** A failed row can also be a turn on the current site that would be lost. The step is tried
 for every row that still has no path and does not leave as `elsewhere`, if its event predicts an on-site
 rotation. It needs a further refinement that found a saddle within 5 meV of the listed barrier and more than
-0.01 Å from the installed one. The installed saddle is moved back along the ridge by 0.01 Å, straight away
-from the further refinement. Saddles that close count as one here. If the path now starts at the current
-minimum and makes the predicted turn, the row keeps that path and its listed barrier, and is compared with
-the other rows. It leaves as `copy` if it repeats one of them, and otherwise stays as `own_exit`. `retry` is
-then `one step back`, and `further_moved_A` and `further_barrier_eV` keep what the further refinement gave.
-Without such a path the list is held.
+0.01 Å from the installed one. The path from that saddle has to miss the start too, by more than the 0.4 Å of
+the engine. The installed saddle is moved back along the ridge by 0.01 Å, straight away from the further
+refinement. Saddles that close count as one here. If the path now starts at the current minimum and makes the
+predicted turn, the row keeps that path and its listed barrier, and is compared with the other rows. It leaves
+as `copy` if it repeats one of them, and stays as `own_exit` if it is linked to none. `retry` is then
+`one step back`, and `further_moved_A` and `further_barrier_eV` keep what the further refinement gave. Without such a path
+the row stays `unresolved`.
 
 The step does not ask whether the list already holds that signed rotation. If it does and the two rows are
 no copies, for example with saddles more than 0.01 Å apart, both can stay. The turn then has two rates in
@@ -172,16 +173,27 @@ them, the dropped row returns, and the whole list is judged again. If a row that
 from the new path of a kept row, the list is held.
 
 A row that returns can itself stand for other dropped rows. Two rows need not support each other, though both
-are supported by a third, so more than one set of rows can be valid to return. The set does not depend on
-the order of the table: rows are taken by event number, then atom. All other valid sets are judged too. If one
-of them gives a list that is flagged, that list is left and held. If they differ only in the rows or the
-rate, the first set counts. `audit.choices` gives the returned rows, the total rate and the flag of each set
-that was judged, if there was more than one. A list with more than 64 different sets is held, and so is one
-that needs more than 1024 orders of the rows to find them.
+are supported by a third, so more than one set of rows can be valid to return. For the same listed and dropped
+rows, the set does not depend on the order of the table: rows are taken by event number, then atom. Which rows
+the engine lists and which it drops can depend on that order, and that can change the set and the rate. All
+other valid sets are judged too, up to the two limits below. If one of them gives a list that is flagged, that list is
+left and held. If they differ only in the rows or the rate, the first set counts. `audit.choices` gives the
+returned rows, the total rate and the flag of each set that was judged, if there was more than one.
+
+**Two limits end this search, and the list is then held:**
+
+- More than 64 different sets of rows that return.
+- More than 1024 orders of the rows tried to find them. An order counts once for each series of choices that is
+  possible, and several series can end in one set. So a list can be held here although every order that was
+  judged gave the same set.
+
+The report of kind `choices` in `audit.filters` then gives the reason in its field `refused`. `audit.choices`
+can be empty in that case. For a held step, `audit` is under `held_step` in `cu_pair.json`.
 
 Rows with the same event number, atom and barrier have a `tied_rank` in `restored`, `choices`, `merged` and
-`removed` (`kept_tied_rank` for a kept row). It counts them from 0 in an order set by their positions, which
-does not depend on the table. It says which row is which within the step and is no ranking by distance.
+`removed` (`kept_tied_rank` for a kept row). It counts them from 0, added copies last, in an order set by their
+positions, which does not depend on the table. It says which row is which within the step and is no ranking by
+distance.
 
 Any other row returns to the list (`audit.restored`) and is judged with it. A comparison that cannot be
 settled then holds the list. `placements.left_out` gives the engine's own reason for each added copy.
@@ -292,12 +304,13 @@ workers differ.
 
 `scripts/collect_cu_pairs.py` recomputes every rate and total. From the recorded random numbers it also
 repeats each choice and each wait. It checks the evidence for every removed, merged and settled path, that a group
-in doubt is still whole, and the input digests. Every finished run is listed, whatever its outcome. A folder
+in doubt is still whole, and the input digests. This covers the accepted steps. The list under `held_step` is not
+checked. Every finished run is listed, whatever its outcome. A folder
 whose `status` is still `running`, or that is damaged or fails a check, stops the collection: the error names
 the folder and no table is written. Leave such a folder out of the command, keep it, and report it separately.
-The collector refuses to pool runs with different code, native
-libraries, wrappers or settings. A digest that is missing equals nothing, not even another missing one:
-the runs are listed, and the estimate of their temperature is withheld.
+Runs of one temperature with different code, native libraries, wrappers or settings are not pooled. They stop
+the collection in the same way, so collect them apart. A digest that is missing equals nothing, not even another
+missing one: the runs are listed, and the estimate of their temperature is withheld.
 
 | Table | Content |
 |---|---|
@@ -355,7 +368,7 @@ The three geometry columns are filled only if the pair closed.
 
 | Column | Meaning |
 |---|---|
-| `runs_to_review` | Runs with a flagged draw or a rejected placement. Runs that ended as `unresolved` are not in it. Check `status` too |
+| `runs_to_review` | Runs with a flagged draw or a rejected placement. Runs that ended as `unresolved` are not in it. Check the column `unresolved` too |
 | `runs_of_unknown_code` | Runs with a missing digest |
 | `mean_ps` | Mean time to recombination |
 | `bulk_barrier_eV`, `nu_path_ps_inv` | `--bulk-barrier-eV`, and the rate of that one path |
