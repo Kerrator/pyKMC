@@ -721,6 +721,44 @@ def test_the_paths_that_were_compared_last_are_the_evidence_and_the_draw():
                 np.testing.assert_array_equal(getattr(drawn, name), getattr(last[0], name))  # fmt: skip
 
 
+def test_a_failed_placement_keeps_its_own_saddle_over_the_whole_cell():
+    """A retry is judged by the atom that moved most from the installed saddle, near or far. The limit is wider only for the rotation that the event predicts.
+
+    Gap: the neighbours of the centre say nothing of the atoms beyond.
+    """
+    cell, hops, rotations = far_pair()
+    x, run = cell.positions, CuPairRun(config(), cell)
+    size = cell.cell[0, 0]
+
+    def judged(path, shift, predicted=None):
+        near = np.flatnonzero((path.saddle_positions != x).any(axis=1))
+        still = next(i for i in range(len(x)) if i not in near)
+        saddle = path.saddle_positions.copy()
+        saddle[still, 0] += shift
+        barrier = 0.1 if path is hops[0] else 0.23
+        active = ActiveEventTable(SimpleNamespace(), None)
+        active.table = table(energy_barrier=[barrier]).assign(neighbors=[near[:1]], saddle_positions=[path.saddle_positions[near[:1]]], final_positions=[(predicted or path).min2_positions[near[:1]]], outer_atoms=[near[1:]], outer_saddle_displacements=[run.fcc.wrap(path.saddle_positions - x)[near[1:]]])  # fmt: skip
+        if predicted is None:  # both atoms of the turn, to tell its sign
+            active.table = active.table.assign(neighbors=[near], saddle_positions=[path.saddle_positions[near]], final_positions=[path.min2_positions[near]], outer_atoms=None)  # fmt: skip
+        lost = Err(ErrorInfo(ErrorType.RECONSTRUCTION_INVALID_MIN1, "missed"))
+        found = Ok(ReconstructionOutput(x, saddle, path.min2_positions, 0.0))
+        rec = lambda i, t: lost if t is active else found  # noqa: E731
+        run.remove_repeats(active, x, 12, rec, lambda *_: [(saddle, barrier + 0.001)])
+        run.inspect(active, x, 12, rec)
+        (entry,) = run.settled
+        collector.check_settled(entry)
+        assert entry["moved_A"] == pytest.approx(shift % size)
+        assert run.review["flagged"] == (entry["outcome"] == "unresolved")
+        return entry["outcome"], entry["moved_limit_A"]
+
+    assert judged(hops[0], 0.05) == judged(hops[0], size) == ("own_exit", 0.1)
+    assert judged(hops[0], 0.25) == ("unresolved", 0.1)
+    assert judged(rotations[0], 0.25) == ("own_exit", 0.4)
+    assert judged(rotations[0], 0.45) == ("unresolved", 0.4)
+    # The event was to lead elsewhere
+    assert judged(rotations[0], 0.25, hops[0]) == ("unresolved", 0.1)
+
+
 def test_a_list_in_doubt_is_held_before_time_passes(monkeypatch):
     """No draw is made from a flagged list. The step, its list and its frames are saved, and no event is purged.
 

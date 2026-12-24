@@ -1205,7 +1205,9 @@ class CuPairRun:
         """Refine a failed row further and reconstruct it from the new saddle.
 
         The row changes only if that gives a path of this minimum, from a saddle
-        that is still the row's own. Return the path and the evidence.
+        that is still the row's own: no atom of the cell may be farther from the
+        saddle that was installed than 0.1 A, or 0.4 A if the row's event and the
+        new path make the same on-site rotation. Return the path and the evidence.
         """
         assert self._refine is not None and self._reconstruct is not None
         (found,) = self._refine(active, [idx])
@@ -1213,8 +1215,8 @@ class CuPairRun:
         if found is None:
             return None, dict(retry="no saddle")
         rows, saddle, barrier = active.table, found[0], float(found[1])
-        atoms = np.asarray(rows.at[idx, "neighbors"], dtype=int)
-        moved = self.fcc.gap(saddle[atoms], rows.at[idx, "saddle_positions"])
+        first, turn = self._installed(rows.loc[idx])
+        moved = self.fcc.gap(saddle, first)
         evidence: dict[str, Any] = dict(retry="no path", rotation=None, moved_A=moved, moved_limit_A=MOVED_A, refined_barrier_eV=barrier)  # fmt: skip
         if abs(barrier - float(rows.at[idx, "energy_barrier"])) > MERGE_EV:
             return None, evidence | dict(retry="another barrier")
@@ -1224,8 +1226,8 @@ class CuPairRun:
             path = self._landing(trial.table.at[idx, "failed"], self._before)
         if path is None:
             return None, evidence
-        if self._turn(path) is not None:
-            evidence |= dict(rotation=self._turn(path), moved_limit_A=CLOSE_A)
+        if turn is not None and turn == self._turn(path):
+            evidence |= dict(rotation=turn, moved_limit_A=CLOSE_A)
         if moved > evidence["moved_limit_A"]:
             return None, evidence | dict(retry="another saddle")
         old = self._label(rows.loc[idx])
@@ -1236,6 +1238,17 @@ class CuPairRun:
         path = replace(path, saddle_positions=saddle)
         self._tight[idx] = Tight(barrier, moved, path)
         return path, evidence | dict(retry="same saddle")
+
+    def _installed(self, row: pd.Series) -> tuple[np.ndarray, str | None]:
+        """Return a row's saddle on the whole cell, and the rotation its event predicts."""
+        atoms, outer = np.asarray(row["neighbors"], dtype=int), row["outer_atoms"]
+        saddle, product = self._before.copy(), self._before.copy()
+        saddle[atoms] = row["saddle_positions"]
+        if isinstance(outer, np.ndarray) and len(outer):
+            saddle[outer] += row["outer_saddle_displacements"]
+        if row["final_positions"] is not None:
+            product[atoms] = row["final_positions"]
+        return saddle, self.fcc.rotation(self.geometry, product)
 
     @staticmethod
     def _adopt(active: ActiveEventTable, idx: int, path: ReconstructionOutput) -> None:

@@ -221,6 +221,16 @@ def check_merged(path):
         raise ValueError(f"unknown reason to merge a path: {path['kind']!r}")
 
 
+def check_settled(entry):
+    """Check that a failed placement was not settled from another saddle."""
+    if entry.get("refined_again") and entry["outcome"] != "unresolved":
+        limit = MOVED_A if entry["rotation"] is None else CLOSE_A
+        if number(entry["moved_A"], "moved_A") > limit:
+            raise ValueError("a failed placement was settled from another saddle")
+        if abs(entry["refined_barrier_eV"] - entry["barrier_eV"]) > MERGE_EV:
+            raise ValueError("a failed placement was settled over another barrier")
+
+
 def check_filters(step, run):
     """Check that each path removed before the draw is a copy of a kept one."""
     reports = step["audit"]["filters"]
@@ -252,6 +262,8 @@ def check_filters(step, run):
         check_copy(path)
     for path in merged:
         check_merged(path)
+    for entry in step["audit"]["settled"]:
+        check_settled(entry)
     if not step["rejected"]:
         # With a rejection the list changed again after the filters
         for doubt in (doubt for report in reports for doubt in report["doubts"]):

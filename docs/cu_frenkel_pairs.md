@@ -74,6 +74,11 @@ and `audit.settled` reports it.
 | `own_exit` | No other candidate is linked to it, and the path links the current minimum to another one | It stays, with the end that was measured |
 | `unresolved` | Anything else, also after one more refinement from its own saddle to a tenth of the force limit | The list is held |
 
+That one more refinement (`refined_again`) counts only if it is still the saddle that was installed. No
+atom of the whole cell may be more than 0.1 Å from it, by minimum images, and the barrier may change by
+5 meV at most. The limit is 0.4 Å if the event predicts an on-site rotation and the new path makes the
+same one (`rotation`). `moved_A`, `moved_limit_A`, `refined_barrier_eV` and `retry` record the outcome.
+
 No catalogue event is purged for a failed placement, because it may hold at other atoms.
 `cu_pair_failures.jsonl` keeps the start, saddle and landing of each failed path, for the atoms it moves.
 
@@ -223,7 +228,7 @@ workers differ.
 ## Collecting runs
 
 `scripts/collect_cu_pairs.py` recomputes every rate and total. From the recorded random numbers it also
-repeats each choice and each wait. It checks the evidence for every removed and merged path, that a group
+repeats each choice and each wait. It checks the evidence for every removed, merged and settled path, that a group
 in doubt is still whole, and the input digests, and keeps every folder it is given. It refuses to pool runs with different code, native
 libraries, wrappers or settings. A digest that is missing equals nothing, not even another missing one:
 the runs are listed, and the estimate of their temperature is withheld.

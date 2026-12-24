@@ -250,6 +250,24 @@ def test_a_removed_path_must_be_a_copy_of_a_kept_one(tmp_path):
         collector.read_run(write(tmp_path / "run", run, step))
 
 
+def test_a_failed_placement_is_settled_only_from_its_own_saddle(tmp_path):
+    """A placement that was refined again has to stay near the saddle that was installed.
+
+    Gap: the drawn list does not show that an exit took the place of another one.
+    """
+    run, step = records()
+    entry = dict(outcome="own_exit", refined_again=True, rotation=None, moved_A=0.05, barrier_eV=BARRIER, refined_barrier_eV=BARRIER)  # fmt: skip
+    step["audit"]["settled"], run["settled_placements"] = [entry], 1
+    assert collector.read_run(write(tmp_path / "run", run, step))
+    for key, value in (("moved_A", 0.25), ("refined_barrier_eV", BARRIER + 0.006)):
+        old, entry[key] = entry[key], value
+        with pytest.raises(ValueError, match="settled"):
+            collector.read_run(write(tmp_path / "run", run, step))
+        entry[key] = old
+    entry.update(moved_A=0.25, rotation="-z")
+    assert collector.read_run(write(tmp_path / "run", run, step))
+
+
 def test_a_row_the_engine_dropped_needs_evidence_too(tmp_path):
     """A merged row is a copy, a close saddle of one rotation or a path back to the start. Nothing else may stay out.
 
