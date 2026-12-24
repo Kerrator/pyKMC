@@ -208,6 +208,25 @@ def check_copy(path):
         raise ValueError("a kept path has the rate of another barrier")
 
 
+def check_elsewhere(path):
+    """Check that a failed path lies on a rotation's ridge, but starts elsewhere."""
+    if min(number(path[k], k) for k in ("clear_A", "parted_A")) <= CLOSE_A:
+        raise ValueError("a path that was dropped may start at the current minimum")
+    for name, limit in (
+        ("near_side_max_A", SAME_A),
+        ("saddle_max_A", CLOSE_A),
+        ("product_max_A", CLOSE_A),
+    ):
+        distance(path, name, limit)
+    barriers = sorted((path["barrier_eV"], path["kept_barrier_eV"]))
+    if (
+        path["kept_rotation"] not in ROTATIONS
+        or barriers[1] - barriers[0] > MERGE_EV
+        or not FAST_EV <= path["kept_barrier_eV"] < ROTATION_EV
+    ):
+        raise ValueError("no rotation is kept for a path that starts elsewhere")
+
+
 def check_merged(path):
     """Check the evidence for a row that the engine dropped and that stayed out."""
     if path["kind"] == "copy":
@@ -233,11 +252,15 @@ def check_merged(path):
 
 def check_settled(entry):
     """Check that a failed placement was not settled from another saddle."""
-    if entry.get("refined_again") and entry["outcome"] != "unresolved":
+    if entry.get("refined_again") and entry["outcome"] not in ("unresolved", "elsewhere"):  # fmt: skip
         if number(entry["moved_A"], "moved_A") > moved_limit(entry["rotation"]):
             raise ValueError("a failed placement was settled from another saddle")
         if abs(entry["refined_barrier_eV"] - entry["barrier_eV"]) > MERGE_EV:
             raise ValueError("a failed placement was settled over another barrier")
+        if entry.get("retry") == "one step back" and (
+            entry["moved_A"] > SAME_A or entry["rotation"] is None
+        ):
+            raise ValueError("a failed placement was moved to another saddle")
 
 
 def check_filters(step, run):
@@ -267,12 +290,21 @@ def check_filters(step, run):
         expected = math.fsum([total, *rates, *resolved])
         agree(report["total_before_ps_inv"], expected, "removed rate")
     merged = step["audit"]["merged"]
-    for path in removed:
-        check_copy(path)
+    for report in reports:
+        check = check_elsewhere if report["kind"] == "elsewhere" else check_copy
+        for path in report["removed"]:
+            check(path)
     for path in merged:
         check_merged(path)
+    rows = Counter()
+    for report in (r for r in reports if r["kind"] == "elsewhere"):
+        rows.update((p["reference"], p["atom"], p["barrier_eV"]) for p in report["removed"])  # fmt: skip
     for entry in step["audit"]["settled"]:
         check_settled(entry)
+        if entry["outcome"] == "elsewhere":
+            rows[entry["reference"], entry["atom"], entry["barrier_eV"]] -= 1
+    if any(rows.values()):
+        raise ValueError("a path was dropped as one that starts elsewhere without its evidence")  # fmt: skip
     if not step["rejected"]:
         # With a rejection the list changed again after the filters
         for doubt in (doubt for report in reports for doubt in report["doubts"]):

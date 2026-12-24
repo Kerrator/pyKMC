@@ -792,6 +792,118 @@ def test_a_failed_placement_keeps_its_own_saddle_over_the_whole_cell():
     assert judged(rotations[0], 0.25, hops[0]) == ("unresolved", 0.1)
 
 
+def test_a_failed_row_over_a_neighbouring_minimum_leaves_only_if_all_of_it_is_shown():
+    """A saddle on the ridge of a listed rotation that joins a listed neighbour to its own turn is no exit. If one part is not shown, the row stays and holds the list.
+
+    Gap: a reconstruction that misses the start does not tell a lost exit from another minimum's.
+    """
+    cell, hops, rotations = far_pair()
+    x, turn, hop = cell.positions, rotations[0], hops[0]
+    run = CuPairRun(config(), cell)
+    beside = hop.min2_positions
+    i, j = run.fcc.assign(beside)[2]["sia_atoms"]
+    beyond = beside.copy()  # the neighbour, turned back on its own site
+    centre = beside[i] + run.fcc.wrap(beside[j] - beside[i]) / 2
+    beyond[i], beyond[j] = centre + [0.8, 0, 0], centre - [0.8, 0, 0]
+    saddle, further = (turn.saddle_positions.copy() for _ in range(2))
+    saddle[0, 0] += 0.2
+    further[0, 0] += 0.35
+
+    def relax(frame, near=beside, far=beyond, close=beside):
+        base = min((saddle, further), key=lambda s: run.fcc.gap(frame, s))
+        step, back = run.fcc.wrap(frame - base), run.fcc.wrap(x - base)
+        part = np.linalg.norm(step) / np.linalg.norm(back)
+        if np.allclose(step, part * back):  # straight toward the start
+            return close if part < 0.1 else near
+        return far
+
+    def judged(rows=(hop, turn), predicted=beyond, off=0.001, again=further, **ends):
+        paths = [Ok(path) for path in rows]
+        size, barriers = len(rows), [0.1 if path is hop else 0.23 for path in rows]
+        active = ActiveEventTable(SimpleNamespace(), None)
+        active.table = table(energy_barrier=[*barriers, 0.23 + off]).assign(neighbors=[np.arange(len(x))] * (size + 1), saddle_positions=[*(p.saddle_positions for p in rows), saddle], final_positions=[*(p.min2_positions for p in rows), predicted], outer_atoms=None, outer_saddle_displacements=None)  # fmt: skip
+
+        def reconstruct(i, t):
+            if i < size:
+                return paths[i]
+            lost = dict(start=beside, saddle=t.table.at[i, "saddle_positions"])
+            return Err(ErrorInfo(ErrorType.RECONSTRUCTION_INVALID_MIN1, "missed", variables=lost))  # fmt: skip
+
+        def refine(_, labels):
+            return [None if again is None else (again, 0.23)] * len(labels)
+
+        run.remove_repeats(active, x, 12, reconstruct, refine, lambda frame: relax(frame, **ends))  # fmt: skip
+        run.inspect(active, x, 12, reconstruct)
+        step = dict(audit=run.review, candidates=run._candidates(active.table), rejected=[], total_rate_ps_inv=float(active.table.k.sum()))  # fmt: skip
+        return len(active.table) - size, run.review["flagged"], step
+
+    settings = dict(unique_fast=True, unique_all=True)
+    for options in ({}, dict(again=None), dict(predicted=turn.min2_positions)):
+        left, flagged, step = judged(**options)
+        assert (left, flagged) == (0, False)
+        (entry,), (report,) = run.settled, run.filters
+        assert entry["outcome"] == report["kind"] == "elsewhere"
+        assert entry["kept_reference"] == 1 and report["removed"][0]["kept_rotation"]
+        assert collector.check_filters(step, settings) == 1
+    (proof,) = report["removed"]
+    for key, value in (("clear_A", 0.01), ("parted_A", 0.0), ("saddle_max_A", 0.5), ("near_side_max_A", 0.1), ("kept_rotation", None), ("product_max_A", 0.5)):  # fmt: skip
+        with pytest.raises(ValueError):
+            collector.check_elsewhere(proof | {key: value})
+    entry["reference"] = 7
+    with pytest.raises(ValueError, match="without its evidence"):
+        collector.check_filters(step, settings)
+    for options in (
+        dict(close=x),  # closer to the saddle, the ridge leads to the start
+        dict(far=x),
+        dict(far=beside),
+        dict(rows=(hop,)),  # no rotation is listed, or not this neighbour
+        dict(rows=(turn,)),
+        dict(predicted=rotations[1].min2_positions),  # that turn would be lost
+        dict(predicted=hops[4].min2_positions),
+        dict(off=0.006),
+    ):
+        assert judged(**options)[:2] == (1, True), options
+
+
+def test_a_failed_rotation_may_step_back_along_its_ridge_by_the_width_of_one_saddle():
+    """A turn that is lost because its refinement slid too far by less than 0.01 A stays in the list with the path that was measured.
+
+    Gap: the neighbouring site's saddle is found again by every further refinement.
+    """
+    cell, _, rotations = far_pair()
+    x, turn = cell.positions, rotations[0]
+    run = CuPairRun(config(), cell)
+
+    def judged(edge, product=turn.min2_positions):
+        """Judge a row that leads to the start only up to ``edge``."""
+        active = ActiveEventTable(SimpleNamespace(), None)
+        active.table = table(energy_barrier=[0.23]).assign(neighbors=[np.arange(len(x))], saddle_positions=[turn.saddle_positions], final_positions=[turn.min2_positions], outer_atoms=None, outer_saddle_displacements=None)  # fmt: skip
+
+        def reconstruct(i, t):
+            saddle = x + run.fcc.wrap(t.table.at[i, "saddle_positions"] - x)
+            if run.fcc.wrap(saddle - turn.saddle_positions)[0, 0] > edge:
+                lost = dict(start=product, saddle=saddle)
+                return Err(ErrorInfo(ErrorType.RECONSTRUCTION_INVALID_MIN1, "missed", variables=lost))  # fmt: skip
+            return Ok(ReconstructionOutput(x, saddle, product, 0.0))
+
+        run.remove_repeats(active, x, 12, reconstruct, lambda *_: [(turn.saddle_positions + [0.17, 0, 0], 0.2292)])  # fmt: skip
+        run.inspect(active, x, 12, reconstruct)
+        collector.check_settled(run.settled[0])
+        return run.settled[0], run.review["flagged"], active.table
+
+    entry, flagged, rows = judged(-0.005)
+    assert entry["outcome"] == "own_exit" and not flagged
+    assert entry["moved_A"] == 0.01 and entry["further_moved_A"] == pytest.approx(0.17)
+    assert rows.energy_barrier[0] == 0.23
+    drawn = rows.checked[0].saddle_positions - turn.saddle_positions
+    np.testing.assert_allclose(run.fcc.wrap(drawn)[:, 0], -0.01, atol=1e-9)
+    with pytest.raises(ValueError, match="moved to another saddle"):
+        collector.check_settled(entry | dict(moved_A=0.02))
+    for edge, product in ((-0.02, turn.min2_positions), (-0.005, rotations[1].min2_positions)):  # fmt: skip
+        entry, flagged, _ = judged(edge, product)
+        assert entry["outcome"] == "unresolved" and flagged
+
+
 def test_a_list_in_doubt_is_held_before_time_passes(monkeypatch):
     """No draw is made from a flagged list. The step, its list and its frames are saved, and no event is purged.
 

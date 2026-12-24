@@ -1036,9 +1036,15 @@ class KMC:
         minimum = self.system.positions.copy()
         labels = len(set(self.atomic_environment.atomic_environment_list))
         reconstruct = partial(self._reconstruction_active_event, before_draw=True)
+
+        def relax(positions: np.ndarray) -> np.ndarray:
+            return self.manager.group_minimize_with_results(
+                config=self.config, positions=positions, types=self.system.types
+            )[0]
+
         while True:
             run.remove_repeats(
-                active, minimum, labels, reconstruct, self._refine_further
+                active, minimum, labels, reconstruct, self._refine_further, relax
             )
             cut = run.further_cut(refinement, subset, active)
             if cut is None:

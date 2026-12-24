@@ -87,7 +87,9 @@ class Plan(NamedTuple):
 
     Each dict gives the kept row of a copy: one the engine dropped, a failed one,
     one of an overfull far list, or any other. ``own`` are failed rows that are exits
-    of their own. ``refused`` says why groups were left, by filter.
+    of their own. ``elsewhere`` are failed rows whose saddle belongs to another
+    minimum, with the row that is this minimum's exit there and the evidence.
+    ``refused`` says why groups were left, by filter.
     """
 
     twins: dict[int, int]
@@ -95,12 +97,29 @@ class Plan(NamedTuple):
     own: set[int]
     far: dict[int, int]
     others: dict[int, int]
+    elsewhere: dict[int, tuple[int, dict[str, Any]]]
     refused: dict[str, list[str]]
 
     @property
     def kept(self) -> dict[int, int]:
         """Return the kept row of every copy."""
         return self.twins | self.copies | self.far | self.others
+
+
+class Sides(NamedTuple):
+    """Where the relaxations from a failed row's saddle end, if never at the start.
+
+    ``source`` is the minimum on the side of the start, and ``ends`` those on the
+    other side of the installed saddle. The distances are over both saddles, the
+    installed one and its further refinement: the least from the current minimum,
+    and the least between the two sides.
+    """
+
+    saddle: np.ndarray
+    source: np.ndarray
+    ends: list[np.ndarray]
+    clear: float
+    parted: float
 
 
 class FCC:
@@ -257,8 +276,14 @@ class CuPairRun:
         self.unique_all = c.cu_unique_all
         self.hold = c.cu_hold and c.cu_check_paths
         self.saddle_disp_thr = config.reconstruction.saddle_disp_thr
+        self.push_fraction = config.reconstruction.push_fraction
         self._refine: Callable | None = None
         self._reconstruct: Callable | None = None
+        self._relax: Callable | None = None
+        # The second failure of a row that was refined again, empty without a saddle
+        self._again: dict[int, dict[str, Any]] = {}
+        self._stepped: set[int] = set()  # failed rows moved back along their ridge
+        self._sides: dict[int, Sides | None] = {}
         self._before = np.asarray(system.positions)
         # A row refined further, or why that says nothing of it
         self._tight: dict[int, Tight | str] = {}
@@ -496,6 +521,7 @@ class CuPairRun:
         environments: int,
         reconstruct: Callable,
         refine: Callable | None = None,
+        relax: Callable | None = None,
     ) -> None:
         """Drop verified copies of one path, and settle failed placements.
 
@@ -506,8 +532,11 @@ class CuPairRun:
         loses its copies only if every pair of it agrees. Any other group stays
         whole and is flagged. ``refine(active, rows)`` refines rows again from their
         own saddles to a tenth of the force limit, and gives the saddle of the whole
-        cell and the barrier of each, or None.
+        cell and the barrier of each, or None. ``relax(positions)`` gives the
+        minimum that a frame relaxes to.
         """
+        self._relax, self._again, self._sides = relax, {}, {}
+        self._stepped = set()
         self.filters, self.settled, self.merged, self.restored = [], [], [], []
         self._tight, self._refine, self._rerated = {}, refine, []
         self._pairs, self._listed = {}, {}
@@ -563,8 +592,12 @@ class CuPairRun:
             twins = {i for i in merged if merged[i]["kind"] == "copy"}
             plan = self._plan(active, paths, groups, judged, out, twins, distant)
             rates = self._planned_rates(active, groups, plan)
-            wanted = set(self._material(active, out | plan.kept.keys(), rates)) - seen
-            if not wanted:
+            gone = out | plan.kept.keys() | plan.elsewhere.keys()
+            wanted = set(self._material(active, gone, rates)) - seen
+            if wanted:
+                continue
+            back = [i for i in judged if i not in paths and i not in plan.elsewhere]
+            if not self._step_back(active, paths, judged, back):
                 break
         self.restored = [restored[i] for i in sorted(restored.keys() - out)]
         kept = plan.kept
@@ -573,6 +606,8 @@ class CuPairRun:
             judged[i][0]["outcome"] = "own_exit"
         for i in plan.copies:
             judged[i][0]["outcome"] = "copy"
+        for i in plan.elsewhere:
+            judged[i][0]["outcome"] = "elsewhere"
         proof = {i: self._proof(active, paths, groups[i], i, j) for i, j in kept.items()}  # fmt: skip
         for j in sorted({j for i, j in kept.items() if groups[i].further}):
             self._resolve(active, j)
@@ -591,9 +626,11 @@ class CuPairRun:
             ("all", plan.others),
         ):
             self._report(active, out, kind, {i: (j, proof[i]) for i, j in found.items()}, plan.refused.get(kind, []))  # fmt: skip
+        self._report(active, out, "elsewhere", plan.elsewhere, [])
+        settled = plan.copies | {i: j for i, (j, _) in plan.elsewhere.items()}
         for i, (entry, report) in judged.items():
-            if i in plan.copies:
-                entry |= self._label(rows.loc[plan.copies[i]], "kept_")
+            if i in settled:
+                entry |= self._label(rows.loc[settled[i]], "kept_")
             self._note_settled(entry, self._frames(report, paths.get(i)), before)
         self._remove(active, sorted(out))
 
@@ -622,7 +659,157 @@ class CuPairRun:
             refused["distant"] = [reason] if reason else []
         gone |= far.keys()
         others, refused["all"] = self._filter_all(active, groups, judged, gone, own)
-        return Plan(first, copies, own, far, others, refused)
+        gone |= others.keys()
+        verified = [i for i in paths if i not in gone and i not in judged]
+        elsewhere = {}
+        for idx in judged:
+            if idx not in paths:
+                found = self._find_elsewhere(active, paths, verified, idx)
+                if found is not None:
+                    elsewhere[idx] = found
+        return Plan(first, copies, own, far, others, elsewhere, refused)
+
+    def _find_elsewhere(
+        self,
+        active: ActiveEventTable,
+        paths: dict[int, ReconstructionOutput],
+        verified: list[int],
+        idx: int,
+    ) -> tuple[int, dict[str, Any]] | None:
+        """Show that a failed row crosses a rotation's ridge from another minimum.
+
+        The energy is nearly flat along the ridge of an on-site rotation, and the
+        ridge goes on to the next site. A refinement can stop there, where the two
+        sides are the neighbouring minimum and its rotation. That is no exit of the
+        current minimum. The row leaves the list only if all of this holds:
+
+        - No relaxation from its saddle comes to the current minimum, whether pushed
+          toward it by the share that a reconstruction uses, by a third of that, or
+          to the other side, and the two sides are different pairs. The same holds
+          for its further refinement, if that found a saddle.
+        - The minimum on the near side is the end of a verified row.
+        - A verified row makes an on-site rotation over the same ridge: within
+          0.4 A of the installed saddle and 5 meV of its barrier.
+        - The product that the event predicts is the one of that rotation, or it
+          lies on the far side of the failed row's saddle.
+
+        Return the row of that rotation and the evidence.
+        """
+        sides = self._look_around(active, idx)
+        if sides is None:
+            return None
+        barriers = active.table["energy_barrier"].astype(float)
+        source, _ = min(((self.fcc.gap(paths[i].min2_positions, sides.source), i) for i in verified), default=(np.inf, -1))  # fmt: skip
+        atoms = np.asarray(active.table.at[idx, "neighbors"], dtype=int)
+        predicted = np.asarray(active.table.at[idx, "final_positions"])
+        far = min(self.fcc.gap(end[atoms], predicted) for end in sides.ends)
+        for i in sorted(verified, key=lambda i: self.fcc.gap(paths[i].saddle_positions, sides.saddle)):  # fmt: skip
+            path, turn = paths[i], self._turn(paths[i])
+            proof = dict(
+                clear_A=sides.clear,
+                parted_A=sides.parted,
+                near_side_max_A=source,
+                saddle_max_A=self.fcc.gap(path.saddle_positions, sides.saddle),
+                product_max_A=min(far, self.fcc.gap(path.min2_positions[atoms], predicted)),
+                kept_rotation=turn,
+            )  # fmt: skip
+            if (
+                turn is not None
+                and FAST_EV <= barriers.at[i] < ROTATION_EV
+                and abs(barriers.at[i] - barriers.at[idx]) <= MERGE_EV
+                and max(proof["saddle_max_A"], proof["product_max_A"]) <= CLOSE_A
+                and source <= SAME_A
+            ):
+                return i, proof
+        return None
+
+    def _step_back(
+        self,
+        active: ActiveEventTable,
+        paths: dict[int, ReconstructionOutput],
+        judged: dict[int, tuple[dict, dict]],
+        rows: list[int],
+    ) -> bool:
+        """Move failed rotations 0.01 A back along their ridge, each once per step.
+
+        A refinement slides along the flat ridge of a rotation toward the neighbouring
+        site. It can stop just past the place up to which the ridge leads to the
+        current minimum. Saddles within 0.01 A count as one, so the row's saddle is
+        moved by that much, straight away from its further refinement. The row takes
+        that path only if it starts at the current minimum and makes the signed turn
+        that the event predicts. Its barrier stays. Return whether a row did.
+        """
+        assert self._reconstruct is not None
+        moved = False
+        for idx in rows:
+            again = self._again.get(idx)
+            if idx in self._stepped or not again or again.get("saddle") is None:
+                continue
+            self._stepped.add(idx)
+            row = active.table.loc[idx]
+            first, turn = self._installed(row)
+            line = self.fcc.wrap(first - again["saddle"])
+            length = float(np.linalg.norm(line, axis=1).max())
+            if turn is None or length <= SAME_A:
+                continue
+            saddle, barrier = first + SAME_A / length * line, float(row["energy_barrier"])  # fmt: skip
+            trial = self._trial(active, idx, saddle, barrier)
+            path, _ = self._path(trial, idx, self._before, self._reconstruct)
+            if path is None or self._turn(path) != turn:
+                continue
+            self._place(active.table, idx, saddle, None)
+            active.table.at[idx, "checked"] = path
+            paths[idx] = path
+            entry = judged[idx][0]
+            entry |= dict(further_moved_A=entry["moved_A"], further_barrier_eV=entry["refined_barrier_eV"])  # fmt: skip
+            entry |= dict(retry="one step back", rotation=turn, moved_A=SAME_A, moved_limit_A=SAME_A, refined_barrier_eV=barrier)  # fmt: skip
+            moved = True
+        return moved
+
+    def _look_around(self, active: ActiveEventTable, idx: int) -> Sides | None:
+        """Relax from both saddles of a failed row to all sides, once per step.
+
+        Return None if a relaxation comes to the current minimum, if one ends in no
+        pair, or if the two sides are not told apart.
+        """
+        if idx not in self._sides:
+            self._sides[idx] = self._relax_sides(active, idx)
+        return self._sides[idx]
+
+    def _relax_sides(self, active: ActiveEventTable, idx: int) -> Sides | None:
+        """Do what `_look_around` describes."""
+        reports = [active.table.at[idx, "failed"]]
+        if idx not in self._again:
+            return None
+        if self._again[idx]:  # else the further refinement found no saddle
+            reports.append(self._again[idx])
+        if self._relax is None or any(r.get("start") is None for r in reports):
+            return None
+        atoms = np.asarray(active.table.at[idx, "neighbors"], dtype=int)
+        push = self.push_fraction
+        found, clear, parted = [], np.inf, np.inf
+        for report in reports:
+            saddle, source = report["saddle"], report["start"]
+            # The reconstruction went one push toward the start. A smaller one, which
+            # stays closer to the saddle, has to end at the same place
+            start = self.fcc.wrap(self._before - saddle)
+            if self.fcc.gap(self._relax(saddle + push / 3 * start), source) > SAME_A:
+                return None
+            # Toward the predicted product, and straight away from the near side
+            product = np.zeros_like(saddle)
+            product[atoms] = active.table.at[idx, "final_positions"] - saddle[atoms]
+            steps = (self.fcc.wrap(product), -self.fcc.wrap(source - saddle))
+            ends = [self._relax(saddle + push * step) for step in steps]
+            minima = [source, *ends]
+            if any(self.fcc.assign(x)[0] != "pair" for x in minima):
+                return None
+            clear = min(clear, *(self.fcc.gap(x, self._before) for x in minima))
+            ends = [x for x in ends if self.fcc.gap(x, source) > CLOSE_A]
+            if clear <= CLOSE_A or not ends:
+                return None
+            parted = min(parted, *(self.fcc.gap(x, source) for x in ends))
+            found.append((saddle, source, ends))
+        return Sides(*found[0], clear, parted)
 
     def _planned_rates(
         self, active: ActiveEventTable, groups: dict[int, Group], plan: Plan
@@ -1249,7 +1436,8 @@ class CuPairRun:
           placement repeats that row and leaves the draw.
         - No other row is linked to it, and it links the current minimum to another
           one: it is an exit of its own, and keeps the end that was measured.
-        - It went nowhere known: it is refined once more from its own saddle.
+        - It went nowhere known: it is refined once more from its own saddle. If that
+          also misses the current minimum, `_find_elsewhere` looks where it belongs.
 
         Anything else stays as it is, and holds the draw. No catalogue event is
         purged, because one failed placement does not show that its event is wrong.
@@ -1296,6 +1484,7 @@ class CuPairRun:
         (found,) = self._refine(active, [idx])
         self._tight[idx] = "a further refinement gave no path"
         if found is None:
+            self._again[idx] = {}
             return None, dict(retry="no saddle")
         rows, saddle, barrier = active.table, found[0], float(found[1])
         first, turn = self._installed(rows.loc[idx])
@@ -1306,7 +1495,11 @@ class CuPairRun:
         trial = self._trial(active, idx, saddle, barrier)
         path, _ = self._path(trial, idx, self._before, self._reconstruct)
         if path is None:
-            path = self._landing(trial.table.at[idx, "failed"], self._before)
+            self._again[idx] = trial.table.at[idx, "failed"]
+            evidence |= {
+                f"retry_{k}": self._again[idx][k] for k in ("error", "message")
+            }
+            path = self._landing(self._again[idx], self._before)
         if path is None:
             return None, evidence
         if turn is not None and turn == self._turn(path):

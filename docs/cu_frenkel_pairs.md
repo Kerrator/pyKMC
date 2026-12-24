@@ -72,12 +72,34 @@ and `audit.settled` reports it.
 |---|---|---|
 | `copy` | It is in a group in which every pair is a copy. Saddles up to 0.4 Å apart are first refined to a tenth of the force limit | It leaves the list, and one row of the group stays |
 | `own_exit` | No other candidate is linked to it, and the path links the current minimum to another one | It stays, with the end that was measured |
+| `elsewhere` | Its saddle is on the ridge of a rotation that the list holds, but joins two other minima (see below) | It leaves the list, and the rotation stays |
 | `unresolved` | Anything else, also after one more refinement from its own saddle to a tenth of the force limit | The list is held |
 
 That one more refinement (`refined_again`) counts only if it is still the saddle that was installed. No
 atom of the whole cell may be more than 0.1 Å from it, by minimum images, and the barrier may change by
 5 meV at most. The limit is 0.4 Å if the event predicts an on-site rotation and the new path makes the
 same one (`rotation`). `moved_A`, `moved_limit_A`, `refined_barrier_eV` and `retry` record the outcome.
+`retry_error` and `retry_message` say why the new saddle gave no path.
+
+**A rotation can fail at the next site.** The top of an on-site rotation is a flat ridge that runs on to
+the neighbouring site. The energy changes by about 1 meV over 0.3 Å, so a refinement stops anywhere on it.
+On the far part, the two sides are the neighbouring minimum, one 0.1 eV hop away, and the turned pair there.
+Such a saddle is no exit of the current minimum. The row leaves the list only if all of this is measured,
+and `audit.filters` keeps it under `elsewhere`:
+
+| Field | Condition |
+|---|---|
+| `clear_A` | Relaxations from the saddle toward the start, at the push of a reconstruction and at a third of it, and to the other side all end more than 0.4 Å from the current minimum. So do those from its further refinement, if there is one |
+| `parted_A` | The two sides are more than 0.4 Å apart |
+| `near_side_max_A` | The near side is the end of a verified row, within 0.01 Å |
+| `saddle_max_A`, `kept_rotation` | A verified row makes an on-site rotation within 0.4 Å of the saddle and 5 meV of its barrier |
+| `product_max_A` | The product that the event predicts is the one of that rotation, or lies on the far side, within 0.4 Å |
+
+If no such rotation is listed, the turn that the event predicts would be lost. Its saddle is then moved back
+along the ridge by 0.01 Å, straight away from the further refinement. Saddles that close count as one here.
+If the path now starts at the current minimum and makes the predicted turn, the row stays as `own_exit` with
+that path and its listed barrier. `retry` is then `one step back`, and `further_moved_A` and
+`further_barrier_eV` keep what the further refinement gave. Otherwise the list is held.
 
 No catalogue event is purged for a failed placement, because it may hold at other atoms.
 `cu_pair_failures.jsonl` keeps the start, saddle and landing of each failed path, for the atoms it moves.
