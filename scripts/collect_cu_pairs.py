@@ -212,12 +212,20 @@ def check_elsewhere(path):
     """Check that a failed path lies on a rotation's ridge, but starts elsewhere."""
     if min(number(path[k], k) for k in ("clear_A", "parted_A")) <= CLOSE_A:
         raise ValueError("a path that was dropped may start at the current minimum")
+    # The predicted product is the kept rotation's own, or that of the next site
+    if type(path["predicted_on_site"]) is not bool:
+        raise ValueError("the site of a predicted product is not known")
+    product = "kept" if path["predicted_on_site"] else "far"
     for name, limit in (
         ("near_side_max_A", SAME_A),
         ("saddle_max_A", CLOSE_A),
-        ("product_max_A", CLOSE_A),
+        (f"{product}_product_max_A", CLOSE_A),
     ):
         distance(path, name, limit)
+    for name in ("far_product_max_A", "kept_product_max_A"):
+        number(path[name], name)
+    if not path["predicted_rotation"] == path["far_rotation"] == path["kept_rotation"]:
+        raise ValueError("the kept path is another rotation than the predicted one")
     barriers = sorted((path["barrier_eV"], path["kept_barrier_eV"]))
     if (
         path["kept_rotation"] not in ROTATIONS

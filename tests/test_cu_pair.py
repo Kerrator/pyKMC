@@ -805,6 +805,9 @@ def test_a_failed_row_over_a_neighbouring_minimum_leaves_only_if_all_of_it_is_sh
     beyond = beside.copy()  # the neighbour, turned back on its own site
     centre = beside[i] + run.fcc.wrap(beside[j] - beside[i]) / 2
     beyond[i], beyond[j] = centre + [0.8, 0, 0], centre - [0.8, 0, 0]
+    across = beyond.copy()  # the same, but over the ridge of the opposite turn
+    across[[i, j]] = beyond[[j, i]]
+    opposite = rotations[1].min2_positions
     saddle, further = (turn.saddle_positions.copy() for _ in range(2))
     saddle[0, 0] += 0.2
     further[0, 0] += 0.35
@@ -817,8 +820,8 @@ def test_a_failed_row_over_a_neighbouring_minimum_leaves_only_if_all_of_it_is_sh
             return close if part < 0.1 else near
         return far
 
-    def judged(rows=(hop, turn), predicted=beyond, off=0.001, again=further, last=None, **ends):  # fmt: skip
-        """``last`` is the path of the hops once they are refined further."""
+    def judged(rows=(hop, turn), predicted=beyond, off=0.001, again=further, back=False, last=None, **ends):  # fmt: skip
+        """``back``: one step back gives the predicted path. ``last``: the hops refined further."""
         paths = [Ok(path) for path in rows]
         size, barriers = len(rows), [0.23 if path is turn else 0.1 for path in rows]
         active = ActiveEventTable(SimpleNamespace(), None)
@@ -829,6 +832,9 @@ def test_a_failed_row_over_a_neighbouring_minimum_leaves_only_if_all_of_it_is_sh
                 return Ok(last)
             if i < size:
                 return paths[i]
+            here = t.table.at[i, "saddle_positions"]
+            if back and run.fcc.wrap(here - saddle)[0, 0] < -0.005:
+                return Ok(ReconstructionOutput(x, here, predicted, 0.0))
             lost = dict(start=beside, saddle=t.table.at[i, "saddle_positions"])
             return Err(ErrorInfo(ErrorType.RECONSTRUCTION_INVALID_MIN1, "missed", variables=lost))  # fmt: skip
 
@@ -850,8 +856,11 @@ def test_a_failed_row_over_a_neighbouring_minimum_leaves_only_if_all_of_it_is_sh
         assert entry["outcome"] == report["kind"] == "elsewhere"
         (proof,) = report["removed"]
         assert entry["kept_reference"] == 1 and proof["near_reference"] == 0
+        assert {proof[f"{k}_rotation"] for k in ("predicted", "far", "kept")} == {"+y"}
+        assert proof["predicted_on_site"] is (options.get("predicted") is not None)
         assert collector.check_filters(step, settings) == 1
-        for key, value in (("clear_A", 0.01), ("parted_A", 0.0), ("saddle_max_A", 0.5), ("near_side_max_A", 0.1), ("kept_rotation", None), ("product_max_A", 0.5)):  # fmt: skip
+        used = "kept" if proof["predicted_on_site"] else "far"
+        for key, value in (("clear_A", 0.01), ("parted_A", 0.0), ("saddle_max_A", 0.5), ("near_side_max_A", 0.1), ("kept_rotation", None), ("kept_rotation", "-y"), ("predicted_rotation", "-y"), ("far_rotation", None), (f"{used}_product_max_A", 0.5), ("predicted_on_site", None)):  # fmt: skip
             with pytest.raises(ValueError):
                 collector.check_elsewhere(proof | {key: value})
         for key in ("near_reference", "kept_reference", "near_rate_ps_inv"):
@@ -868,11 +877,21 @@ def test_a_failed_row_over_a_neighbouring_minimum_leaves_only_if_all_of_it_is_sh
         dict(far=beside),
         dict(rows=(hop,)),  # no rotation is listed, or not this neighbour
         dict(rows=(turn,)),
-        dict(predicted=rotations[1].min2_positions),  # that turn would be lost
+        dict(predicted=opposite),  # that turn would be lost, wherever the far side is
+        dict(predicted=opposite, far=opposite),
+        dict(predicted=turn.min2_positions, far=opposite),
+        dict(far=opposite),
+        dict(far=across),  # the far side is no turn over the ridge of the hop
+        dict(predicted=across, far=across),
         dict(predicted=hops[4].min2_positions),
         dict(off=0.006),
     ):
         assert judged(**options)[:2] == (1, True), options
+    # The opposite turn is no reason to lose the predicted one if it can be found
+    left, flagged, step = judged(predicted=opposite, far=opposite, back=True)
+    assert (left, flagged) == (1, False) and not run.filters
+    assert (run.settled[0]["outcome"], run.settled[0]["rotation"]) == ("own_exit", "-y")
+    assert collector.check_filters(step, settings) == 0
 
     def near(gap, shift):
         end, top = beside.copy(), hop.saddle_positions.copy()

@@ -113,7 +113,8 @@ class Sides(NamedTuple):
     ``source`` is the minimum on the side of the start, and ``ends`` those on the
     other side of the installed saddle. The distances are over both saddles, the
     installed one and its further refinement: the least from the current minimum,
-    and the least between the two sides.
+    and the least between the two sides. ``turns`` are the on-site rotations of the
+    current pair that the far sides stand for, with None for one that is not told.
     """
 
     saddle: np.ndarray
@@ -121,6 +122,7 @@ class Sides(NamedTuple):
     ends: list[np.ndarray]
     clear: float
     parted: float
+    turns: set[str | None]
 
 
 class FCC:
@@ -215,6 +217,43 @@ class FCC:
         return (
             "".join("+" if a > 0 else "-" if a < 0 else "0" for a in d) + "/" + "xyz"[j]
         )
+
+    def _split(self, pair: dict, positions: np.ndarray) -> np.ndarray:
+        """Return the axis from the higher to the lower split atom, as a signed unit."""
+        i, j = pair["sia_atoms"]
+        k = "xyz".index(pair["sia_orientation"])
+        axis = np.zeros(3, dtype=int)
+        axis[k] = np.sign(self.wrap(positions[i] - positions[j])[k])
+        return axis
+
+    def ridge_turn(
+        self, before: np.ndarray, near: np.ndarray, product: np.ndarray
+    ) -> str | None:
+        """Name the on-site rotation of ``before`` over whose ridge a product lies.
+
+        That is the rotation the product makes, if it is still on the site. Else it
+        has to be a rotation of the pair ``near``, one hop away. At the top of a
+        rotation the split axis lies half way between the old and the new one, and
+        the ridge follows it to the next site. So the hop, the half-way axis there and
+        the one of the rotation here have to be parallel, which leaves one signed
+        rotation. Return None if that does not hold.
+        """
+        start, beside = self.assign(before)[2], self.assign(near)[2]
+        turn = self.rotation(start, product)
+        if turn is not None or self.direction(start, beside) is None:
+            return turn
+        if self.rotation(beside, product) is None:
+            return None
+        end = self.assign(product)[2]
+        ridge = self._split(beside, near) + self._split(end, product)
+        hop = self.sites[beside["sia_site"]] - self.sites[start["sia_site"]]
+        axis = self._split(start, before)
+        along = int(ridge @ axis)
+        if np.abs(np.cross(ridge, self.wrap(hop))).max() > 1e-6 or not along:
+            return None
+        new = along * ridge - axis
+        k = int(np.argmax(np.abs(new)))
+        return ("+" if new[k] > 0 else "-") + "xyz"[k]
 
 
 def expected_directions(axis: str) -> set[str]:
@@ -693,10 +732,11 @@ class CuPairRun:
           to the other side, and the two sides are different pairs. The same holds
           for its further refinement, if that found a saddle.
         - The minimum on the near side is the end of a verified row.
-        - A verified row makes an on-site rotation over the same ridge: within
-          0.4 A of the installed saddle and 5 meV of its barrier.
-        - The product that the event predicts is the one of that rotation, or it
-          lies on the far side of the failed row's saddle.
+        - The far sides and the product that the event predicts all stand for one
+          signed on-site rotation, told by `FCC.ridge_turn`. The predicted product
+          lies on the far side, unless it is that rotation's own.
+        - A verified row makes this rotation over the same ridge: within 0.4 A of the
+          installed saddle and 5 meV of its barrier.
 
         Return the row of that rotation, the one that ends on the near side and the
         evidence.
@@ -706,24 +746,33 @@ class CuPairRun:
             return None
         source, near = min((self.fcc.gap(p.min2_positions, sides.source), i) for i, p in verified.items())  # fmt: skip
         atoms = np.asarray(active.table.at[idx, "neighbors"], dtype=int)
-        predicted = np.asarray(active.table.at[idx, "final_positions"])
-        far = min(self.fcc.gap(end[atoms], predicted) for end in sides.ends)
+        predicted = self._before.copy()
+        predicted[atoms] = active.table.at[idx, "final_positions"]
+        turn = self.fcc.ridge_turn(self._before, sides.source, predicted)
+        if turn is None or sides.turns != {turn} or source > SAME_A:
+            return None
+        on_site = self.fcc.rotation(self.geometry, predicted) is not None
+        far = min(self.fcc.gap(end[atoms], predicted[atoms]) for end in sides.ends)
         for i in sorted(verified, key=lambda i: self.fcc.gap(verified[i].saddle_positions, sides.saddle)):  # fmt: skip
-            path, turn = verified[i], self._turn(verified[i])
+            path = verified[i]
+            own = self.fcc.gap(path.min2_positions[atoms], predicted[atoms])
             proof = dict(
                 clear_A=sides.clear,
                 parted_A=sides.parted,
                 near_side_max_A=source,
                 saddle_max_A=self.fcc.gap(path.saddle_positions, sides.saddle),
-                product_max_A=min(far, self.fcc.gap(path.min2_positions[atoms], predicted)),
-                kept_rotation=turn,
-            )  # fmt: skip
+                far_product_max_A=far,
+                kept_product_max_A=own,
+                predicted_on_site=on_site,
+                predicted_rotation=turn,
+                far_rotation=turn,
+                kept_rotation=self._turn(path),
+            )
             if (
-                turn is not None
+                proof["kept_rotation"] == turn
                 and FAST_EV <= barriers.at[i] < ROTATION_EV
                 and abs(barriers.at[i] - barriers.at[idx]) <= MERGE_EV
-                and max(proof["saddle_max_A"], proof["product_max_A"]) <= CLOSE_A
-                and source <= SAME_A
+                and max(proof["saddle_max_A"], own if on_site else far) <= CLOSE_A
             ):
                 return i, near, proof
         return None
@@ -793,6 +842,7 @@ class CuPairRun:
         atoms = np.asarray(active.table.at[idx, "neighbors"], dtype=int)
         push = self.push_fraction
         found, clear, parted = [], np.inf, np.inf
+        turns: set[str | None] = set()
         for report in reports:
             saddle, source = report["saddle"], report["start"]
             # The reconstruction went one push toward the start. A smaller one, which
@@ -814,7 +864,8 @@ class CuPairRun:
                 return None
             parted = min(parted, *(self.fcc.gap(x, source) for x in ends))
             found.append((saddle, source, ends))
-        return Sides(*found[0], clear, parted)
+            turns |= {self.fcc.ridge_turn(self._before, source, x) for x in ends}
+        return Sides(*found[0], clear, parted, turns)
 
     def _planned_paths(
         self,

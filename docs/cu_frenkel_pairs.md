@@ -92,18 +92,26 @@ and `audit.filters` keeps it under `elsewhere`:
 | `clear_A` | Relaxations from the saddle toward the start, at the push of a reconstruction and at a third of it, and to the other side all end more than 0.4 Å from the current minimum. So do those from its further refinement, if there is one |
 | `parted_A` | The two sides are more than 0.4 Å apart |
 | `near_side_max_A`, `near_*` | The near side is the end of a verified row, within 0.01 Å. `near_atom`, `near_reference`, `near_barrier_eV` and `near_rate_ps_inv` name that row |
-| `saddle_max_A`, `kept_rotation` | A verified row makes an on-site rotation within 0.4 Å of the saddle and 5 meV of its barrier |
-| `product_max_A` | The product that the event predicts is the one of that rotation, or lies on the far side, within 0.4 Å |
+| `predicted_rotation`, `far_rotation` | The product that the event predicts and the far sides of both saddles stand for the same signed rotation of the current pair |
+| `saddle_max_A`, `kept_rotation` | A verified row makes that same signed rotation, within 0.4 Å of the saddle and 5 meV of its barrier |
+| `kept_product_max_A` | If the event predicts a turn on the current site (`predicted_on_site`), its product is the one of the kept row, within 0.4 Å |
+| `far_product_max_A` | Otherwise the predicted product lies on the far side, within 0.4 Å |
+
+A product at the next site stands for a rotation as follows. At the top of a rotation the split axis lies
+half way between the old and the new one, and the ridge follows it to the next site. The hop to that site,
+the half-way axis there and the one of the rotation on the current site are then parallel. Only one of
+the four signed rotations fits. If the three are not parallel, the row stays and the list is held.
 
 The rows are compared as they would be drawn: without those that leave the list, and with the path and the
 barrier that a further refinement gives a kept row. The collector checks that the near row and the
 rotation are both among the candidates of the draw.
 
-If no such rotation is listed, the turn that the event predicts would be lost. Its saddle is then moved back
-along the ridge by 0.01 Å, straight away from the further refinement. Saddles that close count as one here.
-If the path now starts at the current minimum and makes the predicted turn, the row stays as `own_exit` with
-that path and its listed barrier. `retry` is then `one step back`, and `further_moved_A` and
-`further_barrier_eV` keep what the further refinement gave. Otherwise the list is held.
+If that signed rotation is not listed, the turn that the event predicts would be lost, also if the opposite
+one is listed. Its saddle is then moved back along the ridge by 0.01 Å, straight away from the further
+refinement. Saddles that close count as one here. If the path now starts at the current minimum and makes
+the predicted turn, the row stays as `own_exit` with that path and its listed barrier. `retry` is then `one
+step back`, and `further_moved_A` and `further_barrier_eV` keep what the further refinement gave. Otherwise
+the list is held.
 
 No catalogue event is purged for a failed placement, because it may hold at other atoms.
 `cu_pair_failures.jsonl` keeps the start, saddle and landing of each failed path, for the atoms it moves.
