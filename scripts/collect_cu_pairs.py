@@ -276,6 +276,9 @@ def check_filters(step, run):
     reports = step["audit"]["filters"]
     if any(report["refused"] for report in reports) and not step["audit"]["flagged"]:
         raise ValueError("unreported refusal of a filter")
+    choices = step["audit"].get("choices", ())
+    if any(c["flagged"] for c in choices) and not step["audit"]["flagged"]:
+        raise ValueError("another choice of the rows that return holds the list")
     removed = [path for report in reports for path in report["removed"]]
     total = None
     for report in reports:
@@ -315,9 +318,6 @@ def check_filters(step, run):
         raise ValueError("a path was dropped as one that starts elsewhere without its evidence")  # fmt: skip
     if not step["rejected"]:
         # With a rejection the list changed again after the filters
-        choices = step["audit"].get("choices", ())
-        if any(c["flagged"] for c in choices) and not step["audit"]["flagged"]:
-            raise ValueError("another choice of the rows that return holds the list")
         for doubt in (doubt for report in reports for doubt in report["doubts"]):
             for row in doubt["rows"]:
                 if not any(row.items() <= c.items() for c in step["candidates"]):

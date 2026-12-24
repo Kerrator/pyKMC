@@ -1056,12 +1056,11 @@ def test_the_order_of_dropped_rows_does_not_decide_which_of_them_return(monkeypa
         rate = float(active.table.k.sum())
         step = dict(audit=run.review, candidates=run._candidates(active.table), rejected=[], total_rate_ps_inv=rate)  # fmt: skip
         collector.check_filters(step, settings)
-        if run.choices:
+        if any(c["flagged"] for c in run.choices):  # a rejection does not hide it
             hidden = step | dict(audit=run.review | dict(flagged=False, filters=[]))
-            assert run.choices[-1]["flagged"] == run.review["flagged"]
-            if run.review["flagged"]:
+            for record in (hidden, hidden | dict(rejected=step["candidates"][:1])):
                 with pytest.raises(ValueError, match="another choice"):
-                    collector.check_filters(hidden, settings)
+                    collector.check_filters(record, settings)
         return list(active.table.num_reference_event), rate, run.review["flagged"]
 
     rate = 1.25 * np.exp(-0.23 / (KB * 500))
