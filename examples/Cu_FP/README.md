@@ -177,7 +177,8 @@ seeds, and the list of every planned start.
   `unresolved`. There is no cure yet.
 - An on-site rotation can count more than once, because its saddle is nearly flat. The record names each
   case (`audit.close_saddles`, `audit.merged`). At 500 K the extra rows carried up to 4 % of the rate.
-  They do not change the rates of the hops and captures.
+  They leave the rate of each hop and capture as it is, but they shorten the waits and make turns more
+  likely.
 - A distant interstitial and one with the vacancy just outside its 9 Å shell share a label. Capture
   events are therefore tried, and fail, at distant sites. A capture could also be missed because the
   label was searched before.
