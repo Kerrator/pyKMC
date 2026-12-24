@@ -1,7 +1,7 @@
 """Record a run of one Frenkel pair in cubic periodic fcc Cu, and audit each draw.
 
 The list is checked before the draw. `remove_repeats` drops verified copies of one path and
-settles the placements that fail. A list that stays in doubt is held, and no time passes.
+settles the failed placements it meets. `cu_hold` ends a run at a list that stays in doubt.
 See docs/cu_frenkel_pairs.md.
 """
 
@@ -552,8 +552,8 @@ class CuPairRun:
     ) -> list[int]:
         """Return the refined rows whose path has to be verified before the draw.
 
-        The rest are the slowest rows, which together carry at most
-        ``1 - refine_thr`` of the rate. The rows in ``out`` take no part. The
+        The rest are unrefined, or among the slowest rows, which together carry at
+        most ``1 - refine_thr`` of the rate. The rows in ``out`` take no part. The
         rates are those of the list, or ``rates``.
         """
         rates = active.table.k if rates is None else rates
@@ -597,9 +597,9 @@ class CuPairRun:
         minimum that a frame relaxes to.
 
         Several sets of dropped rows can be valid to return, because a row may stand
-        for two others that do not stand for each other. `_settle` first takes the
-        set that the lowest event numbers give. If any other set gives a list that is
-        flagged, that one is left, so that it holds the step.
+        for two others that do not stand for each other. The first set with a flagged
+        list is left, else the one that the lowest event numbers give. Past
+        ``MOST_CHOICES`` or ``MOST_ORDERS`` that one is left and flagged.
         """
         self.filters, self.settled, self.merged, self.restored = [], [], [], []
         self.choices, self._listed, self._before = [], {}, before
@@ -765,7 +765,7 @@ class CuPairRun:
     ) -> list[tuple[dict[str, Any], dict[str, np.ndarray]]]:
         """Do what `remove_repeats` describes for one order of the dropped rows.
 
-        Return the entry and the frames of each failed placement.
+        Return the entry and the known frames of each failed placement that was judged.
         """
         self.filters, self.settled, self.merged, self.restored = [], [], [], []
         self._again, self._sides, self._stepped = {}, {}, set()
@@ -1176,8 +1176,8 @@ class CuPairRun:
     ) -> dict[int, Group]:
         """Return the group of each row: all rows linked to it by a comparison.
 
-        If one pair needs the further refinement to agree, every pair of its group
-        is compared on it, so that one path stands for each row.
+        If every pair of a group agrees and one needed the further refinement, every
+        pair is compared on it, so that one path stands for each row.
         """
 
         def further(i: int, j: int) -> bool:
@@ -1600,7 +1600,7 @@ class CuPairRun:
         An on-site rotation, told by the atoms' labels, can have a direction along
         which its energy changes by some 0.01 meV over 0.1 A. More force calls do
         not always settle that, so its close saddles count apart unless
-        ``further``, and `_close_saddles` lists them.
+        ``further``. `_close_saddles` lists some of them.
         """
         a, b = paths[i], paths[j]
         product = self.fcc.gap(a.min2_positions, b.min2_positions)
@@ -1808,14 +1808,14 @@ class CuPairRun:
         A placement fails if the relaxation from its saddle misses the end that its
         event predicts. Where it went decides:
 
-        - Every pair of its group is a copy, and one row stands for the group: the
-          placement repeats that row and leaves the draw.
+        - Every pair of its group is a copy: it leaves the draw, and one row stands for
+          the group. With two or more verified rows that needs ``cu_unique_all``.
         - No other row is linked to it, and it links the current minimum to another
           one: it is an exit of its own, and keeps the end that was measured.
         - It went nowhere known: it is refined once more from its own saddle. If that
           also misses the current minimum, `_find_elsewhere` looks where it belongs.
 
-        Anything else stays as it is, and holds the draw. No catalogue event is
+        Anything else stays as it is, and `inspect` judges it. No catalogue event is
         purged, because one failed placement does not show that its event is wrong.
         Return each copy with its kept row, and the exits of their own.
         """
@@ -1937,7 +1937,7 @@ class CuPairRun:
     def _keep_failure(
         self, entry: dict[str, Any], frames: dict[str, np.ndarray], before: np.ndarray
     ) -> None:
-        """Append a failed path to its file, for the atoms it moves."""
+        """Append a failed placement, with its known frames for the atoms they move."""
         evidence: dict[str, Any] = dict(entry)
         if frames:
             shifts = {k: self.fcc.wrap(x - before) for k, x in frames.items()}
@@ -1991,10 +1991,10 @@ class CuPairRun:
         environments: int,
         reconstruct: Callable,
     ) -> None:
-        """Judge the final list, before a draw is made from it. Nothing is changed.
+        """Judge the final list, before a draw is made from it. No row or rate changes.
 
         A far pair must have eight different translations. A repeated direction
-        alone does not show a repeated saddle. A flagged list is held.
+        alone does not show a repeated saddle. With ``cu_hold`` a flagged list is held.
         """
         distant = self._is_distant(environments)
         rows = active.table
@@ -2087,7 +2087,7 @@ class CuPairRun:
         energies of the hop give. An atom that crosses the 9 A shell of an
         environment can hide that event. If the hop turned the interstitial on its
         site, as the labels of its atoms tell, the way back may stop elsewhere on
-        that flat saddle, so there a close one is enough.
+        that flat saddle, so the limit of the saddle alone is wider there.
         """
         if self.last_hop is None:
             return
@@ -2119,7 +2119,7 @@ class CuPairRun:
     def _close_saddles(
         self, active: ActiveEventTable, paths: dict[int, ReconstructionOutput]
     ) -> list[dict[str, Any]]:
-        """List the rows whose saddle is close to that of another row to the same end.
+        """Give each row of ``paths`` at most one earlier close saddle to the same end.
 
         Each may be a second saddle of that hop or the same one, less converged.
         """
@@ -2310,7 +2310,7 @@ class CuPairRun:
         self._keep_failure(entry | dict(outcome="drawn", step=step), frames, before)
 
     def keep_held(self, active: ActiveEventTable, before: np.ndarray) -> None:
-        """Save the list, the minimum and the failed paths of a held step.
+        """Save the list, the minimum and the known frames of failed rows of a held step.
 
         A drawn placement that failed has left the list. It is under ``rejected``.
         """
@@ -2371,5 +2371,5 @@ class CuPairRun:
 
 
 def failed_copies(placements: dict[str, Any]) -> int:
-    """Count the placements of a step whose refinement gave no candidate."""
+    """Count the placements of a step that gave no candidate."""
     return sum(failure["copies"] for failure in placements.get("failed", ()))

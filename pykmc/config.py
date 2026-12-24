@@ -81,7 +81,7 @@ class ControlConfig(BaseModel):
     )
     cu_check_paths: bool = Field(
         default=False,
-        description="With cu_pair_run_id, reconstruct before each draw every candidate that refine_thr does not allow to be wrong, and flag repeated and unresolved paths, and missing translations of a distant pair (at least 18 Angstroms apart, six environment labels). Also look for the way back of the last hop.",
+        description="With cu_pair_run_id, reconstruct before each draw every candidate below 0.16 eV, and of the others the refined ones except the slowest, which together carry at most 1 - refine_thr of the rate. Flag repeated and unresolved paths among them, and missing translations of a distant pair (at least 18 Angstroms apart, six environment labels). Also look for the way back of the last hop, and flag the list if a missing one would carry more than 1 - refine_thr of the rate.",
     )
     cu_check_rotations: bool = Field(
         default=False,
@@ -93,7 +93,7 @@ class ControlConfig(BaseModel):
     )
     cu_unique_all: bool = Field(
         default=False,
-        description="With cu_unique_fast, also remove copies whose reconstructions both hold, at any separation. Without it such copies flag the draw, except those that cu_unique_fast removes from a distant pair.",
+        description="With cu_unique_fast, also remove copies whose reconstructions both hold, at any separation, if every pair of their group agrees. Without it such copies flag the list, except those that cu_unique_fast removes from a distant pair.",
     )
     cu_hold: bool = Field(
         default=True,

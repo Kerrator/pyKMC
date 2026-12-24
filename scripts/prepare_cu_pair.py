@@ -257,7 +257,7 @@ def build_parser() -> argparse.ArgumentParser:
     add(
         "--refine-all",
         action="store_true",
-        help="reference run: refine and place every copy, whatever its rate. Slow",
+        help="reference run: try to refine every placement, whatever its rate. Slow",
     )
     add("--check-paths", action=flag, default=True, help="audit every fast exit (on)")
     add("--check-rotations", action=flag, default=True, help="audit far rotations (on)")
@@ -265,19 +265,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--unique-fast",
         action=flag,
         default=True,
-        help="settle failed exits, thin far lists (on)",
+        help="judge failed placements, thin overfull lists of a distant pair (on)",
     )
     add(
         "--unique-all",
         action=flag,
         default=True,
-        help="drop verified copies at every separation (on). Without it they hold the run",
+        help="drop verified copies (on). If off, any left flag the list, see --hold",
     )
     add(
         "--hold",
         action=flag,
         default=True,
-        help="end a run before a draw in doubt (on)",
+        help="end a run at a flagged list, or at a drawn exit that fails (on)",
     )
     add("--potential", type=Path, default=POTENTIAL, help="Cu01 EAM/alloy table")
     return parser

@@ -11,10 +11,22 @@ with an independent method yet.
 
 You need git, CMake 3.21 or later, GCC with gfortran, an MPI with its compiler wrappers, BLAS and
 LAPACK, and Python 3.10 to 3.13 with its headers. The pinned pydantic does not install on 3.14. Use one
-MPI for everything. This branch of pyKMC is given to you separately, with the SHA of its commit. Put it at
-`$CU_ROOT/pyKMC` first. If it came as an archive, it holds no Git metadata: note the SHA supplied with it, and
-leave out the `rev-parse` line, which could print the commit of another repository around it. Then run these
-commands in one shell. Change only the first two lines.
+MPI for everything.
+
+You also need this branch of pyKMC, as a Git checkout or as an archive, and the SHA of its commit. Everything goes
+into one folder, `CU_ROOT`, here `$HOME/cu-fp`. If you choose another one, change it in each block that sets it. Put
+pyKMC there first, so that its `pyproject.toml` is at `$HOME/cu-fp/pyKMC/pyproject.toml`. For a tar archive, with the
+name of your file in place of `pyKMC.tar`:
+
+```bash
+export CU_ROOT="$HOME/cu-fp"
+mkdir -p "$CU_ROOT/pyKMC"
+tar -xf pyKMC.tar -C "$CU_ROOT/pyKMC"   # add --strip-components=1 if all files are in one top folder
+```
+
+An archive holds no Git metadata. Note the SHA supplied with it, and leave out the `rev-parse` line below, which could
+print the commit of another repository around it. Then run these commands in one shell. Change only the first two
+lines.
 
 ```bash
 export CU_ROOT="$HOME/cu-fp"
@@ -68,8 +80,8 @@ Once per machine, check both drivers:
 python examples/Cu_FP/check_stack.py
 ```
 
-It compares the imported pyKMC with this checkout, looks for every native feature of `fire/artn` and
-`next_displ`, and prints the digests of the loaded libraries and of their Python wrappers. It must end with `All checks passed.` It runs
+It compares the imported pyKMC with this checkout, looks for the native features that `fire/artn` and
+`next_displ` need, and prints the digests of the loaded libraries and of their Python wrappers. It must end with `All checks passed.` It runs
 no force call. The next step does.
 
 ## 2. One-step check of each driver
@@ -106,7 +118,8 @@ python scripts/prepare_cu_pair.py runs/500K-001 --initial start.xyz \
 - `--sessions` is the number of workers, one less than the ranks. Keep it fixed within a set.
 - **Prepare every input again with this script.** Do not reuse old inputs, catalogues or
   `refine_thr` values. `refine_thr` is now a share of the summed rate: at most 0.01 % of the
-  final list may be left at stored barriers. It cannot count exits that were never found.
+  rate of the final list may be left at stored barriers or, for added copies, not placed. It cannot count exits that
+  were never found or whose placement failed.
 
 **A run stops as `unresolved` if its list of exits is in doubt, or if the drawn exit fails.** No time
 passes in that step. See `held_step` in `cu_pair.json`. Keep the whole folder, and report it with the
@@ -157,8 +170,8 @@ run serves every temperature, because the prefactor is constant and the barrier 
 | `--driver` | `fire/artn` | `fire` is the plain control. `next_displ` is experimental, needs atoms of one mass and has lost saddles near 5.4 eV in Fe. Use one driver for a whole set |
 | `--skin` | 0.5 | Neighbour skin in Å. `default` keeps LAMMPS's own 2.0 Å. Use one value for a whole set |
 | `--refine-attempts` | 5 | Tries per refinement. Fewer has not been checked with `fire/artn` |
-| `--refine-all` | off | Reference run that places every copy. Compare its candidates with a normal run from the same start |
-| `--unique-all` | on | Removes verified copies of one path at every separation. With `--no-unique-all` a list with such copies is flagged, except for those left out when the exits below 0.16 eV of a distant pair are reduced to its eight translations. A flag stops the run unless `--no-hold` is set |
+| `--refine-all` | off | Reference run that tries to refine every placement, added copies included. Compare the candidates of its first step with those of a normal run from the same start |
+| `--unique-all` | on | Removes verified copies of one path at every separation, if every pair of their group agrees. With `--no-unique-all` a list with such copies is flagged, except for those left out when the exits below 0.16 eV of a distant pair are reduced to its eight translations. A flag stops the run unless `--no-hold` is set |
 | `--no-hold` | off | For tests: draw from a list in doubt, and flag it |
 
 ## 4. Collect and report
@@ -191,10 +204,11 @@ barrier taken from it.
 - An atom that crosses the 9 Å shell can hide the way back of a hop. If the missing exit would carry
   more than `1 - refine_thr` of the rate, the list is flagged, and with `cu_hold` on the run stops as
   `unresolved`. A smaller one only gives the warning `lost_return`. There is no cure yet.
-- An on-site rotation can count more than once, because its saddle is nearly flat. The record names each
-  case (`audit.close_saddles`, `audit.merged`). At 500 K the extra rows carried up to 4 % of the rate.
-  They leave the rate of each hop and capture as it is, but they shorten the waits and make turns more
-  likely.
+- An on-site rotation can count more than once, because its saddle is nearly flat. `audit.close_saddles` gives at
+  most one earlier close match for each refined row that holds and is not among the slowest. `audit.merged` records
+  refined rows that the engine dropped and that stayed out. Neither is a complete count of repeated turns. In one
+  saved list at 500 K, eight extra rows carried 4 % of the rate. They leave the rate of each hop and
+  capture as it is, but they shorten the waits and make turns more likely.
 - A distant interstitial and one with the vacancy just outside its 9 Å shell share a label. Capture
   events are therefore tried, and fail, at distant sites. A capture could also be missed because the
   label was searched before.

@@ -4,9 +4,9 @@
 
 Every finished run that passes is listed, whatever its outcome. An unfinished folder, or
 one that fails a check, stops the collection before any table is written. Held lists are
-not checked. The mean time to capture is given only if every run of a temperature
-recombined, none has a flagged draw or a rejected placement, and all code and libraries
-are known. The volume also needs --bulk-barrier-eV. See docs/cu_frenkel_pairs.md.
+not checked, and steps with a rejection in part. The mean time to capture is given if
+every run of a temperature recombined, no draw was flagged or rejected, and all code and
+libraries are known. The volume needs --bulk-barrier-eV. See docs/cu_frenkel_pairs.md.
 """
 
 import argparse
