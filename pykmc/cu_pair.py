@@ -633,6 +633,19 @@ class CuPairRun:
             plan = self._plan(active, paths, groups, judged, out, twins, distant)
             rates = self._planned_rates(active, groups, plan)
             gone = out | plan.kept.keys() | plan.elsewhere.keys()
+            final, turns = self._recheck_turns(active, paths, groups, merged, plan, gone)  # fmt: skip
+            lost = [i for i, entry in turns.items() if entry is None]
+            if lost:
+                # What they were merged into is not what the draw would hold. They
+                # are listed rows from here on, and everything is judged again
+                dropped -= set(lost)
+                restored |= {i: self._label(rows.loc[i]) for i in lost}
+                late = [i for i in lost if isinstance(rows.at[i, "failed"], dict)]
+                if self.unique_fast:
+                    judged |= {i: self._judge(active, i, paths) for i in late}
+                wanted = set()
+                continue
+            merged |= {i: entry for i, entry in turns.items() if entry is not None}
             wanted = set(self._material(active, gone, rates)) - seen
             if wanted:
                 continue
@@ -649,7 +662,8 @@ class CuPairRun:
         for i in plan.elsewhere:
             judged[i][0]["outcome"] = "elsewhere"
         proof = {i: self._proof(active, paths, groups[i], i, j) for i, j in kept.items()}  # fmt: skip
-        for j in sorted({j for i, j in kept.items() if groups[i].further}):
+        resolved = sorted({j for i, j in kept.items() if groups[i].further})
+        for j in resolved:
             self._resolve(active, j)
         for i, entry in merged.items():
             j = plan.twins[i] if i in twins else entry.pop("kept")
@@ -657,9 +671,11 @@ class CuPairRun:
             entry |= proof.get(i, {})
         merged |= returns
         self.merged = [merged[i] for i in sorted(merged)]
-        doubts = {g.rows[0]: self._doubt(active, g) for g in groups.values() if not g.whole}  # fmt: skip
+        unsettled = {g.rows[0]: g for g in groups.values() if not g.whole}
+        doubts = [self._doubt(active, g) for g in unsettled.values()]
+        doubts += self._new_overlaps(active, final, resolved)
         if doubts:
-            self._report(active, out, "groups", {}, [], list(doubts.values()))
+            self._report(active, out, "groups", {}, [], doubts)
         for kind, found in (
             ("failed", plan.copies),
             ("distant", plan.far),
@@ -1006,7 +1022,8 @@ class CuPairRun:
 
         A row stays out if it is a copy of a row in the list and its whole group
         agrees, or if it is a close saddle of the same on-site rotation. Any other
-        row returns to the list and is judged with it.
+        row returns to the list and is judged with it. `_recheck_turns` looks at the
+        rotations again once the paths of the draw are known.
         """
         out: dict[int, dict[str, Any]] = {}
         for idx in sorted(dropped & paths.keys()):
@@ -1017,22 +1034,74 @@ class CuPairRun:
                 out[idx] = dict(kind="copy")
                 continue
             for j in listed:
-                entry = self._same_turn(active, paths, idx, j)
+                entry = self._same_turn(paths, active.table["energy_barrier"], idx, j)
                 if entry is not None:
                     out[idx] = entry
                     break
         return out
 
-    def _same_turn(
+    def _recheck_turns(
         self,
         active: ActiveEventTable,
         paths: dict[int, ReconstructionOutput],
+        groups: dict[int, Group],
+        merged: dict[int, dict[str, Any]],
+        plan: Plan,
+        gone: Collection[int],
+    ) -> tuple[dict[int, ReconstructionOutput], dict[int, dict[str, Any] | None]]:
+        """Compare each merged rotation with the rows that stay, as they are drawn.
+
+        `_resolve` can give the kept row another path and barrier, and the row can
+        leave as a copy itself. Return the paths of the draw, and the new evidence of
+        each rotation, or None if no row that stays supports it.
+        """
+        final, barriers = self._planned_paths(active, paths, groups, plan)
+        checked = active.table["checked"]
+        final = {
+            j: path
+            for j, path in final.items()
+            if j not in gone
+            and (j in plan.own or isinstance(checked.at[j], ReconstructionOutput))
+        }
+        found: dict[int, dict[str, Any] | None] = {}
+        for i in (i for i, entry in merged.items() if entry["kind"] == "rotation"):
+            both = final | {i: paths[i]}
+            tried = (self._same_turn(both, barriers, i, j) for j in final)
+            found[i] = next((entry for entry in tried if entry is not None), None)
+        return final, found
+
+    def _new_overlaps(
+        self,
+        active: ActiveEventTable,
+        final: dict[int, ReconstructionOutput],
+        resolved: Collection[int],
+    ) -> list[dict[str, Any]]:
+        """Name the rows that stay and that a resolved row may now repeat.
+
+        The groups were compared before `_resolve` gave these rows another path.
+        """
+        doubts = []
+        for j in resolved:
+            for i in final:
+                if i == j or (i in resolved and i < j):
+                    continue
+                same, proof = self._compare(active, final, i, j)
+                if same is not False:
+                    pairs = {(i, j): (None, proof)}
+                    doubts.append(self._doubt(active, Group([j, i], pairs, False)))
+                    if same:
+                        doubts[-1]["pairs"][0]["reason"] = "one path once it is refined further"  # fmt: skip
+        return doubts
+
+    def _same_turn(
+        self,
+        paths: dict[int, ReconstructionOutput],
+        listed: pd.Series,
         idx: int,
         j: int,
     ) -> dict[str, Any] | None:
         """Return the evidence that two rows are close saddles of one rotation."""
-        rows = active.table
-        barriers = [float(rows.at[i, "energy_barrier"]) for i in (idx, j)]
+        barriers = [float(listed.at[i]) for i in (idx, j)]
         if (
             abs(barriers[0] - barriers[1]) > MERGE_EV
             or min(barriers) < FAST_EV

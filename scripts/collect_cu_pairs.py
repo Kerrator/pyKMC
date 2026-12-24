@@ -245,8 +245,8 @@ def check_merged(path):
     elif path["kind"] == "rotation":
         for name, limit in (("source", SAME_A), ("saddle", CLOSE_A), ("product", SAME_A)):  # fmt: skip
             distance(path, f"{name}_max_A", limit)
-        kept = path.get("kept_listed_barrier_eV", path["kept_barrier_eV"])
-        barriers = sorted((path["barrier_eV"], kept))
+        # The kept row counts as it is drawn, whatever barrier it was listed with
+        barriers = sorted((path["barrier_eV"], path["kept_barrier_eV"]))
         if (
             path["rotation"] not in ROTATIONS
             or path["rotation"] != path["kept_rotation"]
@@ -321,17 +321,20 @@ def check_filters(step, run):
                     raise ValueError("a group in doubt lost a row")
         if total is not None:
             agree(total, step["total_rate_ps_inv"], "filtered rate")
-        for path in (p for r in reports if r["kind"] == "elsewhere" for p in r["removed"]):  # fmt: skip
-            keys = ("atom", "reference", "barrier_eV", "rate_ps_inv")
-            final = [[row[key] for key in keys] for row in step["candidates"]]
-            for role in ("near", "kept"):
-                if [path[f"{role}_{key}"] for key in keys] not in final:
-                    raise ValueError(f"the {role} path of one that starts elsewhere is missing from the draw")  # fmt: skip
         keys = ("atom", "reference", "rate_ps_inv")
         known = [[row[key] for key in keys] for row in step["candidates"] + removed]
         for path in removed + [m for m in merged if m["kind"] != "returns"]:
             if [path[f"kept_{key}"] for key in keys] not in known:
                 raise ValueError("a kept path is missing from the draw")
+        # What stands for a rotation is compared as it is drawn, so it has to be there
+        keys = ("atom", "reference", "barrier_eV", "rate_ps_inv")
+        turns = [(m, "kept") for m in merged if m["kind"] == "rotation"]
+        turns += [(p, role) for r in reports if r["kind"] == "elsewhere" for p in r["removed"] for role in ("near", "kept")]  # fmt: skip
+        for path, role in turns:
+            final = [[row[key] for key in keys] for row in step["candidates"]]
+            if [path[f"{role}_{key}"] for key in keys] not in final:
+                kind = path.get("kind", "elsewhere")
+                raise ValueError(f"the {role} path of a removed row ({kind}) is missing from the draw")  # fmt: skip
     return len(removed)
 
 

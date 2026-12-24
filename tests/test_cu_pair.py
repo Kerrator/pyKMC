@@ -18,6 +18,7 @@ from pykmc.constants import KB
 from pykmc.cu_pair import FCC, CuPairRun, Draw
 from pykmc.event_table import ActiveEventTable
 from pykmc.kmc import KMC
+from pykmc.neighbors_list import NeighborsList
 from pykmc.result import (
     Err,
     ErrorInfo,
@@ -912,6 +913,98 @@ def test_a_failed_row_over_a_neighbouring_minimum_leaves_only_if_all_of_it_is_sh
             (proof,) = reports["elsewhere"]
             assert proof["near_side_max_A"] == 0.0 and proof["near_reference"] == 0
             assert collector.check_filters(found[2], settings) == 2
+
+
+def test_a_merged_rotation_needs_a_row_that_supports_it_as_it_is_drawn():
+    """The engine drops a rotation next to a row that a further refinement then changes. It stays out only if some row of the draw is still within the limits.
+
+    Otherwise it returns before the draw, and a row that cannot be told from the new
+    path holds the list.
+    Gap: the distances to the listed path say nothing of the path that replaces it.
+    """
+    cell, _, rotations = far_pair()
+    x, turn, cfg = cell.positions, rotations[0], config()
+    run, near = CuPairRun(cfg, cell), NeighborsList(cell, 3.1, 6.5)
+    settings = dict(unique_fast=True, unique_all=True)
+
+    def path(saddle, end):
+        frames = [turn.saddle_positions.copy(), turn.min2_positions.copy()]
+        for frame, shift in zip(frames, (saddle, end), strict=True):
+            frame[1, 0] += shift
+        return ReconstructionOutput(x, *frames, 0.0)
+
+    def judged(final=(0.0, 0.008, 0.23), dropped=(-0.3, 0.0, 0.23), other=None, lost=False):  # fmt: skip
+        """Merge reference 2 into 0, which reference 1 makes take the path ``final``."""
+        ends = [(0.0, 0.008, 0.23), (0.02, 0.008, 0.23), dropped]
+        ends += [other] if other else []
+        paths, barriers = [path(*e[:2]) for e in ends], np.array([e[2] for e in ends])
+        atoms = [0, 1, 0, 2][: len(ends)]
+        around = [np.asarray(near.get_neighbors("rcut", i), dtype=int) for i in atoms]
+        products = [p.min2_positions for p in paths]
+        products[1] = rotations[1].min2_positions  # predicted, but it lands on +y
+        active = ActiveEventTable(cfg, None)
+        active.table = table(energy_barrier=barriers, atom_index=atoms, k=1.25 * np.exp(-barriers / (KB * 500))).assign(neighbors=around, saddle_positions=[p.saddle_positions[n] for p, n in zip(paths, around, strict=True)], final_positions=[p[n] for p, n in zip(products, around, strict=True)], outer_atoms=None, outer_saddle_displacements=None)  # fmt: skip
+        if other:  # the engine kept this one
+            kept = active.table.iloc[[3]]
+            active.table = active.table.iloc[:3].copy()
+        active.remove_duplicates(cell.cell, near)
+        assert list(active.dropped.num_reference_event) == [2]
+        if other:
+            active.table = pd.concat([active.table, kept], ignore_index=True)
+
+        def reconstruct(i, t):
+            if t is not active:
+                return Ok(path(*final[:2]))
+            reference = t.table.at[i, "num_reference_event"]
+            if reference == 1 or (lost and reference == 2):
+                landing = dict(landing=paths[reference])
+                return Err(ErrorInfo(ErrorType.RECONSTRUCTION_INVALID_MIN2, "missed", variables=landing))  # fmt: skip
+            return Ok(paths[reference])
+
+        def refine(_, rows):
+            return [(path(*final[:2]).saddle_positions, final[2])] * len(rows)
+
+        run.remove_repeats(active, x, 12, reconstruct, refine)
+        run.inspect(active, x, 12, reconstruct)
+        step = dict(audit=run.review, candidates=run._candidates(active.table), rejected=[], total_rate_ps_inv=float(active.table.k.sum()))  # fmt: skip
+        assert collector.check_filters(step, settings) == sum(len(r["removed"]) for r in run.filters)  # fmt: skip
+        assert run.settled[0]["outcome"] == "copy"
+        return list(active.table.num_reference_event), run.review["flagged"], step
+
+    # The kept row stays within the limits, at its own barrier or at a new one
+    for final in ((0.0, 0.008, 0.23), (0.05, 0.004, 0.23), (0.0, 0.008, 0.234)):
+        kept, flagged, step = judged(final)
+        assert (kept, flagged) == ([0], False)
+        (entry,) = run.merged
+        assert entry["saddle_max_A"] == pytest.approx(0.3 + final[0])
+        assert entry["product_max_A"] == pytest.approx(final[1])
+        assert entry["kept_barrier_eV"] == final[2]
+        for key, value in (("kept_barrier_eV", 0.236), ("kept_reference", 1), ("kept_rate_ps_inv", 0.1)):  # fmt: skip
+            old, entry[key] = entry[key], value
+            with pytest.raises(ValueError, match="same rotation|missing from the draw"):
+                collector.check_filters(step, settings)
+            entry[key] = old
+    # Its product, its saddle, both or its barrier leave them
+    for final, dropped in (
+        ((0.0, 0.016, 0.23), (-0.3, 0.0, 0.23)),
+        ((0.18, 0.008, 0.23), (-0.3, 0.0, 0.23)),
+        ((0.18, 0.016, 0.23), (-0.3, 0.0, 0.23)),
+        ((0.0, 0.008, 0.234), (-0.3, 0.0, 0.226)),
+    ):
+        for lost in (False, True):
+            kept, flagged, step = judged(final, dropped, lost=lost)
+            assert (kept, flagged, run.merged) == ([0, 2], False, [])
+            assert [r["reference"] for r in run.restored] == [2]
+            assert len(step["candidates"]) == 2
+        # Another row that stays supports it
+        kept, flagged, step = judged(final, dropped, (-0.55, 0.0, dropped[2]))
+        assert (kept, flagged) == ([0, 3], False)
+        assert run.merged[0]["kept_reference"] == 3
+    # The new path reaches the saddle of the row that returned, 8 meV higher
+    kept, flagged, step = judged((-0.3, 0.008, 0.234), (-0.3, 0.0, 0.226))
+    assert (kept, flagged) == ([0, 2], True)
+    (doubt,) = run.filters[0]["doubts"]
+    assert [r["reference"] for r in doubt["rows"]] == [0, 2]
 
 
 def test_a_failed_rotation_may_step_back_along_its_ridge_by_the_width_of_one_saddle():

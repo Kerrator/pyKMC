@@ -154,6 +154,11 @@ out, with its evidence. The collector checks each.
 | `rotation` | It makes the same signed on-site rotation as the kept row, told by the labels of the atoms. Start and product agree within 0.01 Å, the saddles within 0.4 Å and the barriers within 5 meV, both from 0.16 to 0.35 eV |
 | `returns` | It is an added copy that starts at the current minimum and comes back within 0.05 Å |
 
+A `rotation` is compared with the rows that stay, each with the path and the barrier that it has in the
+draw. If a further refinement moved the kept row out of these limits and no other row that stays is within
+them, the dropped row returns, and the whole list is judged again. If a row that stays can no longer be told
+from the new path of a kept row, the list is held.
+
 Any other row returns to the list (`audit.restored`) and is judged with it. A comparison that cannot be
 settled then holds the list. `placements.left_out` gives the engine's own reason for each added copy.
 
