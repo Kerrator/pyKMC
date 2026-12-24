@@ -505,10 +505,10 @@ class CuPairRun:
     ) -> tuple[ReconstructionOutput | None, str]:
         """Return a row's path if it starts at the current minimum, and its state.
 
-        Each row is reconstructed once per step. A path that holds is kept in the
-        row's ``checked`` cell, and the draw executes it. It is kept only once its
-        start is confirmed here, because the engine accepts a start within the
-        matching tolerance. A failure is kept in the ``failed`` cell.
+        A path that holds is kept in the row's ``checked`` cell, and the draw executes
+        it. Its start is confirmed first, because the engine accepts one within the
+        matching tolerance. A failure is kept in the ``failed`` cell. The row is not
+        reconstructed again until the list is rebuilt, as after a lower refinement cut.
         """
         rows = active.table
         for column in ("checked", "failed"):
@@ -564,7 +564,7 @@ class CuPairRun:
     def confirm(
         self, result: Result[ReconstructionOutput, ErrorInfo], before: np.ndarray
     ) -> Result[ReconstructionOutput, ErrorInfo]:
-        """Refuse a drawn path that does not start at the current minimum."""
+        """With path checks, refuse a drawn path that does not start at the minimum."""
         if not self.check_paths or not result.is_ok():
             return result
         path = result.ok_value()
@@ -654,9 +654,9 @@ class CuPairRun:
         refine: Callable | None,
         relax: Callable | None,
     ) -> None:
-        """Keep these three for the step, each called once for one and the same input.
+        """Keep these three for one settlement, each called once for the same input.
 
-        So the same paths are judged whichever dropped rows return.
+        So the same paths are judged whichever rows return. A lower cut starts afresh.
         """
         paths: dict[tuple, Any] = {}
         saddles: dict[tuple, Any] = {}
@@ -992,7 +992,7 @@ class CuPairRun:
         judged: dict[int, tuple[dict, dict]],
         rows: list[int],
     ) -> bool:
-        """Move failed rotations 0.01 A back along their ridge, each once per step.
+        """Move failed rotations 0.01 A back along their ridge, each once per `_settle`.
 
         A refinement slides along the flat ridge of a rotation toward the neighbouring
         site. It can stop just past the place up to which the ridge leads to the
@@ -1029,7 +1029,7 @@ class CuPairRun:
         return moved
 
     def _look_around(self, active: ActiveEventTable, idx: int) -> Sides | None:
-        """Relax from both saddles of a failed row to all sides, once per step.
+        """Relax from both saddles of a failed row to all sides, once per `_settle`.
 
         Return None if a full push ends at the current minimum or in no pair, if a third
         of it ends elsewhere than the full one, or if the two sides are not told apart.
@@ -1128,9 +1128,9 @@ class CuPairRun:
         """Append the rows that the engine's own duplicate checks dropped.
 
         Those checks accept 0.4 A and, at one atom, 0.1 eV. Every refined row they
-        dropped is compared again over the whole cell, whatever its rate, because
-        the total it is weighed against is not final yet. They are sorted, so that
-        nothing depends on the order in which they were dropped. Return the first label.
+        dropped is reconstructed, whatever its rate, because the total it is weighed
+        against is not final yet. It is compared again if it leads to another minimum.
+        They are sorted, so the order of dropping has no effect. Return the first label.
         """
         dropped, active.dropped = active.dropped, None
         first = len(active.table)
@@ -1680,7 +1680,7 @@ class CuPairRun:
         paths: dict[int, ReconstructionOutput],
         labels: list[int],
     ) -> None:
-        """Refine these rows further, each once per step, and check each result."""
+        """Refine these rows further, unless that is known, and check each result."""
         assert self._refine is not None
         new = [i for i in labels if i not in self._tight]
         if new:

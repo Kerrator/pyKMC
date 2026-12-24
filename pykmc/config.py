@@ -81,7 +81,7 @@ class ControlConfig(BaseModel):
     )
     cu_check_paths: bool = Field(
         default=False,
-        description="With cu_pair_run_id, reconstruct before the first draw of each step every candidate below 0.16 eV, and of the others the refined ones except those among the slowest rows of the list, which together carry at most 1 - refine_thr of its rate. Flag repeated and unresolved paths among them, and missing translations of a distant pair (at least 18 Angstroms apart, six environment labels). Also look for the way back of the last hop, and flag the list if a missing one would carry more than 1 - refine_thr of the rate.",
+        description="With cu_pair_run_id, reconstruct before the first draw of each step every candidate below 0.16 eV, and of the others the refined ones except those among the slowest rows of the list, which together carry at most 1 - refine_thr of its rate. Flag repeated and unresolved paths among them, and missing translations of a distant pair (at least 18 Angstroms apart, six environment labels). Also look for the way back of the last hop, and flag the list if a missing one would carry more than 1 - refine_thr of the rate. Keep this on for runs to be collected: scripts/collect_cu_pairs.py stops at an accepted step made without it.",
     )
     cu_check_rotations: bool = Field(
         default=False,

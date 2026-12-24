@@ -124,6 +124,7 @@ python scripts/prepare_cu_pair.py runs/500K-001 --initial start.xyz \
 **A run stops as `unresolved` if its list of exits is in doubt, or if the drawn exit fails.** No time
 passes in that step. See `held_step` in `cu_pair.json`. Keep the whole folder, and report it with the
 others. That is the switch `cu_hold`. It works only together with `cu_check_paths`, and a prepared input has both on.
+Keep `cu_check_paths` on for every run that you will collect: without it the collector stops at an accepted step.
 With `--no-hold`, for tests only, the run goes on: a list in doubt is drawn from and the draw is flagged. A drawn exit
 that fails is rejected, and the draw is repeated without it, as long as a candidate remains. The remaining list is not
 checked again.
@@ -188,8 +189,8 @@ name all of its code and libraries.
 
 **An unfinished folder, or one that fails a check, stops the collection.** No table is written, and the error
 normally names the folder. A killed job usually leaves `status = running` in `cu_pair.json`, which has this
-effect. So have a missing required file, a changed input, and accepted steps that do not agree with their record. Not
-all damage is found: the list of a held step, for example, is
+effect. So have a missing required file, a changed input, an accepted step made with `cu_check_paths` off, and
+accepted steps that do not agree with their record. Not all damage is found: the list of a held step, for example, is
 [not checked](../../docs/cu_frenkel_pairs.md#collecting-runs). Leave out only unfinished folders and folders that
 fail the collection. Keep them, and list each separately with its path, run number and seed. The collector does
 not know of them, so an estimate made without them is not complete. A finished run that stopped as `unresolved`

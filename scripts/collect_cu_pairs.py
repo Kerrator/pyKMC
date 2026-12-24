@@ -2,11 +2,11 @@
 
     python scripts/collect_cu_pairs.py --out results runs/500K-*/
 
-Finished runs that pass are listed, whatever their outcome. An unfinished folder, or one
-that fails a check, stops the collection. Kept rows are matched by label only, held lists
-are not checked, and steps with a rejection in part. The mean time is given if every run
-of a temperature recombined, no draw was flagged or rejected, and all code and libraries
-are known. The volume needs --bulk-barrier-eV. See docs/cu_frenkel_pairs.md.
+Finished runs that pass are listed, whatever their outcome. An unfinished folder, a failed
+check or an accepted step made without cu_check_paths stops the collection. Kept rows are
+matched by label only, held lists are not checked, and steps with a rejection in part. The
+mean time needs all runs of a temperature recombined, no draw flagged or rejected, and all
+code and libraries known. The volume needs --bulk-barrier-eV. See docs/cu_frenkel_pairs.md.
 """
 
 import argparse

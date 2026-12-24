@@ -3,9 +3,9 @@
     python scripts/prepare_cu_pair.py runs/500K-001 --initial start.xyz \\
         --temperature 500 --k0 "$K0" --seed 101 --run-id 1
 
-K0 is the constant prefactor in ps^-1 that you chose for this temperature.
-
-The defaults are the recommended settings. See examples/Cu_FP/README.md.
+K0 is the constant prefactor in ps^-1 that you chose for this temperature. The defaults
+are the recommended settings. Keep --check-paths on for runs to collect: the collector
+stops at an accepted step made without it. See examples/Cu_FP/README.md.
 """
 
 import argparse
@@ -259,7 +259,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="reference run: try to refine every placement, whatever its rate. Slow",
     )
-    add("--check-paths", action=flag, default=True, help="audit every fast exit (on)")
+    add("--check-paths", action=flag, default=True, help="audit needed to collect (on)")
     add("--check-rotations", action=flag, default=True, help="audit far rotations (on)")
     add(
         "--unique-fast",
@@ -271,7 +271,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--unique-all",
         action=flag,
         default=True,
-        help="drop verified copies (on). If off, copies found flag the list, see --hold",
+        help="drop verified copies (on). If off, any left after thinning flag the list",
     )
     add(
         "--hold",

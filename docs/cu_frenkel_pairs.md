@@ -15,6 +15,10 @@ and fresh searches. Basins, recycling, event caches, active volumes, an `[EventS
 `off`, `[Reconstruction] preselect_directions`, bias, loaded catalogues or visited environments, and restarts are
 refused, because each of them can change the list of exits or the clock of a step.
 
+**Keep `cu_check_paths` on for every run that you will collect.** With it off, the record of an accepted step has no
+`audit.close_saddles`. The collector requires that field, so it stops at such a step and writes no table, also for the
+other runs in the same command. A prepared input has the key on.
+
 ## Outcome
 
 Every atom is assigned to its nearest ideal site. One empty site and one doubly occupied site make
@@ -67,7 +71,8 @@ skipped rows. If one of them is drawn and then fails its reconstruction, the dra
 passes and the run ends as `unresolved` too. That candidate leaves the list, and `rejected` in `held_step` keeps it (see
 [Files](#files)).
 
-Both stops need `cu_check_paths`. Without it nothing here is checked, and `cu_hold` has no effect.
+Both stops need `cu_check_paths`. Without it nothing here is checked, and `cu_hold` has no effect. Such a run
+[cannot be collected](#collecting-runs) once it has an accepted step.
 
 With `cu_hold = False` (`--no-hold`) a flagged list is drawn from and stays flagged, and a failed
 candidate is rejected and the draw repeated from the candidates that remain. If none remains, the run ends as
@@ -223,7 +228,7 @@ barrier is more than 1 meV from the listed one, it gets that barrier and its rat
 atom, within 0.1 eV. It also drops an added copy that fails its reconstruction or comes back to the start. With
 `cu_check_paths`, each refined row it dropped is reconstructed, whatever its rate, and compared again if that gives a
 path to another minimum. `audit.merged` lists every one of these that stays out, with its evidence. The
-collector checks each recorded merge in accepted steps. It skips the held list.
+collector checks the recorded numbers of each merge in accepted steps. It skips the held list.
 
 | `kind` | A dropped row stays out because |
 |---|---|
@@ -315,8 +320,10 @@ These values are from before the first draw of the step. After a rejection they 
 
 The first cut comes from stored rates. Once the list is refined and its repeats are gone, the sum of the two
 rates above is compared with its total. If it exceeds `1 - refine_thr` of that, slower events are
-refined as well, until it does not. This bounds what was found and left unrefined or unplaced, before the first
-draw of the step. It says nothing about exits that no search found, or whose placement failed.
+refined as well, until it does not. Each time slower events are added, the list is built and settled again from the
+start, with new reconstructions, and `audit` describes the last time only. A new draw after a rejection does not
+repeat this. The limit covers what was found and left unrefined or unplaced, before the first draw of the step. It
+says nothing about exits that no search found, or whose placement failed.
 
 A failed placement is either an event that does not apply at that atom, or an exit that was lost.
 The record cannot tell which. A stored capture event is tried at every distant interstitial with the
@@ -423,6 +430,8 @@ These stop the collection before any table is written, normally with an error th
 
 - A `status` that is still `running`, or unknown. A killed job leaves `running` if the first summary was written
   and no final status replaced it.
+- An accepted step of a run with `cu_check_paths` off (`--no-check-paths`). It has no `audit.close_saddles`, and
+  the error names that field.
 - A required file or field that is missing or cannot be read, or an input that differs from its digest in
   `cu_inputs.sha256`.
 - A step that fails one of the checks above, or counts and times in `cu_pair.json` that disagree with the steps.
