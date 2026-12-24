@@ -1,6 +1,6 @@
 # Cu Frenkel pair recombination
 
-This guide runs one vacancy and one interstitial in a full periodic Cu cell until they recombine.
+This guide runs one vacancy and one interstitial in a full periodic Cu cell until they recombine or the run stops.
 It covers installation, a check, the run command and what to report. The checks, warnings and file
 formats are described in [Cu Frenkel Pairs](../../docs/cu_frenkel_pairs.md).
 

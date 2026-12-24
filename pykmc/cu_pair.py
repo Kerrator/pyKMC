@@ -507,8 +507,8 @@ class CuPairRun:
 
         A path that holds is kept in the row's ``checked`` cell, and the draw executes
         it. Its start is confirmed first, because the engine accepts one within the
-        matching tolerance. A failure is kept in the ``failed`` cell. The row is not
-        reconstructed again until the list is rebuilt, as after a lower refinement cut.
+        matching tolerance. The audit reuses a failure in the ``failed`` cell until the
+        list is rebuilt or the row gets a new path. If drawn, the row can be tried again.
         """
         rows = active.table
         for column in ("checked", "failed"):
@@ -1221,9 +1221,9 @@ class CuPairRun:
     ) -> dict[int, dict[str, Any]]:
         """Say which rows that the engine dropped stay out, and why.
 
-        A row stays out if it is a copy of a row in the list and its whole group
-        agrees, or if it is a close saddle of the same on-site rotation. Any other
-        row returns to the list and is judged with it. A row that returns can stand
+        A row stays out if its whole group agrees and it is a copy of a row in the
+        list, or a close saddle of the same on-site rotation as one. Any other row
+        returns to the list and is judged with it. A row that returns can stand
         for others, so they are taken in the given ``order``. `_recheck_turns` looks
         at the rotations again once the paths of the draw are known.
         """
@@ -1339,7 +1339,7 @@ class CuPairRun:
         out: Collection[int],
         judged: Collection[int],
     ) -> int:
-        """Choose the row that stands for a group: a verified one, by its rank."""
+        """Choose which row left stands for a group: a verified one first, then by rank."""
         left = [i for i in group.rows if i not in out]
         return min(left, key=lambda i: (i in judged, self._ranks[i]))
 
@@ -1592,7 +1592,7 @@ class CuPairRun:
     ) -> tuple[bool | None, dict[str, Any]]:
         """Whether two paths are one, None if that cannot be told, and the evidence.
 
-        This is the only comparison of paths. Copies agree at the start, the saddle
+        This is the only comparison for copies. They agree at the start, the saddle
         and the product. At the force limit of a refinement, those of one hop stop up
         to about 0.01 A apart, so close saddles are refined further and compared
         again, by `_compare_further`.
@@ -1808,8 +1808,8 @@ class CuPairRun:
         A placement fails if the relaxations from its saddle miss the current minimum or
         the end that its event predicts. Where they went decides:
 
-        - Every pair of its group is a copy: it leaves, except a failed row that stands for
-          an all-failed group (an exit). Two or more verified rows need ``cu_unique_all``.
+        - Every pair of its group is a copy: it leaves (with two or more verified rows,
+          only with ``cu_unique_all``). One stays, as an exit, if no verified row is left.
         - No other row is linked to it, and it links the current minimum to another
           one: it is an exit of its own, and keeps the end that was measured.
         - It went nowhere known: it is refined once more from its own saddle. If that
