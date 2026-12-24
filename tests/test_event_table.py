@@ -1035,6 +1035,7 @@ def test_each_hop_is_offered_once_with_added_copies(case: str, tmp_path: Path) -
         offered, active, reconstruct = _offered(config, table, site, m, cell, case)
         if case == "failed check":  # one hop is left out, at this site only
             expected = [0, 1, 1, 1]
+        assert active.dropped.index.is_unique  # of both stages of the checks
         ends = [sum(np.linalg.norm(end - h) < 0.5 for _, end in offered) for h in hops]
         assert (sorted(ends), len(offered)) == (sorted(expected), sum(expected)), case
         saddles = {tuple(np.round(s, 1)) for s, _ in offered}

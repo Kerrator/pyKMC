@@ -1432,7 +1432,10 @@ class ActiveEventTable:
                     )
                 )
         added_dropped = sum(label >= start for label in dropped)
-        self.dropped = pd.concat([self.dropped, self.table.loc[dropped]])
+        # Both stages number their rows from zero
+        self.dropped = pd.concat(
+            [self.dropped, self.table.loc[dropped]], ignore_index=True
+        )
         self.remove(dropped)
         log(
             "\t :=> {} of {} added copies kept".format(
