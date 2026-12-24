@@ -1,7 +1,7 @@
-"""Record a run of one Frenkel pair in cubic periodic fcc Cu, and audit each draw.
+"""Record a run of one Frenkel pair in cubic periodic fcc Cu, and audit its lists.
 
-The list is checked before the draw. `remove_repeats` drops verified copies of one path and
-settles the failed placements it meets. `cu_hold` ends a run at a list that stays in doubt.
+With `cu_check_paths`, a list is checked before the first draw of its step. `remove_repeats`
+can drop verified copies and settle failed placements. `cu_hold` then ends a run in doubt.
 See docs/cu_frenkel_pairs.md.
 """
 
@@ -125,9 +125,9 @@ class Sides(NamedTuple):
 
     ``source`` is the minimum on the side of the start, and ``ends`` those on the
     other side of the installed saddle. The distances are over both saddles, the
-    installed one and its further refinement: the least from the current minimum,
-    and the least between the two sides. ``turns`` are the on-site rotations of the
-    current pair that the far sides stand for, with None for one that is not told.
+    installed one and its further refinement: the least of these from the current
+    minimum, and between the two sides. The shorter push is in neither. ``turns`` are the
+    on-site rotations that the far sides stand for, with None for one not told.
     """
 
     saddle: np.ndarray
@@ -431,8 +431,8 @@ class CuPairRun:
     ) -> None:
         """Record which placements gave no candidate, and the rate that was not refined.
 
-        A failure is an event that does not apply at the site, or an exit that was
-        lost. The record cannot tell them apart.
+        This is before the first draw of a step. A failure is an event that does not
+        apply at the site, or a lost exit. The record cannot tell them apart.
         """
         rows = subset.set_index(subset["idx_ref"].astype(int))
         failed = [
@@ -552,9 +552,9 @@ class CuPairRun:
     ) -> list[int]:
         """Return the refined rows whose path has to be verified before the draw.
 
-        The rest are unrefined, or among the slowest rows, which together carry at
-        most ``1 - refine_thr`` of the rate. The rows in ``out`` take no part. The
-        rates are those of the list, or ``rates``.
+        This skips unrefined rows and, apart from that, the slowest rows of any kind,
+        up to a cumulative share of ``1 - refine_thr``. Only these have that limit.
+        The rows in ``out`` take no part. The rates are the list's, or ``rates``.
         """
         rates = active.table.k if rates is None else rates
         rate = rates.drop(list(out)).astype(float).sort_values()
@@ -588,8 +588,8 @@ class CuPairRun:
 
         Two rows are copies if their barriers agree within 1 meV and every atom of
         the cell agrees within 0.01 A at the start, the saddle and the product. All
-        paths selected for comparison are compared before any row is removed, also
-        those of dropped rows and of failed ones that landed somewhere. A group of
+        paths selected for comparison are compared before any row is removed, also those
+        of dropped rows and of failed ones that link this minimum to another. A group of
         linked rows loses its copies only if every pair of it agrees. Any other group
         stays whole and is flagged. ``refine(active, rows)`` refines rows again from their
         own saddles to a tenth of the force limit, and gives the saddle of the whole
@@ -935,14 +935,14 @@ class CuPairRun:
         the draw would execute, and ``barriers`` are those they would have. The row
         leaves the list only if all of this holds:
 
-        - No relaxation from its saddle comes to the current minimum, whether pushed
-          toward it by the share that a reconstruction uses, by a third of that, or
-          to the other side, and the two sides are different pairs. The same holds
-          for its further refinement, if that found a saddle.
-        - The minimum on the near side is the end of a verified row.
-        - The far sides and the product that the event predicts all stand for one
-          signed on-site rotation, told by `FCC.ridge_turn`. The predicted product
-          lies on the far side, unless it is that rotation's own.
+        - One relaxation toward the start, by the push of a reconstruction, and two to the
+          other side end in pairs over 0.4 A from the current minimum, the two sides over
+          0.4 A apart. A third of that push ends within 0.01 A of the first. The same
+          holds for its further refinement, if that found a saddle.
+        - The near side of the installed saddle is the end of a verified row.
+        - The far sides and the predicted product stand for one signed on-site rotation, told
+          by `FCC.ridge_turn`. For the event's neighbours, that product is within 0.4 A of
+          the installed saddle's far side, or of the kept product if it is on this site.
         - A verified row makes this rotation over the same ridge: within 0.4 A of the
           installed saddle and 5 meV of its barrier.
 
@@ -1031,8 +1031,8 @@ class CuPairRun:
     def _look_around(self, active: ActiveEventTable, idx: int) -> Sides | None:
         """Relax from both saddles of a failed row to all sides, once per step.
 
-        Return None if a relaxation comes to the current minimum, if one ends in no
-        pair, or if the two sides are not told apart.
+        Return None if a full push ends at the current minimum or in no pair, if a third
+        of it ends elsewhere than the full one, or if the two sides are not told apart.
         """
         if idx not in self._sides:
             self._sides[idx] = self._relax_sides(active, idx)
@@ -1805,11 +1805,11 @@ class CuPairRun:
     ) -> tuple[dict[int, int], set[int]]:
         """Decide what each failed placement is, before it can shorten the wait.
 
-        A placement fails if the relaxation from its saddle misses the end that its
-        event predicts. Where it went decides:
+        A placement fails if the relaxations from its saddle miss the current minimum or
+        the end that its event predicts. Where they went decides:
 
-        - Every pair of its group is a copy: it leaves the draw, and one row stands for
-          the group. With two or more verified rows that needs ``cu_unique_all``.
+        - Every pair of its group is a copy: it leaves, except a failed row that stands for
+          an all-failed group (an exit). Two or more verified rows need ``cu_unique_all``.
         - No other row is linked to it, and it links the current minimum to another
           one: it is an exit of its own, and keeps the end that was measured.
         - It went nowhere known: it is refined once more from its own saddle. If that
@@ -1991,7 +1991,7 @@ class CuPairRun:
         environments: int,
         reconstruct: Callable,
     ) -> None:
-        """Judge the final list, before a draw is made from it. No row or rate changes.
+        """Judge the list before the first draw of a step. No row or rate changes.
 
         A far pair must have eight different translations. A repeated direction
         alone does not show a repeated saddle. With ``cu_hold`` a flagged list is held.
@@ -2141,7 +2141,7 @@ class CuPairRun:
         return found
 
     def _note_missing_slow_exits(self) -> None:
-        """Warn of slower events near the vacancy that could not be refined.
+        """Warn of slower events near the vacancy that could not be placed.
 
         Such an event may simply not apply there.
         """
@@ -2215,7 +2215,7 @@ class CuPairRun:
         path: ReconstructionOutput,
         after: np.ndarray,
     ) -> None:
-        """Log the final BKL draw, without the rows rejected during reconstruction."""
+        """Log the accepted draw without rejected rows, and the audit from before any draw."""
         candidates = self._candidates(table)
         event = candidates[int(draw.selected)]
         record = dict(

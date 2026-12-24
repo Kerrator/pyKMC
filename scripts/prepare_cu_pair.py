@@ -271,13 +271,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--unique-all",
         action=flag,
         default=True,
-        help="drop verified copies (on). If off, any left flag the list, see --hold",
+        help="drop verified copies (on). If off, copies found flag the list, see --hold",
     )
     add(
         "--hold",
         action=flag,
         default=True,
-        help="end a run at a flagged list, or at a drawn exit that fails (on)",
+        help="with --check-paths, end a run at a flagged list or failed draw (on)",
     )
     add("--potential", type=Path, default=POTENTIAL, help="Cu01 EAM/alloy table")
     return parser

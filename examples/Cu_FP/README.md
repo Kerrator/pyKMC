@@ -118,14 +118,15 @@ python scripts/prepare_cu_pair.py runs/500K-001 --initial start.xyz \
 - `--sessions` is the number of workers, one less than the ranks. Keep it fixed within a set.
 - **Prepare every input again with this script.** Do not reuse old inputs, catalogues or
   `refine_thr` values. `refine_thr` is now a share of the summed rate: at most 0.01 % of the
-  rate of the final list may be left at stored barriers or, for added copies, not placed. It cannot count exits that
-  were never found or whose placement failed.
+  rate of the list before the first draw of a step may be left at stored barriers or, for added copies, not placed. It
+  cannot count exits that were never found or whose placement failed.
 
 **A run stops as `unresolved` if its list of exits is in doubt, or if the drawn exit fails.** No time
 passes in that step. See `held_step` in `cu_pair.json`. Keep the whole folder, and report it with the
-others. That is the switch `cu_hold`, which a prepared input has on. With `--no-hold`, for tests only, the
-run goes on: a list in doubt is drawn from and the draw is flagged. A drawn exit that fails is rejected, and
-the draw is repeated without it, as long as a candidate remains.
+others. That is the switch `cu_hold`. It works only together with `cu_check_paths`, and a prepared input has both on.
+With `--no-hold`, for tests only, the run goes on: a list in doubt is drawn from and the draw is flagged. A drawn exit
+that fails is rejected, and the draw is repeated without it, as long as a candidate remains. The remaining list is not
+checked again.
 
 ### The lone-interstitial barrier
 

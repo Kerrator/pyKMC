@@ -1,12 +1,12 @@
-"""Audit the Cu Frenkel pair runs of a campaign and tabulate every one of them.
+"""Check the records of Cu Frenkel pair runs and tabulate the runs that pass.
 
     python scripts/collect_cu_pairs.py --out results runs/500K-*/
 
-Every finished run that passes is listed, whatever its outcome. An unfinished folder, or
-one that fails a check, stops the collection before any table is written. Held lists are
-not checked, and steps with a rejection in part. The mean time to capture is given if
-every run of a temperature recombined, no draw was flagged or rejected, and all code and
-libraries are known. The volume needs --bulk-barrier-eV. See docs/cu_frenkel_pairs.md.
+Finished runs that pass are listed, whatever their outcome. An unfinished folder, or one
+that fails a check, stops the collection. Kept rows are matched by label only, held lists
+are not checked, and steps with a rejection in part. The mean time is given if every run
+of a temperature recombined, no draw was flagged or rejected, and all code and libraries
+are known. The volume needs --bulk-barrier-eV. See docs/cu_frenkel_pairs.md.
 """
 
 import argparse
@@ -179,7 +179,7 @@ def distance(path, name, limit):
 
 
 def check_copy(path):
-    """Check that a path that left the list agrees with its kept one everywhere."""
+    """Check the recorded evidence that a removed path is a copy of its kept one."""
     for part in ("source", "saddle", "product"):
         distance(path, f"{part}_max_A", SAME_A)
         distance(path, f"group_{part}_max_A", SAME_A)
@@ -259,7 +259,7 @@ def check_merged(path):
 
 
 def check_settled(entry):
-    """Check that a failed placement was not settled from another saddle."""
+    """Check the recorded limits of a placement settled by a further refinement."""
     if entry.get("refined_again") and entry["outcome"] not in ("unresolved", "elsewhere"):  # fmt: skip
         if number(entry["moved_A"], "moved_A") > moved_limit(entry["rotation"]):
             raise ValueError("a failed placement was settled from another saddle")
@@ -272,7 +272,7 @@ def check_settled(entry):
 
 
 def check_filters(step, run):
-    """Check that each path removed before the draw is a copy of a kept one."""
+    """Check the evidence of removed and merged paths, and look for matching labels."""
     reports = step["audit"]["filters"]
     if any(report["refused"] for report in reports) and not step["audit"]["flagged"]:
         raise ValueError("unreported refusal of a filter")
