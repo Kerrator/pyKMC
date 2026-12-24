@@ -1064,10 +1064,13 @@ class KMC:
         """End a Cu pair run on a list in doubt, before time passes."""
         assert self.cu_pair is not None and self.active_table is not None
         self.cu_pair.keep_held(self.active_table, self.system.positions)
+        reason = (
+            "the drawn exit failed. No time passed. See rejected in"
+            if self.cu_pair.rejected
+            else "the list of this step is in doubt. No draw was made. See"
+        )
         self.loggers.error(
-            "log",
-            "Cu Frenkel pair: the list of this step is in doubt. No draw was made. "
-            "See held_step in cu_pair.json.",
+            "log", f"Cu Frenkel pair: {reason} held_step in cu_pair.json."
         )
         self._save()
         self._close("unresolved")

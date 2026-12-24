@@ -108,7 +108,8 @@ python scripts/prepare_cu_pair.py runs/500K-001 --initial start.xyz \
 
 **A run stops as `unresolved` if its list of exits is in doubt, or if the drawn exit fails.** No time
 passes in that step. See `held_step` in `cu_pair.json`. Keep the whole folder, and report it with the
-others.
+others. That is the switch `cu_hold`, which a prepared input has on. With `--no-hold`, for tests only,
+the run goes on and the draw is flagged.
 
 ### The lone-interstitial barrier
 
@@ -173,8 +174,9 @@ seeds, and the list of every planned start.
 
 ## Known limits
 
-- An atom that crosses the 9 Å shell can hide the way back of a hop. The run then stops as
-  `unresolved`. There is no cure yet.
+- An atom that crosses the 9 Å shell can hide the way back of a hop. If the missing exit would carry
+  more than `1 - refine_thr` of the rate, the list is flagged, and with `cu_hold` on the run stops as
+  `unresolved`. A smaller one only gives the warning `lost_return`. There is no cure yet.
 - An on-site rotation can count more than once, because its saddle is nearly flat. The record names each
   case (`audit.close_saddles`, `audit.merged`). At 500 K the extra rows carried up to 4 % of the rate.
   They leave the rate of each hop and capture as it is, but they shorten the waits and make turns more

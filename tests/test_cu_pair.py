@@ -768,7 +768,8 @@ def test_a_list_in_doubt_is_held_before_time_passes(monkeypatch):
     run = CuPairRun(config(), cell)
     kmc = KMC.__new__(KMC)
     kmc.cu_pair, kmc.system, kmc.total_energy = run, cell, 0.0
-    kmc.loggers = SimpleNamespace(warning=lambda *_: None, error=lambda *_: None, info=lambda *_: None)  # fmt: skip
+    said = []
+    kmc.loggers = SimpleNamespace(warning=lambda *_: None, error=lambda *a: said.append(a[1]), info=lambda *_: None)  # fmt: skip
     kmc.atomic_environment = SimpleNamespace(atomic_environment_list=[1])
     kmc.manager = SimpleNamespace(shutdown=lambda: None)
     kmc._save = lambda: None
@@ -784,6 +785,7 @@ def test_a_list_in_doubt_is_held_before_time_passes(monkeypatch):
     with pytest.raises(SystemExit):
         kmc._settle_cu_pair(None, None)
     row = json.loads(run.summary.read_text())
+    assert "No draw was made" in said[-1]
     assert row["status"] == "unresolved" and row["steps"] == 0 and row["T_last_ps"] == 0
     assert len(row["held_step"]["candidates"]) == 2 and run.held.is_file()
     assert run.steps.read_text() == ""
@@ -808,6 +810,7 @@ def test_a_list_in_doubt_is_held_before_time_passes(monkeypatch):
     run.held.unlink()
     with pytest.raises(SystemExit):
         kmc._hold_cu_pair()
+    assert "drawn exit failed" in said[-1] and "No draw was made" not in said[-1]
     assert run.data["held_step"]["rejected"] == [drawn]
     with np.load(run.held) as frames:
         np.testing.assert_allclose(frames["rejected0_start_A"], x + 0.02)
