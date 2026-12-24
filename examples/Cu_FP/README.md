@@ -12,7 +12,9 @@ with an independent method yet.
 You need git, CMake 3.21 or later, GCC with gfortran, an MPI with its compiler wrappers, BLAS and
 LAPACK, and Python 3.10 to 3.13 with its headers. The pinned pydantic does not install on 3.14. Use one
 MPI for everything. This branch of pyKMC is given to you separately, with the SHA of its commit. Put it at
-`$CU_ROOT/pyKMC` first. Then run these commands in one shell. Change only the first two lines.
+`$CU_ROOT/pyKMC` first. If it came as an archive, it holds no Git metadata: note the SHA supplied with it, and
+leave out the `rev-parse` line, which could print the commit of another repository around it. Then run these
+commands in one shell. Change only the first two lines.
 
 ```bash
 export CU_ROOT="$HOME/cu-fp"
@@ -23,7 +25,7 @@ mkdir -p "$CU_ROOT" && cd "$CU_ROOT"
 source "$CU_ROOT/env/bin/activate"
 
 # pyKMC, this branch. Keep the SHA of its commit with your results
-git -C pyKMC rev-parse HEAD            # fails in an archive: use the SHA given with it
+git -C pyKMC rev-parse HEAD            # only in a Git checkout, not in an archive
 pip install --no-binary mpi4py mpi4py
 pip install -e "$CU_ROOT/pyKMC"
 
@@ -110,7 +112,7 @@ python scripts/prepare_cu_pair.py runs/500K-001 --initial start.xyz \
 passes in that step. See `held_step` in `cu_pair.json`. Keep the whole folder, and report it with the
 others. That is the switch `cu_hold`, which a prepared input has on. With `--no-hold`, for tests only, the
 run goes on: a list in doubt is drawn from and the draw is flagged. A drawn exit that fails is rejected, and
-the draw is repeated without it.
+the draw is repeated without it, as long as a candidate remains.
 
 ### The lone-interstitial barrier
 
@@ -170,12 +172,15 @@ unresolved or capped run: long runs stop most often, so dropping them biases the
 a temperature is withheld if a run did not recombine, is flagged, has a rejected placement, or does not
 name all of its code and libraries.
 
-**An unfinished or damaged folder stops the collection.** A killed job leaves `status = running` in
-`cu_pair.json`. The collector then ends with an error that names the folder, and writes no table. Leave
-that folder out of the command, keep it, and list it separately with its path, run number and seed. The
-collector does not know of it, so an estimate made without it is not complete.
+**An unfinished folder, or one that fails a check, stops the collection.** No table is written, and the error
+normally names the folder. A killed job usually leaves `status = running` in `cu_pair.json`, which has this
+effect. So have a missing file, a changed input, and accepted steps that do not agree with their record. Not
+all damage is found: the list of a held step, for example, is
+[not checked](../../docs/cu_frenkel_pairs.md#collecting-runs). Leave such a folder out of the command, keep it,
+and list it separately with its path, run number and seed. The collector does not know of it, so an estimate
+made without it is not complete.
 
-Send back the SHA of the pyKMC commit, `all_runs.csv`, `summary.csv`, the seeds, the list of every planned
+Send back the SHA of the pyKMC commit (the supplied one if you have an archive), `all_runs.csv`, `summary.csv`, the seeds, the list of every planned
 start, and the whole folder of each run, also of those that stopped or were killed. The `cu_pair*` files
 alone are not enough to collect a run again. Add the whole folder of the lone-interstitial run and the
 barrier taken from it.
@@ -197,6 +202,7 @@ barrier taken from it.
 - A rotation recovered by one step back (`retry = one step back` in `audit.settled`) can depend on the push of the
   reconstruction, 15 % of the way from the saddle toward each minimum. In the one state measured, the path
   came back to its start with 15 %, but missed it with 14 % and with 5 %.
-- One run of a close pair, with `next_displ` and an earlier commit of this branch, recombined after four steps.
-  None has gone from its own start to recombination with this version yet.
+- One run of a close pair, with `next_displ` and an earlier commit of this branch, was reported to recombine
+  after four draws. It is no result of this version. The records reviewed on 24 December 2026 contain no run of
+  a close pair from its own start to recombination with this version.
 - These settings were tested on single states and short runs only.

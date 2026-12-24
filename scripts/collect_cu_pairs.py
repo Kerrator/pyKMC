@@ -2,11 +2,11 @@
 
     python scripts/collect_cu_pairs.py --out results runs/500K-*/
 
-Every finished run is listed, whatever its outcome. An unfinished or damaged folder stops
-the collection with an error that names it, and no table is written. The mean time to
-capture is given only if every run of a temperature recombined, none has a flagged draw or
-a rejected placement, and all code and native libraries are known. The volume also needs
---bulk-barrier-eV, one lone-interstitial barrier. See docs/cu_frenkel_pairs.md.
+Every finished run that passes is listed, whatever its outcome. An unfinished folder, or
+one that fails a check, stops the collection before any table is written. Held lists are
+not checked. The mean time to capture is given only if every run of a temperature
+recombined, none has a flagged draw or a rejected placement, and all code and libraries
+are known. The volume also needs --bulk-barrier-eV. See docs/cu_frenkel_pairs.md.
 """
 
 import argparse

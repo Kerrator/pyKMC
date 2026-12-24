@@ -77,11 +77,11 @@ class ControlConfig(BaseModel):
     cu_pair_run_id: Optional[int] = Field(
         default=None,
         ge=0,
-        description="Record a run of one Frenkel pair in a full cubic fcc Cu cell under this number (see the Cu Frenkel pairs page). The record itself changes no rate and no draw.",
+        description="Record a run of one Frenkel pair in a full cubic fcc Cu cell under this number (see the Cu Frenkel pairs page). Writing the record changes no rate and no draw, but the key does more. If the list before a draw leaves more than 1 - refine_thr of its rate unrefined, slower events are refined as well, which can change rates and the draw. A drawn placement that fails is removed alone, and its catalogue event is not purged.",
     )
     cu_check_paths: bool = Field(
         default=False,
-        description="With cu_pair_run_id, reconstruct before each draw every candidate that refine_thr does not allow to be wrong, and flag missing, repeated and unresolved paths. Also look for the way back of the last hop.",
+        description="With cu_pair_run_id, reconstruct before each draw every candidate that refine_thr does not allow to be wrong, and flag repeated and unresolved paths, and missing translations of a distant pair (at least 18 Angstroms apart, six environment labels). Also look for the way back of the last hop.",
     )
     cu_check_rotations: bool = Field(
         default=False,
@@ -89,7 +89,7 @@ class ControlConfig(BaseModel):
     )
     cu_unique_fast: bool = Field(
         default=False,
-        description="With cu_check_paths, reduce the overfull list of a pair at least 18 Angstroms apart to its eight translations. At any separation, also settle each failed placement before the draw. One that repeats a verified path is removed, and so is one whose saddle belongs to a listed rotation but joins two other minima. One that reaches another minimum keeps the end it reached, and one that a step of 0.01 Angstroms back along its ridge turns into the predicted rotation keeps that path. Any other flags the list, which cu_hold then holds, unless it is among the slowest candidates that refine_thr leaves unchecked.",
+        description="With cu_check_paths, reduce the candidates below 0.16 eV of a distant pair (at least 18 Angstroms apart, six environment labels) to its eight translations, if there are more than eight. All of them have to be refined and valid, all eight directions present, and every pair within a direction a copy. Otherwise this rule removes none and flags the list. Slower candidates stay. At any separation, also judge each placement that fails while the list is settled. It is removed if it repeats a path and every pair of its group agrees (with two or more verified rows in the group, only with cu_unique_all), or if its saddle is measured to join two other minima on the ridge of a rotation that the list keeps. A path to another minimum can come from its relaxation, a further refinement or a step of 0.01 Angstroms back along its ridge. The placement keeps that path only if it also passes the comparison with the other candidates. Any other flags the list, which cu_hold then holds. One among the slowest candidates, which together carry at most 1 - refine_thr of the rate, skips this individual check but can still count toward others: below 0.16 eV it flags the list, and from 0.16 eV up to but not including 0.35 eV, for a distant pair with cu_check_rotations, its rate adds to that of the missing rotations, which flags the list above 1 - refine_thr.",
     )
     cu_unique_all: bool = Field(
         default=False,
@@ -97,7 +97,7 @@ class ControlConfig(BaseModel):
     )
     cu_hold: bool = Field(
         default=True,
-        description="With cu_check_paths, end a run as `unresolved` before a draw from a flagged list. A drawn candidate that then fails its reconstruction ends the run too. If False, a flagged list is drawn from and stays flagged, and a failed draw is repeated.",
+        description="With cu_check_paths, end a run as `unresolved` before a draw from a flagged list. A drawn candidate that then fails its reconstruction ends the run too. If False, a flagged list is drawn from and stays flagged, and a failed draw is repeated as long as a candidate remains.",
     )
 
     n_steps: int = Field(
