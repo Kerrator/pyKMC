@@ -209,7 +209,9 @@ class CuPairRun:
         self.saddle_disp_thr = config.reconstruction.saddle_disp_thr
         self._refine: Callable | None = None
         self._tight: dict[int, tuple[np.ndarray, float] | None] = {}
+        # Drawn placements that failed, and the frames of each
         self.rejected: list[dict] = []
+        self._rejected_frames: list[dict[str, np.ndarray]] = []
         # The two numbers of the last draw, for the choice and for the wait
         self.uniforms: list[float] = []
         self.filters: list[dict[str, Any]] = []
@@ -384,14 +386,20 @@ class CuPairRun:
             failed = dict(kind="source_mismatch", error="SOURCE_GAP", landing=path)
             failed["message"] = f"the path starts {gap:.4g} A from the minimum"
         else:
-            error = result.err_value()
-            details = error.variables or {}
-            failed = dict(kind="unresolved", error=error.type.name)
-            failed |= {key: details.get(key) for key in ("landing", "start", "saddle")}
-            failed["message"] = str(error.message)
+            failed = dict(kind="unresolved") | self._report(result.err_value())
         rows.at[idx, "checked"] = None
         rows.at[idx, "failed"] = failed
         return None, failed["kind"]
+
+    @staticmethod
+    def _report(error: ErrorInfo) -> dict[str, Any]:
+        """Return what a failed reconstruction says of its path."""
+        details = error.variables or {}
+        return dict(
+            {key: details.get(key) for key in ("landing", "start", "saddle")},
+            error=error.type.name,
+            message=str(error.message),
+        )
 
     def _material(self, active: ActiveEventTable) -> list[int]:
         """Return the refined rows whose path has to be verified before the draw.
@@ -409,11 +417,13 @@ class CuPairRun:
         """Refuse a drawn path that does not start at the current minimum."""
         if not self.check_paths or not result.is_ok():
             return result
-        gap = self.fcc.gap(result.ok_value().min1_positions, before)
+        path = result.ok_value()
+        gap = self.fcc.gap(path.min1_positions, before)
         if gap <= SAME_A:
             return result
         message = f"the path starts {gap:.4g} A from the minimum"
-        return Err(ErrorInfo(ErrorType.RECONSTRUCTION_INVALID_PLACEMENT, message))
+        kind = ErrorType.RECONSTRUCTION_INVALID_PLACEMENT
+        return Err(ErrorInfo(kind, message, variables={"landing": path}))
 
     def remove_repeats(
         self,
@@ -848,6 +858,12 @@ class CuPairRun:
             if (e["reference"], e["atom"], e["barrier_eV"])
             != (entry["reference"], entry["atom"], entry["barrier_eV"])
         ] + [entry]  # fmt: skip
+        self._keep_failure(entry, frames, before)
+
+    def _keep_failure(
+        self, entry: dict[str, Any], frames: dict[str, np.ndarray], before: np.ndarray
+    ) -> None:
+        """Append a failed path to its file, for the atoms it moves."""
         evidence: dict[str, Any] = dict(entry)
         if frames:
             shifts = {k: self.fcc.wrap(x - before) for k, x in frames.items()}
@@ -1160,7 +1176,8 @@ class CuPairRun:
         self.data["removed_paths"] += sum(len(f["removed"]) for f in self.filters)
         self.data["settled_placements"] += len(self.settled)
         self.data["restored_paths"] += len(self.restored)
-        self.review, self.placements, self.rejected = {}, {}, []
+        self.review, self.placements = {}, {}
+        self.rejected, self._rejected_frames = [], []
         self.filters, self.settled, self.merged, self.restored = [], [], [], []
         self.last_hop = None
         if path.min1_etot is not None:
@@ -1189,8 +1206,39 @@ class CuPairRun:
             for (_, row), extra in zip(table.iterrows(), added, strict=True)
         ]
 
+    def reject(
+        self,
+        active: ActiveEventTable,
+        idx: int,
+        error: ErrorInfo,
+        before: np.ndarray,
+    ) -> None:
+        """Keep a drawn placement that failed, and its draw, before its row goes.
+
+        The draw was made from the whole list, so its two random numbers and that
+        total are kept with the row. No time passes for it.
+        """
+        row, report = active.table.loc[idx], self._report(error)
+        entry = self._label(row) | dict(
+            index=int(idx),
+            refined=str(row["refined"]),
+            added=row.get("added") is True,
+            reason=report["error"],
+            message=report["message"],
+            uniforms=self.uniforms,
+            total_rate_ps_inv=float(active.table.k.sum()),
+        )
+        frames = self._frames(report)
+        self.rejected.append(entry)
+        self._rejected_frames.append(frames)
+        step = self.data["steps"] + 1
+        self._keep_failure(entry | dict(outcome="drawn", step=step), frames, before)
+
     def keep_held(self, active: ActiveEventTable, before: np.ndarray) -> None:
-        """Save the list and the minimum of a held step, from which no draw was made."""
+        """Save the list, the minimum and the failed paths of a held step.
+
+        A drawn placement that failed has left the list. It is under ``rejected``.
+        """
         rows = active.table
         if self.rejected:
             self.review["flagged"] = True
@@ -1207,6 +1255,9 @@ class CuPairRun:
             if isinstance(failed, dict):
                 for name, frame in self._frames(failed).items():
                     frames[f"row{idx}_{name}_A"] = frame
+        for n, failed in enumerate(self._rejected_frames):
+            for name, frame in failed.items():
+                frames[f"rejected{n}_{name}_A"] = frame
         np.savez_compressed(
             self.held, minimum_A=before, cell_A=np.eye(3) * self.fcc.length, **frames
         )

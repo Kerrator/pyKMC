@@ -1279,8 +1279,10 @@ class KMC:
                 self._close("invalid_clock")
             ##=>Reconstruct event
             self.loggers.info("log", "\t :=> Event Reconstruction")
+            # The record of a Cu pair also keeps where a miss went
+            keep = {} if self.cu_pair is None else {"before_draw": True}
             result_reconstruction = self._reconstruction_active_event(
-                idx_selected_event, active_table
+                idx_selected_event, active_table, **keep
             )
             if self.cu_pair is not None:
                 result_reconstruction = self.cu_pair.confirm(
@@ -1363,14 +1365,7 @@ class KMC:
         row = active_table.table.loc[idx]
         num_ref_event = row.at["num_reference_event"]
         if self.cu_pair is not None:
-            self.cu_pair.rejected.append(
-                dict(
-                    reference=int(num_ref_event),
-                    atom=int(row.at["atom_index"]),
-                    rate_ps_inv=float(row.at["k"]),
-                    reason=error.type.name,
-                )
-            )
+            self.cu_pair.reject(active_table, idx, error, self.system.positions)
         if self.event_cache is not None and (
             row.at["refined"] == "C" or is_adaptive_cache(self.event_cache)
         ):

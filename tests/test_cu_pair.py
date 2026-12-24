@@ -601,8 +601,21 @@ def test_a_list_in_doubt_is_held_before_time_passes(monkeypatch):
     assert run.confirm(Ok(good), x).is_ok() and not run.confirm(Ok(moved), x).is_ok()
     purge = ([], [])
     kmc.event_cache = None
-    kmc._discard_failed_active(kmc.active_table, (1, lost, *purge))
+    run.uniforms = [0.9, 0.5]
+    refused = run.confirm(Ok(moved), x)
+    kmc._discard_failed_active(kmc.active_table, (1, refused, *purge))
     assert purge == ([], []) and len(kmc.active_table.table) == 1
+    # The row that was drawn, its draw and its path outlive it
+    (drawn,) = run.rejected
+    assert (drawn["reference"], drawn["index"], drawn["barrier_eV"]) == (1, 1, 0.23)
+    assert drawn["uniforms"] == [0.9, 0.5]
+    assert drawn["total_rate_ps_inv"] == pytest.approx(0.1)
+    run.held.unlink()
+    run.keep_held(kmc.active_table, x)
+    assert run.data["held_step"]["rejected"] == [drawn]
+    with np.load(run.held) as frames:
+        np.testing.assert_allclose(frames["rejected0_start_A"], x + 0.02)
+    assert json.loads(run.failures.read_text().splitlines()[-1])["outcome"] == "drawn"
 
 
 @pytest.mark.parametrize("environments", [6, 12])
