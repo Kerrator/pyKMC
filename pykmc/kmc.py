@@ -253,7 +253,8 @@ class KMC:
         self.manager.broadcast("set_positions", positions=self.system.positions)
 
         if self.config.control.cu_pair_run_id is not None:
-            self.cu_pair = CuPairRun(self.config, self.system)
+            workers = self.manager.broadcast("native_libraries")
+            self.cu_pair = CuPairRun(self.config, self.system, workers)
 
         if self.config.control.restart_file is None:
             # Write initial step to file

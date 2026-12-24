@@ -22,6 +22,7 @@ from ..activevolume.active_volume import (
     partn_refine_AV,
     position_results_AV,
 )
+from ..utils.native import agreed, lammps_library, partn_library
 from ..atomic_environment import AtomicEnvironment, frozen_atom_indices
 from ..search_rules import (
     SearchEndpoints,
@@ -280,6 +281,11 @@ class LammpsEngine(Engine):
                 "[Lammps] min_style must be cg when the group instance runs with KOKKOS on "
                 f"(got {self.config.min_style!r}): cg is the only minimizer KOKKOS has"
             )
+
+    def native_libraries(self) -> dict[str, dict | None]:
+        """Name the LAMMPS and pARTn libraries loaded on every rank of this engine."""
+        found = dict(lammps=lammps_library(self.lmp), partn=partn_library())
+        return agreed([found] if self.comm is None else self.comm.allgather(found))
 
     def close(self) -> None:
         """Close LAMMPS."""

@@ -3,8 +3,9 @@
     python scripts/collect_cu_pairs.py --out results runs/500K-*/
 
 Every folder given is kept, whatever its outcome. The mean time to capture is given
-only if every run of a temperature recombined and none was flagged. The volume also
-needs --bulk-barrier-eV, the barrier of one lone-interstitial path in this potential.
+only if every run of a temperature recombined, none has a flagged draw or a rejected
+placement, and the code and the native libraries of all are known. The volume also needs
+--bulk-barrier-eV, the barrier of one lone-interstitial path in this potential.
 See docs/cu_frenkel_pairs.md for the columns.
 """
 
@@ -43,13 +44,17 @@ LEGACY = [
     "T_last_ps",
     "notes",
 ]
-# Runs that differ in one of these are never pooled
-SETTINGS = (
+NATIVE = ("lammps", "partn", "ira")
+# What a run was made with. One that is missing equals nothing, not even another
+IDENTITY = (
     "pykmc_version",
     "code_sha256",
-    "lammps_sha256",
-    "partn_sha256",
-    "ira_sha256",
+    *(f"{name}_{key}" for name in NATIVE for key in ("sha256", "wrapper_sha256")),
+    "potential_sha256",
+)
+# Runs that differ in one of these are never pooled
+SETTINGS = (
+    *IDENTITY,
     "fire_mode",
     "neighbor_skin_A",
     "searches_per_label",
@@ -66,7 +71,6 @@ SETTINGS = (
     "a_A",
     "k0_ps_inv",
     "kb_eV_K",
-    "potential_sha256",
 )
 # Counted again from the steps and compared with the summary of the run
 REVIEW = (
@@ -308,8 +312,9 @@ def read_run(folder):
         zip(PEAKS, peaks, strict=True),
         potential_sha256=inputs["Cu01.eam.alloy"],
         **{
-            f"{name}_sha256": (run["libraries"][name] or {}).get("sha256")
-            for name in ("lammps", "partn", "ira")
+            f"{name}_{key}": (run["libraries"].get(name) or {}).get(key)
+            for name in NATIVE
+            for key in ("sha256", "wrapper_sha256")
         },
         initial_sha256=inputs["initial_config.xyz"],
         perfect_crystal=int(run["status"] == "recombined"),
@@ -317,6 +322,8 @@ def read_run(folder):
     notes = [] if row["perfect_crystal"] else [run["status"]]
     if held(row):
         notes.append("inspect flagged draws and rejected placements")
+    if unknown(row):
+        notes.append(f"unknown: {', '.join(unknown(row))}")
     row["notes"] = "; ".join(notes)
     vector = row["sia_vacancy_displacement_A"]
     if vector is not None:
@@ -331,6 +338,11 @@ def held(row):
     return bool(row["flagged_draws"] or row["rejected_placements"])
 
 
+def unknown(row):
+    """Name what the run does not say of its code. It cannot be pooled then."""
+    return [key for key in IDENTITY if not row[key]]
+
+
 def group_runs(folders):
     groups = defaultdict(list)
     seen = set()
@@ -343,7 +355,10 @@ def group_runs(folders):
                     raise ValueError(f"duplicate {key} at {temperature:g} K")
                 seen.add((temperature, key, row[key]))
             first = (groups[temperature] or [row])[0]
-            mixed = [key for key in SETTINGS if row[key] != first[key]]
+            missing = {*unknown(row), *unknown(first)}  # these withhold the estimate
+            mixed = [
+                key for key in SETTINGS if key not in missing and row[key] != first[key]
+            ]
             if mixed:
                 raise ValueError(f"mixed settings: {', '.join(mixed)}")
             groups[temperature].append(row)
@@ -355,20 +370,26 @@ def group_runs(folders):
 def summary(temperature, rows, barrier):
     counts = Counter(row["status"] for row in rows)
     first = rows[0]
+    missing = {key for row in rows for key in unknown(row)}
     result = dict(
         temperature_K=temperature,
         total=len(rows),
         **{name: counts[name] for name in OUTCOMES},
         runs_to_review=sum(held(row) for row in rows),
+        runs_of_unknown_code=sum(bool(unknown(row)) for row in rows),
         **{key: sum(row[key] for row in rows) for key in REVIEW},
         **{key: max(row[key] for row in rows) for key in PEAKS},
         bulk_barrier_eV=barrier,
         mean_ps=None,
         nu_path_ps_inv=None,
         V_rate_omega=None,
-        **{key: first[key] for key in SETTINGS},
+        **{key: None if key in missing else first[key] for key in SETTINGS},
     )
-    if counts["recombined"] == len(rows) and not result["runs_to_review"]:
+    if (
+        counts["recombined"] == len(rows)
+        and not result["runs_to_review"]
+        and not missing
+    ):
         mean = math.fsum(row["T_last_ps"] for row in rows) / len(rows)
         result["mean_ps"] = mean
         if barrier is not None:

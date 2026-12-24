@@ -1,5 +1,7 @@
 """The Cu pair observer on known periodic fcc configurations."""
 
+import ctypes
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,7 +12,7 @@ import pytest
 from ase.build import bulk
 
 from pykmc.config import Config
-from pykmc.cu_pair import FCC, CuPairRun, Draw, native_libraries
+from pykmc.cu_pair import FCC, CuPairRun, Draw
 from pykmc.event_table import ActiveEventTable
 from pykmc.kmc import KMC
 from pykmc.result import (
@@ -21,6 +23,7 @@ from pykmc.result import (
     ReconstructionOutput,
 )
 from pykmc.system import System
+from pykmc.utils import native
 from scripts.prepare_cu_pair import build_parser, make_input, prepare
 
 REQUIRED = ["--demo", "far", "--temperature", "500", "--k0", "1.25", "--seed", "12", "--run-id", "3"]  # fmt: skip
@@ -103,17 +106,24 @@ def test_a_capture_keeps_its_frames_and_its_one_hold(filler):
         CuPairRun(config(), cell)
 
 
-def test_the_record_names_the_partn_library_in_use(tmp_path, monkeypatch):
-    """A rebuilt plugin gives another digest, and a missing one is recorded as missing.
+def test_the_record_names_the_libraries_that_are_loaded(tmp_path):
+    """The loader tells which file holds a function, and workers that differ leave the library unknown.
 
     Gap: the digest of the Python sources is the same with any native build.
     """
-    plugin = tmp_path / "libartn-lmp.so"
-    monkeypatch.setenv("ARTN_LIB", str(plugin))
-    assert native_libraries()["partn"] is None
-    plugin.write_bytes(b"")
-    empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    assert native_libraries()["partn"]["sha256"] == empty
+    known = native.ira_library()
+    path = Path(known["path"])
+    assert known["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    # A decoy where a Python module would look does not count
+    (tmp_path / "libira.so").write_bytes(b"")
+    library = ctypes.CDLL(str(path))
+    assert native.loaded_file(library, "libira_get_version") == path
+    assert native.identity(library, "no_such_function", native) is None
+    other = dict(known, wrapper_sha256="edited")
+    workers = [dict(lammps=known, partn=known), dict(lammps=known, partn=other)]
+    record = CuPairRun(config(), pair()[0], workers).data["libraries"]
+    assert record == dict(lammps=known, partn=None, ira=known)
+    assert native.agreed([]) == native.agreed([{}]) == dict(lammps=None, partn=None)
 
 
 def test_only_an_observed_closure_counts():

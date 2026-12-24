@@ -78,8 +78,8 @@ class Manager:
         """Return the list of available operations for the given mode."""
         return self.submit("list_ops", mode=mode).result()
 
-    def broadcast(self, op_name: str, **kwargs: Any) -> None:
-        """Send the same op to all local sessions sequentially.
+    def broadcast(self, op_name: str, **kwargs: Any) -> list[Any]:
+        """Send the same op to all local sessions sequentially. Return each result.
 
         Useful for initialisation steps that every worker must run.
         Switches to local mode automatically if needed.
@@ -87,8 +87,7 @@ class Manager:
         if self.mode != "local":
             self._use_local()
         self._local_queue.join()
-        for session in self.local_sessions:
-            session.call(op_name, **kwargs)
+        return [session.call(op_name, **kwargs) for session in self.local_sessions]
 
     # ------------------------------------------------------------------
     # Mode transitions

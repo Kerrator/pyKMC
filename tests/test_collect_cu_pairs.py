@@ -18,7 +18,10 @@ def rate(barrier, temperature=400.0, k0=1.0):
 
 def records(run_id=1, status="recombined", temperature=400.0, k0=1.0):
     """The summary and the single step of a run that hops once in 3 ps."""
+    library = dict(sha256="l", wrapper_sha256="w")
     run = dict.fromkeys(collector.SETTINGS) | dict(
+        pykmc_version="1",
+        code_sha256="c",
         run_number=run_id,
         seed=run_id,
         temperature_K=temperature,
@@ -31,7 +34,7 @@ def records(run_id=1, status="recombined", temperature=400.0, k0=1.0):
         status=status,
         steps=1,
         T_last_ps=3.0,
-        libraries=dict(lammps=dict(sha256="l"), partn=dict(sha256="p"), ira=None),
+        libraries={name: dict(library) for name in collector.NATIVE},
         dT_last_s=3e-12,
         Ea_last_eV=BARRIER,
         recombination_distance_A=6.0,
@@ -204,6 +207,26 @@ def test_a_removed_path_must_be_a_copy_of_a_kept_one(tmp_path):
         target[key] = old
 
 
+def test_a_run_of_unknown_code_gives_no_estimate(tmp_path):
+    """A missing digest equals nothing, so the run is listed and the estimate is withheld.
+
+    Gap: two missing digests are the same value.
+    """
+    folders = []
+    for number in (1, 2):
+        run, step = records(number)
+        run["libraries"]["ira"] = None
+        folders.append(str(write(tmp_path / str(number), run, step)))
+    known = str(write(tmp_path / "3", *records(3)))
+    for name, group in (("one", folders[:1]), ("two", folders), ("mixed", [known, *folders])):  # fmt: skip
+        collector.main(["--out", str(tmp_path / name), *group])
+        (total,) = read(tmp_path / name / "summary.csv")
+        assert total["mean_ps"] == total["ira_sha256"] == ""
+        assert int(total["runs_of_unknown_code"]) == len([f for f in group if f != known])  # fmt: skip
+        rows = read(tmp_path / name / "all_runs.csv")
+        assert len(rows) == len(group) and "ira_sha256" in rows[-1]["notes"]
+
+
 def test_runs_are_pooled_only_with_the_same_code_and_settings(tmp_path):
     """Temperatures keep their own prefactor. Within one, any other setting, a repeated seed or a changed input is refused.
 
@@ -215,11 +238,11 @@ def test_runs_are_pooled_only_with_the_same_code_and_settings(tmp_path):
     assert {t: rows[0]["k0_ps_inv"] for t, rows in groups.items()} == {400: 1.0, 500: 1.25}  # fmt: skip
     with pytest.raises(ValueError, match="duplicate"):
         collector.group_runs([a, a])
-    for key, value in (("fire_mode", "next_displ"), ("code_sha256", "other"), ("refine_thr", 0.05), ("partn_sha256", "other")):  # fmt: skip
+    for key, value in (("fire_mode", "next_displ"), ("code_sha256", "other"), ("refine_thr", 0.05), ("partn_wrapper_sha256", "other")):  # fmt: skip
         run, step = copy.deepcopy(records(2))
         run[key] = value
-        if key == "partn_sha256":
-            run["libraries"]["partn"]["sha256"] = value
+        if key == "partn_wrapper_sha256":
+            run["libraries"]["partn"]["wrapper_sha256"] = value
         with pytest.raises(ValueError, match=f"mixed settings: {key}"):
             collector.group_runs([a, write(tmp_path / "c", run, step)])
     (a / "input.in").write_text("changed")

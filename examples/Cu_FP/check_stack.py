@@ -62,6 +62,8 @@ def check_native(drivers: list[str]) -> None:
     import lammps
     import pypARTn
 
+    from pykmc.utils.native import ira_library, lammps_library, partn_library
+
     if MPI.COMM_WORLD.Get_size() != 1:
         raise SystemExit("Run this check without mpirun")
     print(MPI.Get_library_version().splitlines()[0])
@@ -87,16 +89,16 @@ def check_native(drivers: list[str]) -> None:
         if missing:
             raise SystemExit(f"Missing in {plugin}: {', '.join(missing)}")
         print(f"LAMMPS {sim.version()} and {plugin}: ok with {', '.join(drivers)}")
+        libraries = dict(
+            lammps=lammps_library(sim), partn=partn_library(), ira=ira_library()
+        )
     finally:
         sim.close()
-    from pykmc.cu_pair import native_libraries
-
-    for name, library in native_libraries().items():
+    for name, library in libraries.items():
         if library is None:
-            raise SystemExit(f"The record of a run would not find the {name} library")
+            raise SystemExit(f"The record of a run could not name the {name} library")
         print(f"{name} SHA-256 {library['sha256']} {library['path']}")
-        if name == "partn" and library["sha256"] != digest(plugin):
-            raise SystemExit(f"The record would name another plugin than {plugin}")
+        print(f"{name} wrapper SHA-256 {library['wrapper_sha256']}")
 
 
 def main() -> None:

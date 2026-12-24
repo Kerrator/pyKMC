@@ -8,9 +8,7 @@ See docs/cu_frenkel_pairs.md.
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
-import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 
@@ -21,6 +19,7 @@ import scipy.spatial
 from .constants import KB
 from .result import Err, ErrorInfo, ErrorType, Ok, ReconstructionOutput, Result
 from .symmetries import native_copies
+from .utils.native import agreed, ira_library
 
 if TYPE_CHECKING:
     from .config import Config
@@ -169,46 +168,6 @@ def code_digest() -> str:
     return digest.hexdigest()
 
 
-def native_libraries() -> dict[str, dict[str, str] | None]:
-    """Return the path and SHA-256 of the LAMMPS, pARTn and IRA libraries in use.
-
-    They are looked up as their Python modules do, without loading them. None
-    marks one that is not found there.
-    """
-
-    def folder(module: str) -> Path | None:
-        spec = importlib.util.find_spec(module)
-        return Path(spec.origin).parent if spec and spec.origin else None
-
-    def first(module: str, library: str) -> Path | None:
-        base = folder(module)
-        if base is None:
-            return None
-        found = (
-            path
-            for place in ("../lib", "lib", ".")
-            for suffix in ("so", "dylib")
-            for path in sorted((base / place).glob(f"{library}.{suffix}"))
-        )
-        return next(found, None)
-
-    artn = os.environ.get("ARTN_LIB")
-    paths = dict(
-        lammps=first("lammps", "liblammps"),
-        partn=Path(artn) if artn else first("pypARTn", "libartn-lmp"),
-        ira=first("ira_mod", "libira"),
-    )
-    return {
-        name: dict(
-            path=str(path.resolve()),
-            sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
-        )
-        if path is not None and path.is_file()
-        else None
-        for name, path in paths.items()
-    }
-
-
 class CuPairRun:
     """Record accepted steps, and classify the outcome apart from the exit code."""
 
@@ -218,8 +177,14 @@ class CuPairRun:
     failures = Path("cu_pair_failures.jsonl")
     held = Path("cu_pair_held.npz")
 
-    def __init__(self, config: Config, system: System) -> None:
-        """Start a fresh record after the initial minimization, on the driver."""
+    def __init__(
+        self, config: Config, system: System, workers: list[dict] | None = None
+    ) -> None:
+        """Start a fresh record after the initial minimization, on the driver.
+
+        ``workers`` names the libraries that each worker has loaded. The driver
+        itself uses only IRA.
+        """
         if any(
             p.exists()
             for p in (
@@ -262,7 +227,7 @@ class CuPairRun:
             run_number=c.cu_pair_run_id,
             pykmc_version=__version__,
             code_sha256=code_digest(),
-            libraries=native_libraries(),
+            libraries=agreed(workers or []) | {"ira": ira_library()},
             seed=c.seed,
             temperature_K=rate.T,
             k0_ps_inv=rate.k0,
