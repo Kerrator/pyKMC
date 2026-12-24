@@ -89,7 +89,7 @@ class ControlConfig(BaseModel):
     )
     cu_unique_fast: bool = Field(
         default=False,
-        description="With cu_check_paths, reduce the overfull list of a pair at least 18 Angstroms apart to its eight translations, and settle each failed placement before the draw: one that repeats a verified path is removed, and one that reaches another minimum keeps the end it reached.",
+        description="With cu_check_paths, reduce the overfull list of a pair at least 18 Angstroms apart to its eight translations. At any separation, also settle each failed placement before the draw. One that repeats a verified path is removed, and so is one whose saddle belongs to a listed rotation but joins two other minima. One that reaches another minimum keeps the end it reached, and one that a step of 0.01 Angstroms back along its ridge turns into the predicted rotation keeps that path. Any other flags the list, which cu_hold then holds.",
     )
     cu_unique_all: bool = Field(
         default=False,

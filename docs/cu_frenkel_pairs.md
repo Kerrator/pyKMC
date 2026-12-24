@@ -4,8 +4,9 @@ This page describes the record of a run of one vacancy and one interstitial in f
 behind it and its file formats. The commands are in the
 guide of the example, `examples/Cu_FP/README.md`.
 
-`[Control] cu_pair_run_id` switches the record on. The list of exits is checked before each draw. Only
-the treatment of repeated and failed paths, described below, changes it. The cell must be a cubic,
+`[Control] cu_pair_run_id` switches the record on. With `cu_check_paths`, which a prepared input sets, the
+list of exits is also checked before each draw. Only the treatment of repeated and failed paths, described
+below, changes it. The cell must be a cubic,
 periodic fcc Cu cell with an ideal site at the origin and 4n³ atoms. The run needs `[IRA] added_copies = True`, a nonzero seed, native pARTn, a constant
 prefactor and fresh searches. Basins, recycling, event caches, active volumes, bias, loaded
 catalogues and restarts are refused, because each of them can change the list of exits or the
@@ -38,7 +39,9 @@ that landed somewhere. **Rows linked by a comparison form a group, and a group l
 pair of it agrees.** Any other group stays whole and flags the list, whatever the order of its rows.
 Two different saddles that reach one product are two paths. A path is `unresolved` if
 its reconstruction fails, and a `source_mismatch` if it does not start within 0.01 Å of the current
-minimum. A missing, repeated or unresolved path sets `flagged`.
+minimum. A missing translation, a repeated path or an unresolved one sets `flagged`. On-site rotations that
+are missing, and candidates from 0.16 to 0.35 eV that fail but are too slow for the first check, set it only if
+together they would carry more than `1 - refine_thr` of the rate.
 
 **A flagged list is held.** No draw is made from it and no time passes. The run ends as `unresolved`,
 with the list under `held_step` in `cu_pair.json`, the frames in `cu_pair_held.npz` and the catalogue in
@@ -106,12 +109,19 @@ The rows are compared as they would be drawn: without those that leave the list,
 barrier that a further refinement gives a kept row. The collector checks that the near row and the
 rotation are both among the candidates of the draw.
 
-If that signed rotation is not listed, the turn that the event predicts would be lost, also if the opposite
-one is listed. Its saddle is then moved back along the ridge by 0.01 Å, straight away from the further
-refinement. Saddles that close count as one here. If the path now starts at the current minimum and makes
-the predicted turn, the row stays as `own_exit` with that path and its listed barrier. `retry` is then `one
-step back`, and `further_moved_A` and `further_barrier_eV` keep what the further refinement gave. Otherwise
-the list is held.
+**One step back.** A failed row can also be a turn on the current site that would be lost. The step is tried
+for every row that still has no path and does not leave as `elsewhere`, if its event predicts an on-site
+rotation. It needs a further refinement that found a saddle within 5 meV of the listed barrier and more than
+0.01 Å from the installed one. The installed saddle is moved back along the ridge by 0.01 Å, straight away
+from the further refinement. Saddles that close count as one here. If the path now starts at the current
+minimum and makes the predicted turn, the row keeps that path and its listed barrier, and is compared with
+the other rows. It leaves as `copy` if it repeats one of them, and otherwise stays as `own_exit`. `retry` is
+then `one step back`, and `further_moved_A` and `further_barrier_eV` keep what the further refinement gave.
+Without such a path the list is held.
+
+The step does not ask whether the list already holds that signed rotation. If it does and the two rows are
+no copies, for example with saddles more than 0.01 Å apart, both can stay. The turn then has two rates in
+the draw.
 
 No catalogue event is purged for a failed placement, because it may hold at other atoms.
 `cu_pair_failures.jsonl` keeps the start, saddle and landing of each failed path, for the atoms it moves.
@@ -120,14 +130,16 @@ No catalogue event is purged for a failed placement, because it may hold at othe
 
 Two catalogue events can describe one path. If both rows stay in the draw, that path counts twice
 and the wait is too short. Rows are copies if they agree as above and their barriers differ by at
-most 1 meV. The row with the lowest event number, then atom, is kept whatever its rate.
+most 1 meV. A verified row is kept before a failed one. Among equals the lowest event number, then atom,
+decides, whatever the rate.
 
 | Key | Case | Rule |
 |---|---|---|
 | `cu_unique_fast` | Distant pair, more than eight rows under 0.16 eV | Every row must be refined and valid, all eight directions present, and every pair within a direction a copy. Otherwise nothing is removed |
 | `cu_unique_all` | Any state, all checked rows | One row is kept of each group in which every pair is a copy. Without this key, such a group flags the list |
 
-A prepared input sets both keys. A grown catalogue often holds several events for one hop, and at
+`cu_unique_fast` also switches on all of [Failed placements in the list](#failed-placements-in-the-list), at
+any separation. A prepared input sets both keys. A grown catalogue often holds several events for one hop, and at
 less than 18 Å only `cu_unique_all` removes the copies.
 
 Two copies of a hop can stop up to about 0.01 Å apart at the force limit of a refinement. If two rows
@@ -280,7 +292,10 @@ workers differ.
 
 `scripts/collect_cu_pairs.py` recomputes every rate and total. From the recorded random numbers it also
 repeats each choice and each wait. It checks the evidence for every removed, merged and settled path, that a group
-in doubt is still whole, and the input digests, and keeps every folder it is given. It refuses to pool runs with different code, native
+in doubt is still whole, and the input digests. Every finished run is listed, whatever its outcome. A folder
+whose `status` is still `running`, or that is damaged or fails a check, stops the collection: the error names
+the folder and no table is written. Leave such a folder out of the command, keep it, and report it separately.
+The collector refuses to pool runs with different code, native
 libraries, wrappers or settings. A digest that is missing equals nothing, not even another missing one:
 the runs are listed, and the estimate of their temperature is withheld.
 
@@ -315,7 +330,7 @@ The three geometry columns are filled only if the pair closed.
 | `flagged_draws`, `warned_draws` | Draws from a flagged list, and draws with any warning |
 | `rejected_placements` | Drawn candidates that failed |
 | `failed_placements` | Refinements without a candidate, counted per copy |
-| `removed_paths` | Rows removed as copies (`audit.filters`) |
+| `removed_paths` | Rows removed as copies or as `elsewhere` (`audit.filters`) |
 | `settled_placements` | Failed rows that were judged (`audit.settled`) |
 | `restored_paths`, `merged_paths` | Rows the engine dropped that returned, and that stayed out |
 | `peak_unplaced_rate_fraction`, `peak_unrefined_rate_fraction` | Largest share in a step of the two rates of `placements` |
@@ -340,7 +355,7 @@ The three geometry columns are filled only if the pair closed.
 
 | Column | Meaning |
 |---|---|
-| `runs_to_review` | Runs with a flagged draw or a rejected placement |
+| `runs_to_review` | Runs with a flagged draw or a rejected placement. Runs that ended as `unresolved` are not in it. Check `status` too |
 | `runs_of_unknown_code` | Runs with a missing digest |
 | `mean_ps` | Mean time to recombination |
 | `bulk_barrier_eV`, `nu_path_ps_inv` | `--bulk-barrier-eV`, and the rate of that one path |

@@ -11,7 +11,7 @@ with an independent method yet.
 
 You need git, CMake 3.21 or later, GCC with gfortran, an MPI with its compiler wrappers, BLAS and
 LAPACK, and Python 3.10 to 3.13 with its headers. The pinned pydantic does not install on 3.14. Use one
-MPI for everything. This branch of pyKMC is given to you separately. Put its checkout at
+MPI for everything. This branch of pyKMC is given to you separately, with the SHA of its commit. Put it at
 `$CU_ROOT/pyKMC` first. Then run these commands in one shell. Change only the first two lines.
 
 ```bash
@@ -22,8 +22,8 @@ mkdir -p "$CU_ROOT" && cd "$CU_ROOT"
 "$PYTHON" -m venv env
 source "$CU_ROOT/env/bin/activate"
 
-# pyKMC, the checkout of this branch
-git -C pyKMC rev-parse HEAD            # keep this with your results
+# pyKMC, this branch. Keep the SHA of its commit with your results
+git -C pyKMC rev-parse HEAD            # fails in an archive: use the SHA given with it
 pip install --no-binary mpi4py mpi4py
 pip install -e "$CU_ROOT/pyKMC"
 
@@ -108,8 +108,9 @@ python scripts/prepare_cu_pair.py runs/500K-001 --initial start.xyz \
 
 **A run stops as `unresolved` if its list of exits is in doubt, or if the drawn exit fails.** No time
 passes in that step. See `held_step` in `cu_pair.json`. Keep the whole folder, and report it with the
-others. That is the switch `cu_hold`, which a prepared input has on. With `--no-hold`, for tests only,
-the run goes on and the draw is flagged.
+others. That is the switch `cu_hold`, which a prepared input has on. With `--no-hold`, for tests only, the
+run goes on: a list in doubt is drawn from and the draw is flagged. A drawn exit that fails is rejected, and
+the draw is repeated without it.
 
 ### The lone-interstitial barrier
 
@@ -166,11 +167,18 @@ python scripts/collect_cu_pairs.py --out results-500K runs/500K-*/
 
 Add `--bulk-barrier-eV` for the volume. **Inspect every flag and warning.** Never drop a flagged,
 unresolved or capped run: long runs stop most often, so dropping them biases the mean. The estimate of
-a temperature is withheld while a run is flagged, unresolved or unfinished, has a rejected placement,
-or does not name all of its code and libraries.
+a temperature is withheld if a run did not recombine, is flagged, has a rejected placement, or does not
+name all of its code and libraries.
 
-Send back the pyKMC revision, `all_runs.csv`, `summary.csv`, every `cu_pair*` file of each run, the
-seeds, and the list of every planned start.
+**An unfinished or damaged folder stops the collection.** A killed job leaves `status = running` in
+`cu_pair.json`. The collector then ends with an error that names the folder, and writes no table. Leave
+that folder out of the command, keep it, and list it separately with its path, run number and seed. The
+collector does not know of it, so an estimate made without it is not complete.
+
+Send back the SHA of the pyKMC commit, `all_runs.csv`, `summary.csv`, the seeds, the list of every planned
+start, and the whole folder of each run, also of those that stopped or were killed. The `cu_pair*` files
+alone are not enough to collect a run again. Add the whole folder of the lone-interstitial run and the
+barrier taken from it.
 
 ## Known limits
 
@@ -186,4 +194,8 @@ seeds, and the list of every planned start.
   label was searched before.
 - At 700 K the 0.098 eV barrier is only 1.6 kT. The method assumes the pair settles between jumps, so
   compare with molecular dynamics before trusting 600 to 700 K.
+- A rotation recovered by one step back (`retry = one step back` in `audit.settled`) can depend on the push of the
+  reconstruction, 15 % of the way from the saddle toward each minimum. In the one state measured, the path
+  came back to its start with 15 %, but missed it with 14 % and with 5 %.
+- No run of a close pair has gone from its own start to recombination with this version yet.
 - These settings were tested on single states and short runs only.

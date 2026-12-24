@@ -2,11 +2,11 @@
 
     python scripts/collect_cu_pairs.py --out results runs/500K-*/
 
-Every folder given is kept, whatever its outcome. The mean time to capture is given
-only if every run of a temperature recombined, none has a flagged draw or a rejected
-placement, and the code and the native libraries of all are known. The volume also needs
---bulk-barrier-eV, the barrier of one lone-interstitial path in this potential.
-See docs/cu_frenkel_pairs.md for the columns.
+Every finished run is listed, whatever its outcome. An unfinished or damaged folder stops
+the collection with an error that names it, and no table is written. The mean time to
+capture is given only if every run of a temperature recombined, none has a flagged draw or
+a rejected placement, and all code and native libraries are known. The volume also needs
+--bulk-barrier-eV, one lone-interstitial barrier. See docs/cu_frenkel_pairs.md.
 """
 
 import argparse
