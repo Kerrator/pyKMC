@@ -336,5 +336,6 @@ def test_new_positions_hand_each_atom_to_its_domain(monkeypatch, ranks) -> None:
     calls = engine.lmp.commands
     engine.lmp.scatter_atoms = lambda *_: calls.append("scatter")
     engine.set_positions(np.zeros((2, 3)))
-    assert calls[0] == "scatter" and len(calls) == ranks
-    assert ranks == 1 or calls[1].startswith("displace_atoms all move 0 0 0")
+    move = "displace_atoms all move 0 0 0 units box"
+    # It wraps the coordinates, so the given ones are set again
+    assert calls == ["scatter"] if ranks == 1 else calls == ["scatter", move, "scatter"]
