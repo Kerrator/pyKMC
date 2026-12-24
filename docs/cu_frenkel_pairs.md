@@ -33,6 +33,9 @@ labels.
 
 Two candidates are the same path if all atoms of the cell agree within 0.01 Å at the start, at the
 saddle and at the product, and their barriers within 1 meV. Every check below uses this one comparison.
+All rows are compared before any is removed: those the engine kept, those it dropped, and the failed ones
+that landed somewhere. **Rows linked by a comparison form a group, and a group loses copies only if every
+pair of it agrees.** Any other group stays whole and flags the list, whatever the order of its rows.
 Two different saddles that reach one product are two paths. A path is `unresolved` if
 its reconstruction fails, and a `source_mismatch` if it does not start within 0.01 Å of the current
 minimum. A missing, repeated or unresolved path sets `flagged`.
@@ -67,8 +70,8 @@ and `audit.settled` reports it.
 
 | Outcome | Condition | Effect |
 |---|---|---|
-| `copy` | Exactly one verified candidate has the same start, saddle and product within 0.01 Å and the same barrier within 1 meV. Saddles up to 0.4 Å apart are first refined to a tenth of the force limit | It leaves the list |
-| `own_exit` | No verified candidate does, and the path links the current minimum to another one | It stays, with the end that was measured |
+| `copy` | It is in a group in which every pair is a copy. Saddles up to 0.4 Å apart are first refined to a tenth of the force limit | It leaves the list, and one row of the group stays |
+| `own_exit` | No other candidate is linked to it, and the path links the current minimum to another one | It stays, with the end that was measured |
 | `unresolved` | Anything else, also after one more refinement from its own saddle to a tenth of the force limit | The list is held |
 
 No catalogue event is purged for a failed placement, because it may hold at other atoms.
@@ -83,7 +86,7 @@ most 1 meV. The row with the lowest event number, then atom, is kept whatever it
 | Key | Case | Rule |
 |---|---|---|
 | `cu_unique_fast` | Distant pair, more than eight rows under 0.16 eV | Every row must be refined and valid, all eight directions present, and every pair within a direction a copy. Otherwise nothing is removed |
-| `cu_unique_all` | Any state, all checked rows | One row is kept of each set in which every pair is a copy. Without this key, such a set flags the list |
+| `cu_unique_all` | Any state, all checked rows | One row is kept of each group in which every pair is a copy. Without this key, such a group flags the list |
 
 A prepared input sets both keys. A grown catalogue often holds several events for one hop, and at
 less than 18 Å only `cu_unique_all` removes the copies.
@@ -94,10 +97,13 @@ saddles of one on-site rotation are the exception (see below). A further refinem
 still describes the path it started from:
 
 - The saddle moved by at most 0.1 Å, or 0.4 Å for a rotation, and its barrier by at most 5 meV.
-- If it moved by more than 0.01 Å, it is reconstructed and has to link the same two minima.
+- It is reconstructed again and has to link the same two minima.
 
-Otherwise the comparison is not settled, and the list is held. If the kept row turns out more than 1 meV
-from its listed barrier, it gets the barrier and the rate of the further refinement (`rerated`).
+The two starts, the two saddles and the two products are then compared again on these new paths. The starts
+and products have to agree within 0.01 Å before and after. If one pair of a group needs the further
+refinement, every pair of that group is compared on it. Otherwise the comparison is not settled, and the
+list is held. The kept row takes over the path that was compared, so the draw executes that one. If its
+barrier is more than 1 meV from the listed one, it gets that barrier and its rate too (`rerated`).
 
 **The engine removes duplicates first,** within 0.4 Å and, at one atom, within 0.1 eV. Each refined row it
 drops is reconstructed and compared again, whatever its rate. `audit.merged` lists every row that stays
@@ -105,7 +111,7 @@ out, with its evidence. The collector checks each.
 
 | `kind` | A dropped row stays out because |
 |---|---|
-| `copy` | It is a copy of the kept row, by the comparison above |
+| `copy` | It is a copy of the kept row, and so is every pair of its group |
 | `rotation` | It makes the same signed on-site rotation as the kept row, told by the labels of the atoms. Start and product agree within 0.01 Å, the saddles within 0.4 Å and the barriers within 5 meV, both from 0.16 to 0.35 eV |
 | `returns` | It is an added copy that starts at the current minimum and comes back within 0.05 Å |
 
@@ -114,7 +120,17 @@ settled then holds the list. `placements.left_out` gives the engine's own reason
 
 `audit.filters` lists each path removed later with its kept path, the distances, the rates that were
 resolved, and the total rate before and after. A doubtful case is left whole, named in `refused`, and
-flags the draw. The comparison never uses the destination alone.
+flags the draw. For a group that disagrees, `doubts` gives its rows, each pair that is no copy, the reason
+and the distances. The comparison never uses the destination alone.
+
+| Field of a copy | Meaning |
+|---|---|
+| `source_max_A`, `saddle_max_A`, `product_max_A` | Largest atom distance to the kept path, on the paths that were compared last |
+| `first_…` of the three | The same before the further refinement, if there was one |
+| `moved_A`, `kept_moved_A` | How far that refinement moved each saddle. The limit is 0.4 Å for a rotation, else 0.1 Å |
+| `rotation`, `kept_rotation` | Signed on-site rotation of each path, or empty |
+| `refined_barrier_eV`, `kept_refined_barrier_eV`, `kept_listed_barrier_eV` | Barriers after it, and the listed one of a kept row that was rerated |
+| `group_rows`, `group_…` | Number of rows in the group, and the largest distances and barrier difference of any pair |
 
 **Rotations have close saddles.** The energy is nearly flat across the top of an on-site rotation.
 Refinements of one rotation stop 0.1 to 0.3 Å apart. In the states examined, some of these pairs were
@@ -207,8 +223,8 @@ workers differ.
 ## Collecting runs
 
 `scripts/collect_cu_pairs.py` recomputes every rate and total. From the recorded random numbers it also
-repeats each choice and each wait. It checks the evidence for every removed and merged path and the input
-digests, and keeps every folder it is given. It refuses to pool runs with different code, native
+repeats each choice and each wait. It checks the evidence for every removed and merged path, that a group
+in doubt is still whole, and the input digests, and keeps every folder it is given. It refuses to pool runs with different code, native
 libraries, wrappers or settings. A digest that is missing equals nothing, not even another missing one:
 the runs are listed, and the estimate of their temperature is withheld.
 

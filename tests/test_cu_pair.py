@@ -3,6 +3,7 @@
 import ctypes
 import hashlib
 import json
+from itertools import permutations
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -483,6 +484,7 @@ def test_a_failed_placement_that_is_not_drawn_is_settled_or_holds_the_draw():
     cell, hops, rotations = far_pair()
     x, turn = cell.positions, rotations[0]
     run = CuPairRun(config(), cell)
+    near = np.flatnonzero((turn.saddle_positions != x).any(axis=1))
 
     def missed(start=x, shift=0.0, product=turn.min2_positions):
         path = ReconstructionOutput(start, turn.saddle_positions + [shift, 0, 0], product, 0.0)  # fmt: skip
@@ -490,7 +492,7 @@ def test_a_failed_placement_that_is_not_drawn_is_settled_or_holds_the_draw():
 
     def judged(outcome, refine=None):
         active = ActiveEventTable(SimpleNamespace(), None)
-        active.table = table(energy_barrier=[0.0967, 0.228286, 0.228631], k=[0.106, 0.0050, 0.00496]).assign(neighbors=[np.arange(4)] * 3, final_positions=None, saddle_positions=[turn.saddle_positions[:4]] * 3, outer_atoms=None, outer_saddle_displacements=None)  # fmt: skip
+        active.table = table(energy_barrier=[0.0967, 0.228286, 0.228631], k=[0.106, 0.0050, 0.00496]).assign(neighbors=[near] * 3, final_positions=[turn.min2_positions[near]] * 3, saddle_positions=[turn.saddle_positions[near]] * 3, outer_atoms=None, outer_saddle_displacements=None)  # fmt: skip
         outcomes = {0: Ok(hops[0]), 1: Ok(turn), 2: outcome}
 
         def reconstruct(i, table):
@@ -511,7 +513,7 @@ def test_a_failed_placement_that_is_not_drawn_is_settled_or_holds_the_draw():
         rows, review = judged(missed(shift=shift, product=product))
         assert len(rows) == 3 and not review["flagged"]
         assert rows.checked[2].min2_positions is product
-        np.testing.assert_array_equal(rows.final_positions[2], product[:4])
+        np.testing.assert_array_equal(rows.final_positions[2], product[near])
         assert len(review["close_saddles"]) == close
     # A saddle 0.11 A off along a soft direction, which more force calls bring together
     for ends, size in (((0.0, 0.0004), 2), ((0.0, 0.04), 3), ((None, 0.0), 3)):
@@ -559,7 +561,7 @@ def test_an_exit_the_engine_dropped_returns_unless_its_evidence_is_kept():
         return ReconstructionOutput(x, path.saddle_positions + [shift, 0, 0], path.min2_positions, 0.0)  # fmt: skip
 
     def judged(paths, barriers, refine=None, size=2, **columns):
-        rows = table(energy_barrier=barriers, k=1.25 * np.exp(-np.array(barriers) / (KB * 500))).assign(**columns)  # fmt: skip
+        rows = table(energy_barrier=barriers, k=1.25 * np.exp(-np.array(barriers) / (KB * 500))).assign(neighbors=[np.arange(4)] * len(paths), final_positions=None, saddle_positions=None, outer_atoms=None, outer_saddle_displacements=None).assign(**columns)  # fmt: skip
         active = ActiveEventTable(SimpleNamespace(), None)
         active.table, active.dropped = rows[:size].copy(), rows[size:].copy()
 
@@ -648,6 +650,77 @@ def test_one_comparison_decides_and_its_evidence_is_complete():
     assert collector.check_filters(step, dict(unique_fast=True, unique_all=True)) == 1
 
 
+@pytest.mark.parametrize("where", ["min1", "saddle", "min2"])
+def test_a_group_loses_rows_only_if_every_pair_agrees(where):
+    """Three rows of which two do not match stay in the list and hold it, in every order, whoever dropped them.
+
+    Gap: the engine and a row-by-row check keep the first of a chain and drop the rest.
+    """
+    cell, hops, _ = far_pair()
+    x, run = cell.positions, CuPairRun(config(), cell)
+    names = [f"{name}_positions" for name in ("min1", "saddle", "min2")]
+
+    def judged(shifts, size, refine):
+        paths = []
+        for shift in shifts:
+            frames = {name: getattr(hops[0], name).copy() for name in names}
+            frames[f"{where}_positions"][0, 0] += shift
+            paths.append(Ok(ReconstructionOutput(**frames, min2_etot=0.0)))
+        rows = table(energy_barrier=[0.1] * 3, atom_index=0)
+        active = ActiveEventTable(SimpleNamespace(), None)
+        active.table, active.dropped = rows[:size].copy(), rows[size:].copy()
+        rec = lambda i, t: paths[t.table.at[i, "num_reference_event"]]  # noqa: E731
+        run.remove_repeats(active, x, 12, rec, refine)
+        run.inspect(active, x, 12, rec)
+        return len(active.table), run.review
+
+    for refine in (None, lambda _, rows: [None] * len(rows)):
+        for size in (1, 2, 3):
+            for shifts in permutations((0.0, 0.008, -0.008)):
+                kept, review = judged(shifts, size, refine)
+                assert kept == 3 and review["flagged"] and review["merged"] == []
+                (doubt,) = review["filters"][0]["doubts"]
+                assert len(doubt["rows"]) == 3
+                (pair,) = doubt["pairs"]
+                assert "0.016 A apart" in pair["reason"]
+            kept, review = judged((0.0, 0.004, -0.004), size, refine)
+            assert kept == 1 and not review["flagged"]
+
+
+def test_the_paths_that_were_compared_last_are_the_evidence_and_the_draw():
+    """A further refinement that moves two starts or products apart holds the list. Otherwise the kept row executes the path of the proof.
+
+    Gap: the first distances say nothing of the path that replaces them.
+    """
+    cell, hops, _ = far_pair()
+    x, p, run = cell.positions, hops[0], CuPairRun(config(), cell)
+
+    def path(saddle, start=0.0, end=0.0):
+        frames = [q.copy() for q in (x, p.saddle_positions, p.min2_positions)]
+        for frame, shift in zip(frames, (start, saddle, end), strict=True):
+            frame[0, 0] += shift
+        return ReconstructionOutput(*frames, 0.0)
+
+    for start, end, size in ((0.008, 0, 2), (0, 0.008, 2), (0.004, 0.003, 1)):
+        for order in ([0, 1], [1, 0]):
+            first, last = ([(path(0.025), path(-0.025))[j] for j in order], [(path(0.002, -start, -end), path(-0.002, start, end))[j] for j in order])  # fmt: skip
+            active = ActiveEventTable(SimpleNamespace(), None)
+            active.table = table(energy_barrier=[0.1005, 0.1]).assign(neighbors=[np.arange(4)] * 2, final_positions=None, saddle_positions=None, outer_atoms=None, outer_saddle_displacements=None)  # fmt: skip
+            rec = lambda i, t: Ok((first if t is active else last)[i])  # noqa: B023, E731
+            run.remove_repeats(active, x, 12, rec, lambda _, rows: [(last[i].saddle_positions, 0.1) for i in rows])  # noqa: B023  # fmt: skip
+            run.inspect(active, x, 12, rec)
+            assert len(active.table) == size and run.review["flagged"] == (size == 2)
+        if size == 1:
+            (proof,) = run.filters[-1]["removed"]
+            assert proof["first_source_max_A"] == 0 and proof["rotation"] is None
+            assert proof["source_max_A"] == pytest.approx(0.008)
+            assert proof["product_max_A"] == pytest.approx(0.006)
+            collector.check_copy(proof)
+            drawn = active.table.checked[0]
+            for name in ("min1_positions", "saddle_positions", "min2_positions"):
+                np.testing.assert_array_equal(getattr(drawn, name), getattr(last[0], name))  # fmt: skip
+
+
 def test_a_list_in_doubt_is_held_before_time_passes(monkeypatch):
     """No draw is made from a flagged list. The step, its list and its frames are saved, and no event is purged.
 
@@ -695,7 +768,8 @@ def test_a_list_in_doubt_is_held_before_time_passes(monkeypatch):
     assert drawn["uniforms"] == [0.9, 0.5]
     assert drawn["total_rate_ps_inv"] == pytest.approx(0.1)
     run.held.unlink()
-    run.keep_held(kmc.active_table, x)
+    with pytest.raises(SystemExit):
+        kmc._hold_cu_pair()
     assert run.data["held_step"]["rejected"] == [drawn]
     with np.load(run.held) as frames:
         np.testing.assert_allclose(frames["rejected0_start_A"], x + 0.02)

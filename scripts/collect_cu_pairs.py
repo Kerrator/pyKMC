@@ -86,7 +86,7 @@ REVIEW = (
 )
 # The limits of pykmc.cu_pair
 SAME_EV, SAME_A = 0.001, 0.01
-MERGE_EV, CLOSE_A, RETURN_A = 0.005, 0.4, 0.05
+MERGE_EV, CLOSE_A, MOVED_A, RETURN_A = 0.005, 0.4, 0.1, 0.05
 FAST_EV, ROTATION_EV = 0.16, 0.35
 PEAKS = (
     "peak_unplaced_rate_fraction",
@@ -172,6 +172,9 @@ def check_copy(path):
     """Check that a path that left the list agrees with its kept one everywhere."""
     for part in ("source", "saddle", "product"):
         distance(path, f"{part}_max_A", SAME_A)
+        distance(path, f"group_{part}_max_A", SAME_A)
+    if path["group_rows"] < 2 or path["group_barrier_eV"] > SAME_EV:
+        raise ValueError("a removed path belongs to a group that disagrees")
     listed = path["barrier_eV"], path.get("kept_listed_barrier_eV", path["kept_barrier_eV"])  # fmt: skip
     if "refined_barrier_eV" not in path:
         if abs(listed[0] - listed[1]) > SAME_EV:
@@ -180,8 +183,15 @@ def check_copy(path):
     refined = path["refined_barrier_eV"], path["kept_refined_barrier_eV"]
     if abs(refined[0] - refined[1]) > SAME_EV:
         raise ValueError("a removed path has another barrier")
-    for name in ("first_saddle_max_A", "moved_A", "kept_moved_A"):
-        distance(path, name, CLOSE_A)
+    distance(path, "first_source_max_A", SAME_A)
+    distance(path, "first_product_max_A", SAME_A)
+    distance(path, "first_saddle_max_A", CLOSE_A)
+    # Only the flat saddle of an on-site rotation may move farther than 0.1 A
+    if path["rotation"] != path["kept_rotation"]:
+        raise ValueError("a removed path is another rotation")
+    limit = MOVED_A if path["rotation"] is None else CLOSE_A
+    distance(path, "moved_A", limit)
+    distance(path, "kept_moved_A", limit)
     if max(abs(a - b) for a, b in zip(listed, refined, strict=True)) > MERGE_EV:
         raise ValueError("a further refinement left its path")
     if abs(path["kept_barrier_eV"] - refined[1]) > SAME_EV:
@@ -244,6 +254,10 @@ def check_filters(step, run):
         check_merged(path)
     if not step["rejected"]:
         # With a rejection the list changed again after the filters
+        for doubt in (doubt for report in reports for doubt in report["doubts"]):
+            for row in doubt["rows"]:
+                if not any(row.items() <= c.items() for c in step["candidates"]):
+                    raise ValueError("a group in doubt lost a row")
         if total is not None:
             agree(total, step["total_rate_ps_inv"], "filtered rate")
         keys = ("atom", "reference", "rate_ps_inv")

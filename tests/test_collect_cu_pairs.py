@@ -85,6 +85,13 @@ def records(run_id=1, status="recombined", temperature=400.0, k0=1.0):
     return run, step
 
 
+def group(source, saddle, product):
+    """The evidence of a copy whose group has no other row."""
+    gaps = dict(source_max_A=source, saddle_max_A=saddle, product_max_A=product)
+    extent = {f"group_{key}": gap for key, gap in gaps.items()}
+    return gaps | extent | dict(group_rows=2, group_barrier_eV=0.0)
+
+
 def write(folder, run, step):
     folder.mkdir(exist_ok=True)
     (folder / "cu_pair.json").write_text(json.dumps(run))
@@ -181,11 +188,12 @@ def test_a_removed_path_must_be_a_copy_of_a_kept_one(tmp_path):
         f"kept_{key}": chosen[key]
         for key in ("atom", "reference", "barrier_eV", "rate_ps_inv")
     }
-    removed.update(source_max_A=0.001, saddle_max_A=0.004, product_max_A=0.001)
+    removed.update(group(0.001, 0.004, 0.001))
     total = step["total_rate_ps_inv"]
     report = dict(
         kind="failed",
         refused=[],
+        doubts=[],
         removed=[removed],
         rerated=[],
         total_before_ps_inv=total + chosen["rate_ps_inv"],
@@ -196,6 +204,9 @@ def test_a_removed_path_must_be_a_copy_of_a_kept_one(tmp_path):
     assert collector.read_run(write(tmp_path / "run", run, step))["removed_paths"] == 1
     for target, key, value, reason in (
         (removed, "saddle_max_A", 0.012, "not a copy"),
+        (removed, "group_source_max_A", 0.016, "not a copy"),
+        (removed, "group_barrier_eV", 0.002, "group that disagrees"),
+        (report, "doubts", [dict(rows=[dict(atom=9, reference=42)])], "lost a row"),
         (removed, "kept_barrier_eV", 0.12, "another barrier"),
         (removed, "kept_reference", 42, "kept path is missing"),
         (report, "total_before_ps_inv", total, "removed rate"),
@@ -210,13 +221,18 @@ def test_a_removed_path_must_be_a_copy_of_a_kept_one(tmp_path):
     # A further refinement gave the kept row the barrier it now has
     listed = dict(barrier_eV=BARRIER + 0.003, rate_ps_inv=rate(BARRIER + 0.003))
     removed.update(first_saddle_max_A=0.05, moved_A=0.05, kept_moved_A=0.0)
+    removed.update(first_source_max_A=0.0, first_product_max_A=0.0)
+    removed.update(rotation=None, kept_rotation=None)
     removed.update(refined_barrier_eV=BARRIER, kept_refined_barrier_eV=BARRIER)
     removed.update(kept_listed_barrier_eV=listed["barrier_eV"])
     report["rerated"] = [listed | dict(new_rate_ps_inv=chosen["rate_ps_inv"])]
     report["total_before_ps_inv"] += listed["rate_ps_inv"] - chosen["rate_ps_inv"]
     assert collector.read_run(write(tmp_path / "run", run, step))
     for target, key, value, reason in (
-        (removed, "moved_A", 0.5, "not a copy"),
+        (removed, "moved_A", 0.25, "not a copy"),
+        (removed, "kept_moved_A", 0.25, "not a copy"),
+        (removed, "first_product_max_A", 0.016, "not a copy"),
+        (removed, "kept_rotation", "+y", "another rotation"),
         (removed, "refined_barrier_eV", BARRIER + 0.002, "another barrier"),
         (removed, "kept_listed_barrier_eV", BARRIER + 0.03, "left its path"),
         (report, "rerated", [], "removed rate"),
@@ -225,6 +241,13 @@ def test_a_removed_path_must_be_a_copy_of_a_kept_one(tmp_path):
         with pytest.raises(ValueError, match=reason):
             collector.read_run(write(tmp_path / "run", run, step))
         target[key] = old
+    # The flat saddle of a rotation may move farther, but only if the record names it
+    removed["moved_A"] = 0.25
+    removed.update(rotation="+y", kept_rotation="+y")
+    assert collector.read_run(write(tmp_path / "run", run, step))
+    del removed["rotation"]
+    with pytest.raises(ValueError, match="rotation"):
+        collector.read_run(write(tmp_path / "run", run, step))
 
 
 def test_a_row_the_engine_dropped_needs_evidence_too(tmp_path):
@@ -251,7 +274,7 @@ def test_a_row_the_engine_dropped_needs_evidence_too(tmp_path):
         ("barrier_eV", SLOW + 0.006, "same rotation"),
         ("product_max_A", 0.02, "not a copy"),
         ("kept_reference", 42, "kept path is missing"),
-        ("kind", "copy", "not a copy"),
+        ("kind", "copy", "group"),
         ("kind", "close", "unknown reason"),
     ):
         old, merged[key] = merged[key], value

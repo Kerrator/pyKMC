@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Callable, NamedTuple
+from typing import TYPE_CHECKING, Any, Callable, Collection, NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -58,12 +59,27 @@ class Draw(NamedTuple):
 
 
 class Tight(NamedTuple):
-    """A row whose saddle was refined further and still belongs to its path."""
+    """A row whose saddle was refined further, and its path through that saddle."""
 
-    saddle: np.ndarray
     barrier: float
     moved: float
     path: ReconstructionOutput
+
+
+class Group(NamedTuple):
+    """Rows that comparisons link, with the answer and the evidence of every pair.
+
+    ``further`` says that the pairs were compared on the paths refined further.
+    """
+
+    rows: list[int]
+    pairs: dict[tuple[int, int], tuple[bool | None, dict[str, Any]]]
+    further: bool
+
+    @property
+    def whole(self) -> bool:
+        """Whether every pair of the group is a copy."""
+        return all(same is True for same, _ in self.pairs.values())
 
 
 class FCC:
@@ -223,7 +239,10 @@ class CuPairRun:
         self._refine: Callable | None = None
         self._reconstruct: Callable | None = None
         self._before = np.asarray(system.positions)
-        self._tight: dict[int, Tight | None] = {}
+        # A row refined further, or why that says nothing of it
+        self._tight: dict[int, Tight | str] = {}
+        self._pairs: dict[tuple[int, int, bool], tuple[bool | None, dict]] = {}
+        self._listed: dict[int, float] = {}  # barriers before a rate was resolved
         self._rerated: list[dict[str, Any]] = []
         # Drawn placements that failed, and the frames of each
         self.rejected: list[dict] = []
@@ -403,13 +422,13 @@ class CuPairRun:
             failed = dict(kind="source_mismatch", error="SOURCE_GAP", landing=path)
             failed["message"] = f"the path starts {gap:.4g} A from the minimum"
         else:
-            failed = dict(kind="unresolved") | self._report(result.err_value())
+            failed = dict(kind="unresolved") | self._describe(result.err_value())
         rows.at[idx, "checked"] = None
         rows.at[idx, "failed"] = failed
         return None, failed["kind"]
 
     @staticmethod
-    def _report(error: ErrorInfo) -> dict[str, Any]:
+    def _describe(error: ErrorInfo) -> dict[str, Any]:
         """Return what a failed reconstruction says of its path."""
         details = error.variables or {}
         return dict(
@@ -418,13 +437,15 @@ class CuPairRun:
             message=str(error.message),
         )
 
-    def _material(self, active: ActiveEventTable) -> list[int]:
+    def _material(
+        self, active: ActiveEventTable, out: Collection[int] = ()
+    ) -> list[int]:
         """Return the refined rows whose path has to be verified before the draw.
 
         The rest are the slowest rows, which together carry at most
-        ``1 - refine_thr`` of the rate.
+        ``1 - refine_thr`` of the rate. The rows in ``out`` take no part.
         """
-        rate = active.table.k.astype(float).sort_values()
+        rate = active.table.k.drop(list(out)).astype(float).sort_values()
         heavy = rate.index[rate.cumsum() > (1 - self.data["refine_thr"]) * rate.sum()]
         return sorted(int(i) for i in heavy if active.table.at[i, "refined"] == "T")
 
@@ -453,25 +474,99 @@ class CuPairRun:
         """Drop verified copies of one path, and settle failed placements.
 
         Two rows are copies if their barriers agree within 1 meV and every atom of
-        the cell agrees within 0.01 A at the start, the saddle and the product. A
-        doubtful case changes nothing and is flagged. ``refine(active, rows)``
-        refines rows again from their own saddles to a tenth of the force limit, and
-        gives the saddle of the whole cell and the barrier of each, or None.
+        the cell agrees within 0.01 A at the start, the saddle and the product. All
+        rows are compared before any is removed: those the engine kept, those it
+        dropped and the failed ones that landed somewhere. A group of linked rows
+        loses its copies only if every pair of it agrees. Any other group stays
+        whole and is flagged. ``refine(active, rows)`` refines rows again from their
+        own saddles to a tenth of the force limit, and gives the saddle of the whole
+        cell and the barrier of each, or None.
         """
         self.filters, self.settled, self.merged, self.restored = [], [], [], []
         self._tight, self._refine, self._rerated = {}, refine, []
+        self._pairs, self._listed = {}, {}
         self._before, self._reconstruct = before, reconstruct
         if not self.check_paths:
             return
-        self._recheck_dropped(active, before, reconstruct)
-        if self.unique_fast:
-            self._settle_failed(active, before, reconstruct)
-            if self._is_distant(environments):
-                self._filter_distant(active, before, reconstruct)
-        self._filter_all(active, before, reconstruct)
-        if self.unique_fast:
-            # A failed row may have matched two copies, of which one is left
-            self._settle_failed(active, before, reconstruct)
+        first = self._take_back(active)
+        rows = active.table
+        dropped = set(range(first, len(rows)))
+        paths: dict[int, ReconstructionOutput] = {}
+        judged: dict[int, tuple[dict, dict]] = {}  # failed rows: entry and report
+        merged: dict[int, dict[str, Any]] = {}
+        restored: dict[int, dict[str, Any]] = {}
+        returns: dict[int, dict[str, Any]] = {}
+        seen: set[int] = set()
+        wanted = {*self._partners(active, first), *dropped}
+        distant = self.unique_fast and self._is_distant(environments)
+        if distant:
+            wanted |= {int(i) for i in rows.index[rows.energy_barrier < FAST_EV]}
+        while True:
+            for idx in sorted(wanted - seen):
+                path, _ = self._path(active, idx, before, reconstruct)
+                failed = path is None
+                if path is None:
+                    path = self._landing(rows.at[idx, "failed"], before)
+                if idx in dropped:
+                    entry = self._returns(rows.loc[idx], before)
+                    if entry is not None:
+                        returns[idx] = entry
+                        continue
+                if path is not None:
+                    paths[idx] = path
+                if failed and self.unique_fast and (path is None or idx < first):
+                    if idx in dropped:
+                        restored[idx] = self._label(rows.loc[idx])
+                    judged[idx] = self._judge(active, idx, paths)
+            seen |= wanted
+            dropped -= judged.keys()
+            groups = self._groups(active, paths, judged, dropped)
+            merged = self._stay_out(active, paths, groups, dropped)
+            out = {*returns, *merged}
+            back = dropped - out
+            restored |= {i: self._label(rows.loc[i]) for i in back}
+            late = [i for i in sorted(back) if isinstance(rows.at[i, "failed"], dict)]
+            if late and self.unique_fast:
+                # A failed row that returns is judged like any other one
+                judged |= {i: self._judge(active, i, paths) for i in late}
+                wanted = set()
+                continue
+            # The rate that has to be verified depends on what stays
+            wanted = set(self._material(active, out)) - seen
+            if not wanted:
+                break
+        self.restored = [restored[i] for i in sorted(restored.keys() - out)]
+        # From here on, each dict gives the kept row of every copy
+        twins = {i: self._kept(active, groups[i], out, judged) for i in merged if merged[i]["kind"] == "copy"}  # fmt: skip
+        copies = self._settle_failed(active, paths, groups, judged, out)
+        gone = out | copies.keys()
+        far, reason = self._filter_distant(active, groups, gone) if distant else ({}, None)  # fmt: skip
+        gone |= far.keys()
+        others, refused = self._filter_all(active, groups, judged, gone)
+        kept = twins | copies | far | others
+        proof = {i: self._proof(active, paths, groups[i], i, j) for i, j in kept.items()}  # fmt: skip
+        for j in sorted({j for i, j in kept.items() if groups[i].further}):
+            self._resolve(active, j)
+        for i, entry in merged.items():
+            j = twins[i] if i in twins else entry.pop("kept")
+            entry |= self._label(rows.loc[i]) | self._kept_label(rows, j)
+            entry |= proof.get(i, {})
+        merged |= returns
+        self.merged = [merged[i] for i in sorted(merged)]
+        doubts = {g.rows[0]: self._doubt(active, g) for g in groups.values() if not g.whole}  # fmt: skip
+        if doubts:
+            self._report(active, out, "groups", {}, [], list(doubts.values()))
+        for kind, found, why in (
+            ("failed", copies, []),
+            ("distant", far, [reason] if reason else []),
+            ("all", others, refused),
+        ):
+            self._report(active, out, kind, {i: (j, proof[i]) for i, j in found.items()}, why)  # fmt: skip
+        for i, (entry, report) in judged.items():
+            if i in copies:
+                entry |= self._label(rows.loc[copies[i]], "kept_")
+            self._note_settled(entry, self._frames(report, paths.get(i)), before)
+        self._remove(active, sorted(out))
 
     def _remove(self, active: ActiveEventTable, gone: list[int]) -> None:
         """Remove rows, and keep what is known of the others under their new labels."""
@@ -481,59 +576,31 @@ class CuPairRun:
         }
         active.remove(gone)
 
-    def _recheck_dropped(
-        self, active: ActiveEventTable, before: np.ndarray, reconstruct: Callable
-    ) -> None:
-        """Take back the exits that the engine's own duplicate checks dropped.
+    def _take_back(self, active: ActiveEventTable) -> int:
+        """Append the rows that the engine's own duplicate checks dropped.
 
         Those checks accept 0.4 A and, at one atom, 0.1 eV. Every refined row they
         dropped is compared again over the whole cell, whatever its rate, because
-        the total it is weighed against is not final yet. A row stays out in three
-        cases, each reported in ``merged`` with its evidence: it is a copy of a row
-        in the list, it is a close saddle of the same on-site rotation, or it
-        returns to the start. Any other row returns to the list and is judged with
-        it, so a comparison that cannot be settled holds the draw.
+        the total it is weighed against is not final yet. Return the first label.
         """
         dropped, active.dropped = active.dropped, None
-        if dropped is None or not len(dropped):
-            return
-        dropped = dropped[dropped.refined == "T"]
-        if not len(dropped):
-            return
         first = len(active.table)
-        active.table = pd.concat([active.table, dropped], ignore_index=True)
+        if dropped is not None and (dropped.refined == "T").any():
+            dropped = dropped[dropped.refined == "T"]
+            active.table = pd.concat([active.table, dropped], ignore_index=True)
         rows = active.table
         for column in ("checked", "failed"):
-            if column in rows:  # an absent cell is None, not NaN
-                rows[column] = rows[column].astype(object).where(rows[column].notna(), None)  # fmt: skip
-        known: dict[int, ReconstructionOutput] = {}
-        for idx in [*self._partners(active, first), *range(first, len(rows))]:
-            path, _ = self._path(active, idx, before, reconstruct)
-            if path is None:
-                path = self._landing(rows.at[idx, "failed"], before)
-            if path is not None and (
-                self.fcc.gap(path.min2_positions, before) > RETURN_A  # else no exit
-            ):
-                known[idx] = path
-        self._tighten_close(active, known)
-        gone: list[int] = []
-        for idx in range(first, len(rows)):
-            others = [j for j in known if j < idx and j not in gone]
-            entry = (
-                self._why_out(active, known, idx, others)
-                if idx in known
-                else self._returns(rows.loc[idx], before)
-            )
-            if entry is None:
-                self.restored.append(self._label(rows.loc[idx]))
-            else:
-                self.merged.append(entry)
-                gone.append(idx)
-        self._remove(active, gone)
+            if column not in rows:
+                rows[column] = pd.Series([None] * len(rows), index=rows.index, dtype=object)  # fmt: skip
+            # An absent cell is None, not NaN
+            rows[column] = rows[column].astype(object).where(rows[column].notna(), None)
+        return first
 
     def _partners(self, active: ActiveEventTable, first: int) -> list[int]:
-        """Return the rows before ``first`` that a row from there on may repeat."""
+        """Return the rows before ``first`` to verify, or that a later row may repeat."""
         rows = active.table
+        if first == len(rows):
+            return self._material(active)
         listed = rows.index[:first]
         barriers = rows.energy_barrier.to_numpy(dtype=float)
         near = [
@@ -544,40 +611,164 @@ class CuPairRun:
         ]
         return sorted({i for i in self._material(active) if i < first} | set(near))
 
-    def _why_out(
+    def _groups(
         self,
         active: ActiveEventTable,
-        known: dict[int, ReconstructionOutput],
+        paths: dict[int, ReconstructionOutput],
+        judged: Collection[int],
+        dropped: Collection[int],
+    ) -> dict[int, Group]:
+        """Return the group of each row: all rows linked to it by a comparison.
+
+        If one pair needs the further refinement to agree, every pair of its group
+        is compared on it, so that one path stands for each row.
+        """
+
+        def further(i: int, j: int) -> bool:
+            """Whether close saddles of a rotation are refined, to judge a failed row."""
+            return (i in judged and j not in dropped) or (
+                j in judged and i not in dropped
+            )
+
+        def compare(i: int, j: int) -> tuple[bool | None, dict[str, Any]]:
+            key = (min(i, j), max(i, j), further(i, j))
+            if key not in self._pairs:
+                self._pairs[key] = self._compare(active, paths, key[1], key[0], key[2])
+            return self._pairs[key]
+
+        self._tighten_close(active, paths, further)
+        groups: dict[int, Group] = {}
+        left = sorted(paths)
+        while left:
+            members = [left.pop(0)]
+            for i in members:  # grows while linked rows are found
+                linked = [j for j in left if compare(i, j)[0] is not False]
+                members += linked
+                left = [j for j in left if j not in linked]
+            members.sort()
+            pairs = {(i, j): compare(i, j) for n, i in enumerate(members) for j in members[:n]}  # fmt: skip
+            group = Group(members, pairs, any("moved_A" in p for _, p in pairs.values()))  # fmt: skip
+            if group.whole and group.further:
+                self._tighten(active, paths, members)
+                pairs = {(i, j): self._compare_further(active, paths, i, j) for i, j in pairs}  # fmt: skip
+                group = Group(members, pairs, True)
+            groups |= dict.fromkeys(members, group)
+        return groups
+
+    def _stay_out(
+        self,
+        active: ActiveEventTable,
+        paths: dict[int, ReconstructionOutput],
+        groups: dict[int, Group],
+        dropped: set[int],
+    ) -> dict[int, dict[str, Any]]:
+        """Say which rows that the engine dropped stay out, and why.
+
+        A row stays out if it is a copy of a row in the list and its whole group
+        agrees, or if it is a close saddle of the same on-site rotation. Any other
+        row returns to the list and is judged with it.
+        """
+        out: dict[int, dict[str, Any]] = {}
+        for idx in sorted(dropped & paths.keys()):
+            if not groups[idx].whole:
+                continue
+            listed = [j for j in paths if j not in out and (j not in dropped or j < idx)]  # fmt: skip
+            if any(j in groups[idx].rows for j in listed):
+                out[idx] = dict(kind="copy")
+                continue
+            for j in listed:
+                entry = self._same_turn(active, paths, idx, j)
+                if entry is not None:
+                    out[idx] = entry
+                    break
+        return out
+
+    def _same_turn(
+        self,
+        active: ActiveEventTable,
+        paths: dict[int, ReconstructionOutput],
         idx: int,
-        others: list[int],
+        j: int,
     ) -> dict[str, Any] | None:
-        """Say which row a dropped one repeats and why. None if it has to return."""
+        """Return the evidence that two rows are close saddles of one rotation."""
         rows = active.table
-        found = {j: self._compare(active, known, idx, j) for j in others}
-        if any(same is None for same, _ in found.values()):
+        barriers = [float(rows.at[i, "energy_barrier"]) for i in (idx, j)]
+        if (
+            abs(barriers[0] - barriers[1]) > MERGE_EV
+            or min(barriers) < FAST_EV
+            or max(barriers) >= ROTATION_EV
+        ):
             return None
-        for j, (same, proof) in found.items():
-            if same:
-                self._resolve_rate(active, j, proof)
-                kept = self._label(rows.loc[j], "kept_")
-                return dict(kind="copy") | self._label(rows.loc[idx]) | kept | proof
-        for j, (_, proof) in found.items():
-            barriers = [float(rows.at[i, "energy_barrier"]) for i in (idx, j)]
-            turns = [self._turn(known[i]) for i in (idx, j)]
-            if (
-                turns[0] is not None
-                and turns[0] == turns[1]
-                and proof["product_max_A"] <= SAME_A
-                and proof["source_max_A"] <= SAME_A
-                and proof["saddle_max_A"] <= CLOSE_A
-                and abs(barriers[0] - barriers[1]) <= MERGE_EV
-                and FAST_EV <= min(barriers)
-                and max(barriers) < ROTATION_EV
-            ):
-                entry = dict(kind="rotation", rotation=turns[0], kept_rotation=turns[1])
-                kept = self._label(rows.loc[j], "kept_")
-                return entry | self._label(rows.loc[idx]) | kept | proof
-        return None
+        turns = [self._turn(paths[i]) for i in (idx, j)]
+        gaps = self._gaps(paths[idx], paths[j])
+        if (
+            turns[0] is None
+            or turns[0] != turns[1]
+            or max(gaps["product_max_A"], gaps["source_max_A"]) > SAME_A
+            or gaps["saddle_max_A"] > CLOSE_A
+        ):
+            return None
+        entry = dict(kind="rotation", rotation=turns[0], kept_rotation=turns[1], kept=j)
+        return entry | gaps
+
+    def _kept(
+        self,
+        active: ActiveEventTable,
+        group: Group,
+        out: Collection[int],
+        judged: Collection[int],
+    ) -> int:
+        """Choose the row that stands for a group: a verified one, by its rank."""
+        left = [i for i in group.rows if i not in out]
+        return min(left, key=lambda i: (i in judged, self._rank(active, i)))
+
+    def _proof(
+        self,
+        active: ActiveEventTable,
+        paths: dict[int, ReconstructionOutput],
+        group: Group,
+        idx: int,
+        kept: int,
+    ) -> dict[str, Any]:
+        """Return the evidence for one copy, and the extent of its whole group."""
+        compare = self._compare_further if group.further else self._compare
+        proof = compare(active, paths, idx, kept)[1]
+        barriers = [
+            tight.barrier
+            if group.further and isinstance(tight := self._tight.get(i), Tight)
+            else float(active.table.at[i, "energy_barrier"])
+            for i in group.rows
+        ]
+        extent = {
+            f"group_{key}": max(p[key] for _, p in group.pairs.values())
+            for key in ("source_max_A", "saddle_max_A", "product_max_A")
+        }
+        spread = max(barriers) - min(barriers)
+        return proof | extent | dict(group_rows=len(group.rows), group_barrier_eV=spread)  # fmt: skip
+
+    def _doubt(self, active: ActiveEventTable, group: Group) -> dict[str, Any]:
+        """Name the rows of a group that is left whole, and each pair that disagrees."""
+        rows = active.table
+        pairs = [
+            self._label(rows.loc[i])
+            | self._label(rows.loc[j], "other_")
+            | dict(reason=self._why_not(proof))
+            | proof
+            for (i, j), (same, proof) in group.pairs.items()
+            if same is not True
+        ]
+        return dict(rows=[self._label(rows.loc[i]) for i in group.rows], pairs=pairs)
+
+    @staticmethod
+    def _why_not(proof: dict[str, Any]) -> str:
+        """Say why two linked rows are no verified copies."""
+        reasons = [
+            f"{key.removesuffix('_max_A').replace('_', ' ')} {gap:.4g} A apart"
+            for key, gap in proof.items()
+            if key.endswith("_max_A") and key != "first_saddle_max_A" and gap > SAME_A
+        ]
+        reasons += dict.fromkeys(proof.get("not_refined", ()))
+        return "; ".join(reasons or ["barriers more than 1 meV apart"])
 
     def _returns(self, row: pd.Series, before: np.ndarray) -> dict[str, Any] | None:
         """Report an added copy that starts here and comes back. It is no exit."""
@@ -607,76 +798,80 @@ class CuPairRun:
             f"{prefix}rate_ps_inv": float(row["k"]),
         }
 
-    def _drop(
+    def _kept_label(self, rows: pd.DataFrame, idx: int) -> dict[str, Any]:
+        """Name a kept row, with its listed barrier if its rate was resolved."""
+        label = self._label(rows.loc[idx], "kept_")
+        if idx in self._listed:
+            label["kept_listed_barrier_eV"] = self._listed[idx]
+        return label
+
+    def _report(
         self,
         active: ActiveEventTable,
+        out: set[int],
         kind: str,
-        copies: list[tuple[int, int, dict[str, float]]],
+        copies: dict[int, tuple[int, dict[str, Any]]],
         refused: list[str],
+        doubts: list[dict[str, Any]] | None = None,
     ) -> None:
-        """Remove each (row, kept row, proof) of ``copies`` and report the rates.
+        """Add ``copies``, each with its kept row and proof, to ``out``, and report it.
 
         ``rerated`` lists the rows whose rate was resolved since the last report.
         The totals are those before that and after the removals.
         """
+        doubts = doubts or []
+        if not (copies or refused or doubts or (kind == "all" and self._rerated)):
+            return
         rows = active.table
-        for _, j, proof in copies:
-            self._resolve_rate(active, j, proof)
         rerated, self._rerated = self._rerated, []
         change = sum(r["new_rate_ps_inv"] - r["rate_ps_inv"] for r in rerated)
-        before = float(rows.k.sum()) - change
+        before = float(rows.k.drop(list(out)).sum()) - change
         removed = [
-            self._label(rows.loc[i]) | self._label(rows.loc[j], "kept_") | proof
-            for i, j, proof in copies
+            self._label(rows.loc[i]) | self._kept_label(rows, j) | proof
+            for i, (j, proof) in copies.items()
         ]
-        if copies:
-            self._remove(active, [i for i, _, _ in copies])
-        if removed or refused or rerated:
-            self.filters.append(
-                dict(
-                    kind=kind,
-                    refused=refused,
-                    removed=removed,
-                    rerated=rerated,
-                    total_before_ps_inv=before,
-                    total_after_ps_inv=float(active.table.k.sum()),
-                )
+        out.update(copies)
+        refused = refused + [
+            f"{len(doubt['rows'])} rows are only partly copies: {doubt['pairs'][0]['reason']}"
+            for doubt in doubts
+        ]
+        self.filters.append(
+            dict(
+                kind=kind,
+                refused=refused,
+                doubts=doubts,
+                removed=removed,
+                rerated=rerated,
+                total_before_ps_inv=before,
+                total_after_ps_inv=float(rows.k.drop(list(out)).sum()),
             )
+        )
 
-    def _resolve_rate(
-        self, active: ActiveEventTable, idx: int, proof: dict[str, float]
-    ) -> None:
-        """Give a kept row the barrier of its further refinement, if that differs.
+    def _resolve(self, active: ActiveEventTable, idx: int) -> None:
+        """Give a kept row the path that its copies were compared with.
 
-        The proof then rests on a barrier that is not the listed one. Up to 1 meV
-        apart, the listed barrier stands.
+        The draw then executes that path. Its barrier replaces the listed one if
+        they are more than 1 meV apart.
         """
-        tight = self._tight.get(idx)
-        listed = float(active.table.at[idx, "energy_barrier"])
-        if "kept_refined_barrier_eV" not in proof:
-            return
-        assert tight is not None
-        if abs(tight.barrier - listed) > SAME_EV:
-            old = self._label(active.table.loc[idx])
-            self._place(active.table, idx, tight.saddle, tight.barrier)
-            self._adopt(active, idx, tight.path)
-            self._note_rate(old, self._label(active.table.loc[idx]))
-        if listed != float(active.table.at[idx, "energy_barrier"]):
-            proof.setdefault("kept_listed_barrier_eV", listed)
+        tight = self._tight[idx]
+        assert isinstance(tight, Tight)
+        rows = active.table
+        old = self._label(rows.loc[idx])
+        moved = abs(tight.barrier - old["barrier_eV"]) > SAME_EV
+        self._place(rows, idx, tight.path.saddle_positions, tight.barrier if moved else None)  # fmt: skip
+        self._adopt(active, idx, tight.path)
+        if moved:
+            self._listed[idx] = old["barrier_eV"]
+            self._note_rate(old, self._label(rows.loc[idx]))
 
     def _note_rate(self, old: dict[str, Any], new: dict[str, Any]) -> None:
-        """Record a resolved rate, and give it to the reports that name the row."""
+        """Record a resolved rate for the next report."""
         self._rerated.append(old | {f"new_{k}": new[k] for k in ("barrier_eV", "rate_ps_inv")})  # fmt: skip
-        reports = [path for report in self.filters for path in report["removed"]]
-        for path in self.merged + reports:
-            if all(path.get(f"kept_{key}") == value for key, value in old.items()):
-                path.setdefault("kept_listed_barrier_eV", old["barrier_eV"])
-                path |= {f"kept_{key}": value for key, value in new.items()}
 
     def _place(
-        self, rows: pd.DataFrame, idx: int, saddle: np.ndarray, barrier: float
+        self, rows: pd.DataFrame, idx: int, saddle: np.ndarray, barrier: float | None
     ) -> None:
-        """Move a row to this saddle of the whole cell, and rate it again."""
+        """Move a row to this saddle of the whole cell, and rate it for a new barrier."""
         atoms = np.asarray(rows.at[idx, "neighbors"], dtype=int)
         shift = self.fcc.wrap(saddle - self._before)
         moved = np.linalg.norm(shift, axis=1) > self.saddle_disp_thr
@@ -685,10 +880,11 @@ class CuPairRun:
         rows.at[idx, "saddle_positions"] = saddle[atoms]
         rows.at[idx, "outer_atoms"] = outer
         rows.at[idx, "outer_saddle_displacements"] = shift[outer]
-        rows.at[idx, "energy_barrier"] = barrier
-        kt = KB * self.data["temperature_K"]
-        rows.at[idx, "k"] = self.data["k0_ps_inv"] * float(np.exp(-barrier / kt))
         rows.at[idx, "failed"] = None
+        if barrier is not None:
+            kt = KB * self.data["temperature_K"]
+            rows.at[idx, "energy_barrier"] = barrier
+            rows.at[idx, "k"] = self.data["k0_ps_inv"] * float(np.exp(-barrier / kt))
 
     def _gaps(
         self, a: ReconstructionOutput, b: ReconstructionOutput
@@ -701,50 +897,38 @@ class CuPairRun:
         )
 
     def _filter_distant(
-        self, active: ActiveEventTable, before: np.ndarray, reconstruct: Callable
-    ) -> None:
+        self, active: ActiveEventTable, groups: dict[int, Group], gone: set[int]
+    ) -> tuple[dict[int, int], str | None]:
         """Reduce an overfull far list to its eight translations.
 
         All rows of the list have to be refined, valid and classified, and all
         eight directions present. Within a direction every pair must be a copy.
+        Return each copy with its kept row, or the reason to remove none.
         """
         rows = active.table
-        fast = [int(i) for i in rows.index[rows.energy_barrier < FAST_EV]]
+        fast = [int(i) for i in rows.index[rows.energy_barrier < FAST_EV] if i not in gone]  # fmt: skip
         if len(fast) <= 8:
-            return
-        groups: dict[str, list[int]] = {}
-        paths = {}
-        reason = None
+            return {}, None
+        directions: dict[str, list[int]] = {}
         for i in fast:
-            path, kind = self._path(active, i, before, reconstruct)
-            direction = None
-            if path is not None:
-                paths[i] = path
-                end = self.fcc.assign(path.min2_positions)[2]
-                direction = self.fcc.direction(self.geometry, end)
+            path = rows.at[i, "checked"]
+            if not isinstance(path, ReconstructionOutput):
+                return {}, rows.at[i, "failed"]["kind"]
+            end = self.fcc.assign(path.min2_positions)[2]
+            direction = self.fcc.direction(self.geometry, end)
             if rows.at[i, "refined"] != "T" or direction is None:
-                reason = "unclassified" if path is not None else kind
-                break
-            groups.setdefault(direction, []).append(i)
-        expected = expected_directions(self.geometry["sia_orientation"])
-        if reason is None and set(groups) != expected:
-            reason = "incomplete directions"
-        copies = []
-        for members in groups.values():
-            if reason is not None:
-                break
-            kept = min(members, key=lambda i: self._rank(active, i))
-            for n, i in enumerate(members):
-                if not all(
-                    self._compare(active, paths, i, j)[0] is True for j in members[:n]
-                ):
-                    reason = "distinct paths share a direction"
-                if i != kept:
-                    copies.append((i, kept, self._compare(active, paths, i, kept)[1]))
-        if reason is not None:
-            self._drop(active, "distant", [], [reason])
-        else:
-            self._drop(active, "distant", copies, [])
+                return {}, "unclassified"
+            directions.setdefault(direction, []).append(i)
+        if set(directions) != expected_directions(self.geometry["sia_orientation"]):
+            return {}, "incomplete directions"
+        copies = {}
+        for members in directions.values():
+            group = groups[members[0]]
+            if not group.whole or not set(members) <= set(group.rows):
+                return {}, "distinct paths share a direction"
+            kept = self._kept(active, group, gone, ())
+            copies |= {i: kept for i in members if i != kept}
+        return copies, None
 
     def _rank(self, active: ActiveEventTable, idx: int) -> tuple[int, int, int]:
         """Order the copies of a path whatever their rates, to choose the kept one."""
@@ -758,14 +942,13 @@ class CuPairRun:
         i: int,
         j: int,
         further: bool = False,
-    ) -> tuple[bool | None, dict[str, float]]:
+    ) -> tuple[bool | None, dict[str, Any]]:
         """Whether two paths are one, None if that cannot be told, and the evidence.
 
         This is the only comparison of paths. Copies agree at the start, the saddle
         and the product. At the force limit of a refinement, those of one hop stop up
         to about 0.01 A apart, so close saddles are refined further and compared
-        again. The evidence then holds the first distance too, how far each saddle
-        moved and both barriers.
+        again, by `_compare_further`.
 
         An on-site rotation, told by the atoms' labels, can have a direction along
         which its energy changes by some 0.01 meV over 0.1 A. More force calls do
@@ -776,7 +959,7 @@ class CuPairRun:
         product = self.fcc.gap(a.min2_positions, b.min2_positions)
         if product > 10 * SAME_A:
             return False, dict(product_max_A=product)
-        proof = self._gaps(a, b)
+        proof: dict[str, Any] = self._gaps(a, b)
         gap = proof["saddle_max_A"]
         ends = max(proof["source_max_A"], proof["product_max_A"])
         barrier = active.table["energy_barrier"]
@@ -789,19 +972,38 @@ class CuPairRun:
         if self._refine is None or (soft and not further):
             return False if gap > SAME_A else None, proof
         self._tighten(active, paths, [i, j])
+        return self._compare_further(active, paths, i, j)
+
+    def _compare_further(
+        self,
+        active: ActiveEventTable,
+        paths: dict[int, ReconstructionOutput],
+        i: int,
+        j: int,
+    ) -> tuple[bool | None, dict[str, Any]]:
+        """Compare two paths on their further refinements, at all three places.
+
+        The first distances stay in the evidence under ``first_``. The two starts
+        and the two products have to agree before and after.
+        """
+        gaps = self._gaps(paths[i], paths[j])
+        soft = self._is_soft(active, paths, i, j)
         first, second = self._tight[i], self._tight[j]
-        if first is None or second is None:
-            return False if soft else None, proof
-        gap = self.fcc.gap(first.saddle, second.saddle)
-        difference = abs(first.barrier - second.barrier)
+        if not isinstance(first, Tight) or not isinstance(second, Tight):
+            lost = [why for why in (first, second) if isinstance(why, str)]
+            return False if soft else None, gaps | dict(not_refined=lost)
+        now = self._gaps(first.path, second.path)
+        proof = {f"first_{key}": gap for key, gap in gaps.items()} | now
         proof |= dict(
-            first_saddle_max_A=proof["saddle_max_A"],
-            saddle_max_A=gap,
             moved_A=first.moved,
             kept_moved_A=second.moved,
+            rotation=self._turn(paths[i]),
+            kept_rotation=self._turn(paths[j]),
             refined_barrier_eV=first.barrier,
             kept_refined_barrier_eV=second.barrier,
         )
+        ends = max(p[f"{end}_max_A"] for p in (gaps, now) for end in ("source", "product"))  # fmt: skip
+        gap, difference = now["saddle_max_A"], abs(first.barrier - second.barrier)
         if gap <= SAME_A:
             same = difference <= SAME_EV and ends <= SAME_A
             return True if same else None, proof
@@ -844,29 +1046,29 @@ class CuPairRun:
         idx: int,
         path: ReconstructionOutput,
         found: tuple[np.ndarray, float] | None,
-    ) -> Tight | None:
-        """Return a further refinement only if it still describes the row's path.
+    ) -> Tight | str:
+        """Return a further refinement if it still describes the row's path, or why not.
 
         The search may leave the first saddle for another one. It has to stay near
-        it, in place and in energy. If it moved by more than 0.01 A, it is
-        reconstructed again and has to link the same two minima.
+        it, in place and in energy. It is reconstructed again and has to link the
+        same two minima, and that path is the one that is compared and executed.
         """
         if found is None:
-            return None
+            return "a further refinement gave no saddle"
         saddle, barrier = found[0], float(found[1])
-        moved = self.fcc.gap(saddle, path.saddle_positions)
-        listed = float(active.table.at[idx, "energy_barrier"])
-        if moved > self._reach(path) or abs(barrier - listed) > MERGE_EV:
-            return None
-        if moved > SAME_A:
-            end = path.min2_positions
-            trial = self._trial(active, idx, saddle, barrier, end)
-            assert self._reconstruct is not None
-            again, _ = self._path(trial, idx, self._before, self._reconstruct)
-            if again is None or self.fcc.gap(again.min2_positions, end) > SAME_A:
-                return None
-            path = again
-        return Tight(saddle, barrier, moved, path)
+        moved, reach = self.fcc.gap(saddle, path.saddle_positions), self._reach(path)
+        change = abs(barrier - float(active.table.at[idx, "energy_barrier"]))
+        if moved > reach:
+            return f"a further refinement moved a saddle by {moved:.4g} A, limit {reach} A"  # fmt: skip
+        if change > MERGE_EV:
+            return f"a further refinement changed a barrier by {change:.4g} eV"
+        end = path.min2_positions
+        trial = self._trial(active, idx, saddle, barrier, end)
+        assert self._reconstruct is not None
+        again, _ = self._path(trial, idx, self._before, self._reconstruct)
+        if again is None or self.fcc.gap(again.min2_positions, end) > SAME_A:
+            return "a further refinement does not link the same minima"
+        return Tight(barrier, moved, replace(again, saddle_positions=saddle))
 
     def _reach(self, path: ReconstructionOutput) -> float:
         """Return how far a saddle of this path may move when it is refined further."""
@@ -893,7 +1095,7 @@ class CuPairRun:
         self,
         active: ActiveEventTable,
         paths: dict[int, ReconstructionOutput],
-        further: bool = False,
+        further: Callable[[int, int], bool],
     ) -> None:
         """Refine at once all the rows that `_compare` will ask for."""
         if self._refine is None:
@@ -902,13 +1104,15 @@ class CuPairRun:
         barriers = active.table["energy_barrier"]
         for n, (i, a) in enumerate(paths.items()):
             for j, b in list(paths.items())[:n]:
+                if (min(i, j), max(i, j), further(i, j)) in self._pairs:
+                    continue
                 gap = self.fcc.gap(a.saddle_positions, b.saddle_positions)
                 difference = abs(float(barriers.at[i]) - float(barriers.at[j]))
                 if (
                     gap <= CLOSE_A
                     and (gap > SAME_A or difference > SAME_EV)
                     and self.fcc.gap(a.min2_positions, b.min2_positions) <= 10 * SAME_A
-                    and (further or not self._is_soft(active, paths, i, j))
+                    and (further(i, j) or not self._is_soft(active, paths, i, j))
                 ):
                     wanted |= {i, j}
         self._tighten(active, paths, sorted(wanted))
@@ -926,62 +1130,60 @@ class CuPairRun:
                 paths[idx] = path
         return paths, failed
 
+    def _judge(
+        self,
+        active: ActiveEventTable,
+        idx: int,
+        paths: dict[int, ReconstructionOutput],
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Start the entry of a failed placement, and refine it again if it has no end."""
+        report = active.table.at[idx, "failed"]
+        entry = self._label(active.table.loc[idx]) | dict(
+            error=report["error"], message=report["message"], outcome="unresolved"
+        )
+        if idx not in paths and self._refine is not None:
+            path, found = self._place_again(active, idx)
+            entry |= dict(refined_again=True) | found
+            if path is not None:
+                paths[idx] = path
+        return entry, report
+
     def _settle_failed(
-        self, active: ActiveEventTable, before: np.ndarray, reconstruct: Callable
-    ) -> None:
+        self,
+        active: ActiveEventTable,
+        paths: dict[int, ReconstructionOutput],
+        groups: dict[int, Group],
+        judged: dict[int, tuple[dict, dict]],
+        out: set[int],
+    ) -> dict[int, int]:
         """Decide what each failed placement is, before it can shorten the wait.
 
         A placement fails if the relaxation from its saddle misses the end that its
         event predicts. Where it went decides:
 
-        - Exactly one verified row has the same start, saddle and product: the
+        - Every pair of its group is a copy, and one row stands for the group: the
           placement repeats that row and leaves the draw.
-        - No verified row does, and it links the current minimum to another one: it
-          is an exit of its own, and keeps the end that was measured.
+        - No other row is linked to it, and it links the current minimum to another
+          one: it is an exit of its own, and keeps the end that was measured.
         - It went nowhere known: it is refined once more from its own saddle.
 
         Anything else stays as it is, and holds the draw. No catalogue event is
         purged, because one failed placement does not show that its event is wrong.
+        Return each copy with its kept row.
         """
-        rows = active.table
-        paths, failed = self._verify(active, before, reconstruct)
-        copies = []
-        for idx in failed:
-            report = rows.at[idx, "failed"]
-            entry = self._label(rows.loc[idx]) | dict(
-                error=report["error"], message=report["message"], outcome="unresolved"
-            )
-            landing = self._landing(report, before)
-            if landing is None and self._refine is not None:
-                landing = self._place_again(active, idx, before, reconstruct)
-                entry["refined_again"] = True
-            if landing is not None:
-                trial = paths | {idx: landing}
-                near = {idx: landing} | self._near(landing, paths)
-                self._tighten_close(active, near, further=True)
-                found = {j: self._compare(active, trial, idx, j, True) for j in paths}
-                same = {j: copy for j, (copy, _) in found.items()}
-                twins = [j for j, copy in same.items() if copy is True]
-                if len(twins) == 1 and None not in same.values():
-                    (kept,) = twins
-                    copies.append((idx, kept, found[kept][1]))
-                    entry |= dict(outcome="copy") | self._label(rows.loc[kept], "kept_")
-                elif not twins and None not in same.values():
-                    self._adopt(active, idx, landing)
-                    paths[idx] = landing
-                    entry["outcome"] = "own_exit"
-            self._note_settled(entry, self._frames(report, landing), before)
-        self._drop(active, "failed", copies, [])
-
-    def _near(
-        self, path: ReconstructionOutput, paths: dict[int, ReconstructionOutput]
-    ) -> dict[int, ReconstructionOutput]:
-        """Return the paths whose saddle is close to that of ``path``."""
-        return {
-            j: other
-            for j, other in paths.items()
-            if self.fcc.gap(path.saddle_positions, other.saddle_positions) <= CLOSE_A
-        }
+        copies = {}
+        for idx, (entry, _) in judged.items():
+            if idx not in paths or not groups[idx].whole:
+                continue
+            verified = [i for i in groups[idx].rows if i not in out and i not in judged]
+            kept = self._kept(active, groups[idx], out, judged)
+            if kept == idx:
+                self._adopt(active, idx, paths[idx])
+                entry["outcome"] = "own_exit"
+            elif len(verified) < 2 or self.unique_all:
+                copies[idx] = kept
+                entry["outcome"] = "copy"
+        return copies
 
     def _landing(
         self, report: dict[str, Any], before: np.ndarray
@@ -998,43 +1200,42 @@ class CuPairRun:
         return path
 
     def _place_again(
-        self,
-        active: ActiveEventTable,
-        idx: int,
-        before: np.ndarray,
-        reconstruct: Callable,
-    ) -> ReconstructionOutput | None:
+        self, active: ActiveEventTable, idx: int
+    ) -> tuple[ReconstructionOutput | None, dict[str, Any]]:
         """Refine a failed row further and reconstruct it from the new saddle.
 
         The row changes only if that gives a path of this minimum, from a saddle
-        that is still the row's own.
+        that is still the row's own. Return the path and the evidence.
         """
-        assert self._refine is not None
-        if idx in self._tight:
-            return None
-        self._tight[idx] = None
+        assert self._refine is not None and self._reconstruct is not None
         (found,) = self._refine(active, [idx])
-        rows = active.table
-        listed = float(rows.at[idx, "energy_barrier"])
-        if found is None or abs(float(found[1]) - listed) > MERGE_EV:
-            return None
-        saddle, barrier = found[0], float(found[1])
+        self._tight[idx] = "a further refinement gave no path"
+        if found is None:
+            return None, dict(retry="no saddle")
+        rows, saddle, barrier = active.table, found[0], float(found[1])
         atoms = np.asarray(rows.at[idx, "neighbors"], dtype=int)
-        shift = self.fcc.wrap(saddle[atoms] - rows.at[idx, "saddle_positions"])
-        moved = float(np.linalg.norm(shift, axis=1).max())
+        moved = self.fcc.gap(saddle[atoms], rows.at[idx, "saddle_positions"])
+        evidence: dict[str, Any] = dict(retry="no path", rotation=None, moved_A=moved, moved_limit_A=MOVED_A, refined_barrier_eV=barrier)  # fmt: skip
+        if abs(barrier - float(rows.at[idx, "energy_barrier"])) > MERGE_EV:
+            return None, evidence | dict(retry="another barrier")
         trial = self._trial(active, idx, saddle, barrier)
-        path, _ = self._path(trial, idx, before, reconstruct)
+        path, _ = self._path(trial, idx, self._before, self._reconstruct)
         if path is None:
-            path = self._landing(trial.table.at[idx, "failed"], before)
-        if path is None or moved > self._reach(path):
-            return None
+            path = self._landing(trial.table.at[idx, "failed"], self._before)
+        if path is None:
+            return None, evidence
+        if self._turn(path) is not None:
+            evidence |= dict(rotation=self._turn(path), moved_limit_A=CLOSE_A)
+        if moved > evidence["moved_limit_A"]:
+            return None, evidence | dict(retry="another saddle")
         old = self._label(rows.loc[idx])
         self._place(rows, idx, saddle, barrier)
         for column in ("checked", "failed"):
             rows.at[idx, column] = trial.table.at[idx, column]
         self._note_rate(old, self._label(rows.loc[idx]))
-        self._tight[idx] = Tight(saddle, barrier, moved, path)
-        return path
+        path = replace(path, saddle_positions=saddle)
+        self._tight[idx] = Tight(barrier, moved, path)
+        return path, evidence | dict(retry="same saddle")
 
     @staticmethod
     def _adopt(active: ActiveEventTable, idx: int, path: ReconstructionOutput) -> None:
@@ -1088,45 +1289,35 @@ class CuPairRun:
             stream.write(json.dumps(evidence, allow_nan=False) + "\n")
 
     def _filter_all(
-        self, active: ActiveEventTable, before: np.ndarray, reconstruct: Callable
-    ) -> None:
-        """Keep one row of each set of valid copies, at any separation and atom.
+        self,
+        active: ActiveEventTable,
+        groups: dict[int, Group],
+        judged: Collection[int],
+        gone: set[int],
+    ) -> tuple[dict[int, int], list[str]]:
+        """Keep one row of each whole group, at any separation and atom.
 
-        A set in which some pair is not a copy is left whole and flagged. Without
-        ``cu_unique_all`` every set is.
+        Without ``cu_unique_all`` the group is left as it is and flagged. Return each
+        copy with its kept row, and the groups that were left.
         """
-        paths, _ = self._verify(active, before, reconstruct)
-        self._tighten_close(active, paths)
-        copies, refused = [], []
-        left = sorted(paths, key=lambda i: self._rank(active, i))
-        while left:
-            members = [left.pop(0)]
-            for i in members:  # grows while linked rows are found
-                linked = [
-                    j
-                    for j in left
-                    if self._compare(active, paths, i, j)[0] is not False
-                ]
-                members += linked
-                left = [j for j in left if j not in linked]
-            if len(members) == 1:
+        rows = active.table
+        copies: dict[int, int] = {}
+        refused = []
+        for group in {g.rows[0]: g for g in groups.values() if g.whole}.values():
+            left = [
+                i
+                for i in group.rows
+                if i not in gone
+                and isinstance(rows.at[i, "checked"], ReconstructionOutput)
+            ]
+            if len(left) < 2:
                 continue
-            whole = all(
-                self._compare(active, paths, i, j)[0] is True
-                for n, i in enumerate(members)
-                for j in members[:n]
-            )
-            if not whole:
-                refused.append(f"rows {sorted(members)} are only partly copies")
-            elif self.unique_all:
-                kept = members[0]
-                copies += [
-                    (i, kept, self._compare(active, paths, i, kept)[1])
-                    for i in members[1:]
-                ]
+            if self.unique_all:
+                kept = self._kept(active, group, gone, judged)
+                copies |= {i: kept for i in left if i != kept}
             else:
-                refused.append(f"rows {sorted(members)} are copies of one path")
-        self._drop(active, "all", copies, refused)
+                refused.append(f"{len(left)} rows are copies of one path")
+        return copies, refused
 
     def inspect(
         self,
@@ -1436,7 +1627,7 @@ class CuPairRun:
         The draw was made from the whole list, so its two random numbers and that
         total are kept with the row. No time passes for it.
         """
-        row, report = active.table.loc[idx], self._report(error)
+        row, report = active.table.loc[idx], self._describe(error)
         entry = self._label(row) | dict(
             index=int(idx),
             refined=str(row["refined"]),

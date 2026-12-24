@@ -51,7 +51,7 @@
   </details>
 - **`cu_unique_fast`** : `bool`, default = `False`
   <details><summary>Description</summary>
-  With cu_check_paths, reduce the overfull list of a pair at least 18 Angstroms apart to its eight translations, and settle each failed placement before the draw: one that repeats a single verified path is removed, and one that reaches another minimum keeps the end it reached.
+  With cu_check_paths, reduce the overfull list of a pair at least 18 Angstroms apart to its eight translations, and settle each failed placement before the draw: one that repeats a verified path is removed, and one that reaches another minimum keeps the end it reached.
   </details>
 - **`cu_unique_all`** : `bool`, default = `False`
   <details><summary>Description</summary>
