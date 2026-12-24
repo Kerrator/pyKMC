@@ -88,6 +88,7 @@ REVIEW = (
 SAME_EV, SAME_A = 0.001, 0.01
 MERGE_EV, CLOSE_A, MOVED_A, RETURN_A = 0.005, 0.4, 0.1, 0.05
 FAST_EV, ROTATION_EV = 0.16, 0.35
+ROTATIONS = ("+x", "-x", "+y", "-y", "+z", "-z")
 PEAKS = (
     "peak_unplaced_rate_fraction",
     "peak_unrefined_rate_fraction",
@@ -163,6 +164,15 @@ def audit_step(step, index, elapsed, run):
     return elapsed
 
 
+def moved_limit(rotation):
+    """Return how far a further refinement may move a saddle: more for a turn."""
+    if rotation is None:
+        return MOVED_A
+    if rotation not in ROTATIONS:
+        raise ValueError(f"unknown on-site rotation: {rotation!r}")
+    return CLOSE_A
+
+
 def distance(path, name, limit):
     if number(path[name], name) > limit:
         raise ValueError(f"a removed path is not a copy: {name}")
@@ -189,7 +199,7 @@ def check_copy(path):
     # Only the flat saddle of an on-site rotation may move farther than 0.1 A
     if path["rotation"] != path["kept_rotation"]:
         raise ValueError("a removed path is another rotation")
-    limit = MOVED_A if path["rotation"] is None else CLOSE_A
+    limit = moved_limit(path["rotation"])
     distance(path, "moved_A", limit)
     distance(path, "kept_moved_A", limit)
     if max(abs(a - b) for a, b in zip(listed, refined, strict=True)) > MERGE_EV:
@@ -211,7 +221,7 @@ def check_merged(path):
         kept = path.get("kept_listed_barrier_eV", path["kept_barrier_eV"])
         barriers = sorted((path["barrier_eV"], kept))
         if (
-            not path["rotation"]
+            path["rotation"] not in ROTATIONS
             or path["rotation"] != path["kept_rotation"]
             or barriers[1] - barriers[0] > MERGE_EV
             or not FAST_EV <= barriers[0] <= barriers[1] < ROTATION_EV
@@ -224,8 +234,7 @@ def check_merged(path):
 def check_settled(entry):
     """Check that a failed placement was not settled from another saddle."""
     if entry.get("refined_again") and entry["outcome"] != "unresolved":
-        limit = MOVED_A if entry["rotation"] is None else CLOSE_A
-        if number(entry["moved_A"], "moved_A") > limit:
+        if number(entry["moved_A"], "moved_A") > moved_limit(entry["rotation"]):
             raise ValueError("a failed placement was settled from another saddle")
         if abs(entry["refined_barrier_eV"] - entry["barrier_eV"]) > MERGE_EV:
             raise ValueError("a failed placement was settled over another barrier")

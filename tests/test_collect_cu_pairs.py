@@ -245,6 +245,10 @@ def test_a_removed_path_must_be_a_copy_of_a_kept_one(tmp_path):
     removed["moved_A"] = 0.25
     removed.update(rotation="+y", kept_rotation="+y")
     assert collector.read_run(write(tmp_path / "run", run, step))
+    for name in ("", "translation", "y"):
+        removed.update(rotation=name, kept_rotation=name)
+        with pytest.raises(ValueError, match="unknown on-site rotation"):
+            collector.read_run(write(tmp_path / "run", run, step))
     del removed["rotation"]
     with pytest.raises(ValueError, match="rotation"):
         collector.read_run(write(tmp_path / "run", run, step))
@@ -266,6 +270,9 @@ def test_a_failed_placement_is_settled_only_from_its_own_saddle(tmp_path):
         entry[key] = old
     entry.update(moved_A=0.25, rotation="-z")
     assert collector.read_run(write(tmp_path / "run", run, step))
+    entry["rotation"] = ""
+    with pytest.raises(ValueError, match="unknown on-site rotation"):
+        collector.read_run(write(tmp_path / "run", run, step))
 
 
 def test_a_row_the_engine_dropped_needs_evidence_too(tmp_path):
