@@ -42,7 +42,8 @@ labels.
 | `cu_check_paths` | All below 0.16 eV. Of the others, the refined ones that are not among the slowest rows of the list. Those are taken in increasing rate order, refined or not, up to a cumulative share of `1 - refine_thr` of its rate | Each is reconstructed from its saddle and has to start at the current minimum. A distant pair must have all eight translations, each once |
 | `cu_check_rotations` | 0.16 to 0.35 eV, distant pairs | All four signed on-site rotations |
 
-On this page, a range of 0.16 to 0.35 eV includes 0.16 eV and leaves out 0.35 eV.
+On this page, a range of 0.16 to 0.35 eV includes 0.16 eV and leaves out 0.35 eV. A candidate is called refined if it is
+marked `T`, and unrefined if it is marked `F`, also if a [later check](#files) refined it.
 
 Two candidates are the same path if all atoms of the cell agree within 0.01 Å at the start, at the
 saddle and at the product, and their barriers within 1 meV. Every check for copies below uses this one
@@ -98,7 +99,7 @@ was found.
 A candidate fails if the relaxations from its saddle miss the current minimum or the end that its event
 predicts, or give a position or an energy that is not finite. Its rate would still shorten the wait, even if another candidate is drawn. With `cu_unique_fast`, where the
 relaxations went decides, and `audit.settled` reports the outcome. The rules for [repeated paths](#repeated-paths)
-that run after this do not change it. This covers the failures met while the list that is left was settled. Rows with the same event number, atom and barrier share one entry. A failed row that the engine had dropped
+that run after this do not change it. This covers the failures met while the list that is left was settled. Rows that had the same event number, atom and barrier before they were judged share one entry. A failed row that the engine had dropped
 and that stays out is in `audit.merged` instead (see [Repeated paths](#repeated-paths)). A row that first fails in the later checks, or once it is
 drawn, is not settled.
 
@@ -127,8 +128,10 @@ others, a group that agrees only in part flags it too.
 That one more refinement (`refined_again`) counts only if it is still the saddle that was installed. No
 atom of the whole cell may be more than 0.1 Å from it, by minimum images, and the barrier may change by
 5 meV at most. The limit is 0.4 Å if the event predicts an on-site rotation and the new path makes the
-same one (`rotation`). `retry` records the outcome, and if a saddle was found, `moved_A`, `moved_limit_A` and
-`refined_barrier_eV` do too. `retry_error` and `retry_message` say why the reconstruction from the new saddle failed.
+same one (`rotation`). If it also gives a path from the current minimum to another one, the row takes the new barrier
+and its rate (`rerated` in `audit.filters`). `retry` records the outcome, and if a saddle was found, `moved_A`,
+`moved_limit_A` and `refined_barrier_eV` do too. `retry_error` and `retry_message` say why the reconstruction from the
+new saddle failed.
 
 **A rotation can fail at the next site.** The top of an on-site rotation is a flat ridge that runs on to
 the neighbouring site. The energy changes by about 1 meV over 0.3 Å, so a refinement can stop anywhere on it.
@@ -286,11 +289,12 @@ was more than one. It does not show that every valid set was tried.
 The report of kind `choices` in `audit.filters` then gives the reason in its field `refused`. `audit.choices`
 can be empty in that case. For a held step, `audit` is under `held_step` in `cu_pair.json`.
 
-Rows with the same event number, atom and barrier have a `tied_rank` in `restored`, `choices`, `merged` and
-`removed` (`kept_tied_rank` for a kept row). It counts them from 0, added copies last, in an order set by their
-positions, not by the order of the table. It tells these rows apart in those four lists and is no ranking by
-distance. The candidates of the draw, `doubts`, `settled` and the `near_` labels do not have it. So it cannot say which
-of several candidates with one label is meant.
+Rows that share a label (event number, atom, barrier and rate) before failed placements are settled get a `tied_rank`. It
+is given in `restored`, `choices`, `merged` and `removed` (`kept_tied_rank` for a kept row). It counts these rows from 0,
+added copies last, in an order set by their positions, not by the order of the table, and is no ranking by distance. A
+row keeps its rank, or stays without one, when its barrier changes. So two labels that become equal later may have no
+ranks, or equal ones, and then the ranks do not tell them apart. The candidates of the draw, `doubts`, `settled`,
+`rerated` and the `near_` labels have no rank. So it cannot say which of several candidates with one label is meant.
 
 Any other refined row that the engine dropped returns to the list (`audit.restored`) and is judged with it. A
 comparison that cannot be settled then flags the list. `placements.left_out` gives the engine's own reason for each
@@ -307,7 +311,7 @@ and the distances. A common destination alone never makes two rows copies.
 | `first_…` of the three | The same before the further refinement, if there was one |
 | `moved_A`, `kept_moved_A` | How far that refinement moved each saddle. The limit is 0.4 Å for a rotation, else 0.1 Å |
 | `rotation`, `kept_rotation` | Signed on-site rotation of each path, or empty. Only given after a further refinement |
-| `refined_barrier_eV`, `kept_refined_barrier_eV`, `kept_listed_barrier_eV` | Barriers after it, and the listed one of a kept row that was rerated |
+| `refined_barrier_eV`, `kept_refined_barrier_eV`, `kept_listed_barrier_eV` | Barriers after it, and the one that a kept row had before a comparison rerated it |
 | `group_rows`, `group_…` | Number of rows in the group, and the largest distances and barrier difference of any pair |
 
 **Rotations have close saddles.** The energy is nearly flat across the top of an on-site rotation.
@@ -336,9 +340,9 @@ rates that were not placed or not refined.
 |---|---|
 | `failed` | Placements without a candidate, because the match to the site or the refinement failed: event, atom, number of copies, stored barrier and rate, reason |
 | `left_out` | Added symmetry copies dropped by the engine's check, and stored placements they replaced. The refined ones are [compared again](#repeated-paths), and one can return to the list (`audit.restored`) |
-| `refine_cut_ps_inv` | Rate under which no event was refined |
+| `refine_cut_ps_inv` | Stored rate under which the ordinary refinement pass refined no event |
 | `unplaced_rate_ps_inv` | Stored rate of the added copies under that cut. They are missing from the draw |
-| `unrefined_rate_ps_inv` | Summed rate of the unrefined candidates in the list before the first draw. They are in that draw at their stored barrier |
+| `unrefined_rate_ps_inv` | Summed rate of the candidates marked `F`, as they stand before the first draw. A [later check](#files) can have changed the barrier and rate of one |
 
 These values are from before the first draw of the step. After a rejection they are not computed again.
 
@@ -393,8 +397,9 @@ The run writes these. The collector reads the first two.
 | `cu_pair_held.npz` | The minimum of a held step, the known frames of the candidates of its list that failed (`row<n>_…`), and those of drawn candidates that failed and left the list (`rejected<n>_…`). Rows that are in doubt for another reason have no frames here |
 | `cu_pair_transition.npz` | The cell before the last event, at its saddle and after it. Written when an accepted step fills every site, even if the environment test then disagrees and the outcome is `ambiguous` |
 
-Indices start at zero. `refined` is `T` for a candidate refined at its atom in this step, and `F` for one
-that takes the barrier of its stored event.
+Indices start at zero. `refined` is `T` for a candidate that the ordinary refinement pass refined at its atom in this
+step, and `F` for one under the rate cut. A row marked `F` starts with the barrier of its stored event. A later check of
+the Cu paths can refine it and change its barrier and rate without changing the `F`.
 
 `rejected` holds each candidate that was drawn and then failed its reconstruction: the row, its index in
 the list it was drawn from, the reason, the two random numbers of that draw and the total rate it was
@@ -411,7 +416,7 @@ workers differ.
 - **Recombination distance:** from the ideal vacancy site to the midpoint of the two atoms that
   share a site, before the last event.
 - **Saddle distance:** from the vacancy site to the interstitial atom that fills it, at the refined
-  saddle. It is empty if a chain of atoms fills the vacancy or if the saddle was not refined.
+  saddle. It is empty if a chain of atoms fills the vacancy or if the event is marked `F`.
 
 Both are recorded when an accepted step fills every site, whatever the environment test then finds. So they do not
 show by themselves that the pair recombined. Only the outcome `recombined` does.
@@ -506,12 +511,12 @@ rejection, the peaks take rates from before the first draw and the total of the 
 | `rejected_placements` | Drawn candidates that failed |
 | `failed_placements` | Placements without a candidate (`placements.failed`), counted per copy |
 | `removed_paths` | Rows removed as copies or as `elsewhere` (`audit.filters`) |
-| `settled_placements` | Entries of `audit.settled`: failed rows that were judged, those with the same event number, atom and barrier once |
+| `settled_placements` | Entries of `audit.settled`: failed rows that were judged, those that had the same event number, atom and barrier before that once |
 | `restored_paths`, `merged_paths` | Refined rows the engine dropped that returned, and that stayed out |
 | `peak_unplaced_rate_fraction`, `peak_unrefined_rate_fraction` | Largest share in a step of the two rates of `placements` |
 | `peak_warned_rate_fraction` | The same for the rates of the warnings |
 | `peak_close_saddle_rate_fraction`, `peak_merged_rate_fraction` | The same for the rows in `audit.close_saddles`, and for the rotations in `audit.merged`. Neither covers every [repeated turn](#repeated-paths) |
-| `saddle_refined`, `saddle_distance_A` | If an accepted step filled every site: whether its saddle was refined (`T` or `F`), and the [saddle distance](#files) if there is one. Otherwise both are blank, also if the last event was refined |
+| `saddle_refined`, `saddle_distance_A` | If an accepted step filled every site: the `refined` marker of its event (`T` or `F`), and the [saddle distance](#files) if there is one. Otherwise both are blank, whatever the marker of the last event |
 | `initial_sha256` | Digest of the start |
 
 **Code and settings,** in `all_runs.csv` and `summary.csv`

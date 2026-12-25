@@ -119,7 +119,7 @@ python scripts/prepare_cu_pair.py runs/500K-001 --initial start.xyz \
 - `--sessions` is the number of workers, one less than the ranks. Keep it fixed within a set.
 - **Prepare every input again with this script.** Do not reuse old inputs, catalogues or
   `refine_thr` values. `refine_thr` is now a share of the summed rate: at most 0.01 % of the
-  rate of the list before the first draw of a step may be left at stored barriers or, for added copies, not placed. It
+  rate of the list before the first draw of a step may be left unrefined (`F`) or, for added copies, not placed. It
   cannot count exits that were never found or whose placement failed.
 
 **A run stops as `unresolved` if its list of exits is in doubt, or if the drawn exit fails.** No time

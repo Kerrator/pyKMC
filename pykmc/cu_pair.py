@@ -356,7 +356,7 @@ class CuPairRun:
         self.restored: list[dict[str, Any]] = []
         # The place of each row in an order that does not depend on the table's
         self._ranks: dict[int, int] = {}
-        # And that among the rows that the record would name alike
+        # And that among the rows with the same label before any is settled
         self._tied: dict[int, int] = {}
         self._returned: frozenset[int] = frozenset()
         self._rounds: list[Choice] = []
@@ -429,7 +429,7 @@ class CuPairRun:
     def note_placements(
         self, refinement: Refinement, subset: pd.DataFrame, active: ActiveEventTable
     ) -> None:
-        """Record which placements gave no candidate, and the rate that was not refined.
+        """Record which placements gave no candidate, and the rates under the cut.
 
         This is before the first draw of a step. A failure is an event that does not
         apply at the site, or a lost exit. The record cannot tell them apart.
@@ -459,7 +459,7 @@ class CuPairRun:
         """Return the rate under the cut that the draw misses, and that it holds.
 
         The first is the stored rate of the added copies that were not placed. The
-        second is summed over the unrefined rows of the list as it stands.
+        second is summed over the rows marked ``F``, at the rates they have now.
         """
         _, everything = refinement.get_total_refinements_todo(subset)
         native = [
@@ -552,7 +552,7 @@ class CuPairRun:
     ) -> list[int]:
         """Return the refined rows whose path has to be verified before the draw.
 
-        This skips unrefined rows and, apart from that, the slowest rows of any kind,
+        This skips rows marked ``F`` and, apart from that, the slowest rows of any kind,
         up to a cumulative share of ``1 - refine_thr``. Only these have that limit.
         The rows in ``out`` take no part. The rates are the list's, or ``rates``.
         """
@@ -1127,10 +1127,10 @@ class CuPairRun:
     def _take_back(self, active: ActiveEventTable) -> int:
         """Append the rows that the engine's own duplicate checks dropped.
 
-        Those checks accept 0.4 A and, at one atom, 0.1 eV. Every refined row they
-        dropped is reconstructed, whatever its rate, because the total it is weighed
-        against is not final yet. It is compared again if it leads to another minimum.
-        They are sorted by content, not in the order of dropping. Return the first label.
+        Those checks accept ``matching_score_thr`` (0.4 A in a prepared input) and, at
+        one atom, 0.1 eV. Every refined row they dropped is reconstructed, whatever its
+        rate, as the total is not final yet. It is compared again if it leads to another
+        minimum. They are sorted by content, not as dropped. Return the first label.
         """
         dropped, active.dropped = active.dropped, None
         first = len(active.table)
@@ -1423,7 +1423,7 @@ class CuPairRun:
         }
 
     def _tie(self, idx: int, prefix: str = "") -> dict[str, int]:
-        """Tell a row from those with the same name, by its place among them."""
+        """Give a row's place among those with its label before any was settled."""
         if idx not in self._tied:
             return {}
         return {f"{prefix}tied_rank": self._tied[idx]}
@@ -1991,10 +1991,10 @@ class CuPairRun:
         environments: int,
         reconstruct: Callable,
     ) -> None:
-        """Judge the list before the first draw of a step. No row or rate changes.
+        """Judge the list before a step's first draw. Save paths and failures in its rows.
 
-        A far pair must have eight different translations. A repeated direction
-        alone does not show a repeated saddle. With ``cu_hold`` a flagged list is held.
+        No row is added or removed and no rate changes. A far pair must have eight
+        different translations. A repeated direction alone does not show a repeated saddle.
         """
         distant = self._is_distant(environments)
         rows = active.table
