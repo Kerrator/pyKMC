@@ -80,7 +80,8 @@ Once per machine, check both drivers:
 python examples/Cu_FP/check_stack.py
 ```
 
-It compares the Python files of the imported pyKMC with this checkout, looks for the native features that `fire/artn` and
+It checks that the imported pyKMC has every Python file of this checkout's `pykmc/`, unchanged. Extra files in the
+imported pyKMC are ignored. It also looks for the native features that `fire/artn` and
 `next_displ` need, and prints the digests of the loaded libraries and of their Python wrappers. It must end with `All checks passed.` It runs
 no force call. The next step does.
 
@@ -173,7 +174,7 @@ run serves every temperature, because the prefactor is constant and the barrier 
 | `--skin` | 0.5 | Neighbour skin in Å. `default` keeps LAMMPS's own 2.0 Å. Use one value for a whole set |
 | `--refine-attempts` | 5 | Tries per refinement. Fewer has not been checked with `fire/artn` |
 | `--refine-all` | off | Reference run that tries to refine every placement, added copies included. Compare the candidates of its first step with those of a normal run from the same start |
-| `--unique-all` | on | Removes verified copies of one path at every separation, if every pair of their group agrees. With `--no-unique-all` a list with such copies is flagged, except for those left out when the exits below 0.16 eV of a distant pair are reduced to its eight translations. A flag stops the run unless `--no-hold` is set |
+| `--unique-all` | on | Removes verified copies of one path at every separation, if every pair of their group agrees. With `--no-unique-all` a list is flagged if two or more verified rows of such a group are left after the other rules, one of which reduces the exits below 0.16 eV of a distant pair to its eight translations. A flag stops the run unless `--no-hold` is set |
 | `--no-hold` | off | For tests: draw from a list in doubt, and flag it |
 
 ## 4. Collect and report

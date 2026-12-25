@@ -1339,7 +1339,7 @@ class CuPairRun:
         out: Collection[int],
         judged: Collection[int],
     ) -> int:
-        """Choose which row left stands for a group: a verified one first, then by rank."""
+        """Choose which row left stands for a group: by rank, but any in ``judged`` last."""
         left = [i for i in group.rows if i not in out]
         return min(left, key=lambda i: (i in judged, self._ranks[i]))
 
@@ -1808,15 +1808,15 @@ class CuPairRun:
         A placement fails if the relaxations from its saddle miss the current minimum or
         the end that its event predicts. Where they went decides:
 
-        - Every pair of its group is a copy: it leaves (if two or more verified rows are
-          still listed, only with ``cu_unique_all``). One stays, as an exit, if none is.
+        - Every pair of its group is a copy: it leaves, but with two or more verified rows
+          listed only if ``cu_unique_all`` is on. One stays, as an exit, if none is.
         - No other row is linked to it, and it links the current minimum to another
           one: it is an exit of its own, and keeps the end that was measured.
         - It went nowhere known: it is refined once more from its own saddle. If that
           also misses the current minimum, `_find_elsewhere` looks where it belongs.
 
-        Anything else stays as it is, and `inspect` judges it. No catalogue event is
-        purged, because one failed placement does not show that its event is wrong.
+        Anything else goes to the later filters, which can keep or remove a row with a valid
+        path, and to `inspect`. No event is purged for one failed placement.
         Return each copy with its kept row, and the exits of their own.
         """
         copies: dict[int, int] = {}
