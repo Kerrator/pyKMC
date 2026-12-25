@@ -598,7 +598,7 @@ class CuPairRun:
 
         Several sets of dropped rows can be valid to return, because a row may stand
         for two others that do not stand for each other. The first set with a flagged
-        list is left, else the one that the lowest event numbers give. Past
+        list is left, else the one found first, with the rows by rank. Past
         ``MOST_CHOICES`` or ``MOST_ORDERS`` that one is left and flagged.
         """
         self.filters, self.settled, self.merged, self.restored = [], [], [], []
@@ -1533,11 +1533,11 @@ class CuPairRun:
         gone: set[int],
         own: set[int],
     ) -> tuple[dict[int, int], str | None]:
-        """Reduce an overfull far list to its eight translations.
+        """Try to reduce an overfull far list to eight translations.
 
-        All rows under 0.16 eV have to be refined, valid and classified, and all
-        eight directions present. Within a direction every pair must be a copy.
-        Return each copy with its kept row, or the reason to remove none.
+        All rows under 0.16 eV have to be refined and valid, with one whole group for each
+        of the eight directions. The row kept by rank can be slower. `inspect` flags a
+        direction lost so. Return each copy with its kept row, or why none is removed.
         """
         rows = active.table
         fast = [int(i) for i in rows.index[rows.energy_barrier < FAST_EV] if i not in gone]  # fmt: skip

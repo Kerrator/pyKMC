@@ -265,7 +265,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--unique-fast",
         action=flag,
         default=True,
-        help="judge failed placements, thin overfull lists of a distant pair (on)",
+        help="judge failed placements, try to thin an overfull distant list (on)",
     )
     add(
         "--unique-all",

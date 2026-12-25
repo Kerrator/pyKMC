@@ -111,9 +111,10 @@ drawn, is not settled.
 
 **An `unresolved` row can have a valid path.** If two or more verified rows of its group are still listed and
 `cu_unique_all` is off, a failed row does not leave as a `copy`. Its outcome is then `unresolved`, even if the one more
-refinement gave it a valid path, that is one that passes its reconstruction. The reduction of a distant pair to its
-eight translations (`cu_unique_fast`, see [Repeated paths](#repeated-paths)) then treats this row like a verified one.
-It can keep or remove it, and the list can end without a flag. If that reduction removes nothing, the list is flagged.
+refinement gave it a valid path, that is one that passes its reconstruction. The filter that tries to reduce a distant
+pair to eight translations (`cu_unique_fast`, see [Repeated paths](#repeated-paths)) then treats this row like a
+verified one. It can keep or remove it, and the list can end without a flag. If that filter removes nothing, the list
+is flagged.
 `audit.filters` names the removed rows, and `audit.flagged` says whether the list was flagged.
 
 **A slow failed row can still count.** The slowest rows, which together carry at most `1 - refine_thr` of the
@@ -190,22 +191,30 @@ with the frames that are available. It does not hold every failed path (see [Fil
 
 Two catalogue events can describe one path. If both rows stay in the draw, that path counts twice
 and the wait is too short. Rows are copies if they agree as above and their barriers differ by at
-most 1 meV. Of the listed rows, a verified one is kept before a failed one. Among equals the lowest event number, then atom,
-decides, whatever the rate. The reduction to eight translations goes by event number and atom alone, so it can keep a
-row that failed at first and then got a [valid path](#failed-placements-in-the-list) before a verified one.
+most 1 meV. Of the listed rows, a verified one is kept before a failed one, except by the distant filter
+(`cu_unique_fast` in the table below). Among equals the rank decides, which is set before failed placements are
+settled. It starts with the lowest event number, then the lowest atom. In a tie a row that is no added copy comes
+first, then the lower barrier, then an order of the stored geometry. The distant filter goes by this rank alone, so it
+can keep a row that failed at first and then got a [valid path](#failed-placements-in-the-list) before a verified one.
 
 | Key | Case | Rule |
 |---|---|---|
-| `cu_unique_fast` | Distant pair, more than eight rows under 0.16 eV | Every one of these rows must be refined, valid (an `own_exit` counts, and so does a failed row that then got a valid path) and a translation, all eight directions present, and every pair within a direction a copy. Otherwise this rule removes nothing and flags the list |
+| `cu_unique_fast` | Distant pair, more than eight rows under 0.16 eV | Every one of these rows must be refined, valid (an `own_exit` counts, and so does a failed row that then got a valid path) and a translation, all eight directions present, and the rows of each direction in one group in which every pair is a copy. Otherwise this rule removes nothing and flags the list |
 | `cu_unique_all` | Any state, all paths selected for comparison | One row is kept of each group in which every pair is a copy. Without this key, such a group flags the list if two or more verified rows of it are left after the other rules |
+
+**The distant filter can leave fewer than eight directions below 0.16 eV.** For each direction it keeps the first row by
+rank that is left of the whole group, and removes the other ones below 0.16 eV. A group can span that limit. If the kept
+row is at or above 0.16 eV, or gets such a barrier from a further refinement, the direction can disappear from the rows
+below the limit. The other rules that remove copies can have the same effect. The
+[final direction check](#checks-of-each-step) of `cu_check_paths` flags the list of a distant pair if a direction is
+missing.
 
 `cu_unique_fast` also switches on all of [Failed placements in the list](#failed-placements-in-the-list), at
 any separation. A prepared input sets both keys. A grown catalogue often holds several events for one hop. The
 copies among them leave the list only if every pair of their group is a copy. If two or more verified rows of such a
-group are listed, that also needs `cu_unique_all`, except where `cu_unique_fast` reduces a distant pair to its eight
-translations. If at most one is listed, `cu_unique_fast` alone removes the failed copies from the list, at any
-separation, except the row that is kept. That is the verified one, or one of the failed ones if no verified row of the
-group is listed (`own_exit`).
+group are listed, that also needs `cu_unique_all`, except for the rows that the distant filter removes. If at most
+one is listed, `cu_unique_fast` alone removes the failed copies from the list, at any separation, except the row that
+is kept. That is the verified one, or one of the failed ones if no verified row of the group is listed (`own_exit`).
 
 Two copies of a hop can stop up to about 0.01 Å apart at the force limit of a refinement. Two rows are
 compared as follows:
@@ -256,7 +265,7 @@ from the new path of a kept row, the list is flagged.
 
 A row that returns can itself stand for other dropped rows. Two rows need not support each other, though both
 are supported by a third, so more than one set of rows can be valid to return. For the same listed and dropped
-rows, the set does not depend on the order of the table: rows are taken by event number, then atom. Which rows
+rows, the set does not depend on the order of the table: rows are taken by the rank described above. Which rows
 the engine lists and which it drops can depend on that order, and that can change the set and the rate.
 
 The other valid sets are then judged one after the other, until the first flagged list, either of the two limits

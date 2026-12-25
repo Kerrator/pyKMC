@@ -174,7 +174,7 @@ run serves every temperature, because the prefactor is constant and the barrier 
 | `--skin` | 0.5 | Neighbour skin in Å. `default` keeps LAMMPS's own 2.0 Å. Use one value for a whole set |
 | `--refine-attempts` | 5 | Tries per refinement. Fewer has not been checked with `fire/artn` |
 | `--refine-all` | off | Reference run that tries to refine every placement, added copies included. Compare the candidates of its first step with those of a normal run from the same start |
-| `--unique-all` | on | Removes verified copies of one path at every separation, if every pair of their group agrees. With `--no-unique-all` a list is flagged if two or more verified rows of such a group are left after the other rules, one of which reduces the exits below 0.16 eV of a distant pair to its eight translations. A flag stops the run unless `--no-hold` is set |
+| `--unique-all` | on | Removes verified copies of one path at every separation, if every pair of their group agrees. With `--no-unique-all` a list is flagged if two or more verified rows of such a group are left after the other rules. One of these tries to reduce the exits below 0.16 eV of a distant pair to eight translations, and the [final direction check](../../docs/cu_frenkel_pairs.md#checks-of-each-step) flags a direction that is then missing. A flag stops the run unless `--no-hold` is set |
 | `--no-hold` | off | For tests: draw from a list in doubt, and flag it |
 
 ## 4. Collect and report
