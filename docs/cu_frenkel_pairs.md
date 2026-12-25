@@ -97,8 +97,8 @@ was found.
 
 A candidate fails if the relaxations from its saddle miss the current minimum or the end that its event
 predicts, or give a position or an energy that is not finite. Its rate would still shorten the wait, even if another candidate is drawn. With `cu_unique_fast`, where the
-relaxations went decides, and `audit.settled` reports the outcome. This covers the failures met while the list is
-settled. Rows with the same event number, atom and barrier share one entry. A failed row that the engine had dropped
+relaxations went decides, and `audit.settled` reports the outcome. This covers the failures met while the list that
+is left was settled. Rows with the same event number, atom and barrier share one entry. A failed row that the engine had dropped
 and that stays out is in `audit.merged` instead (see [Repeated paths](#repeated-paths)). A row that first fails in the later checks, or once it is
 drawn, is not settled.
 
@@ -138,9 +138,10 @@ and `audit.filters` keeps it under `elsewhere`:
 | `kept_product_max_A` | If the event predicts a turn on the current site (`predicted_on_site`), its product is the one of the kept row, within 0.4 Å for the neighbour atoms of the event |
 | `far_product_max_A` | Otherwise the predicted product lies on the far side of the installed saddle, within 0.4 Å for the same atoms |
 
-The other distances in this table are the largest of any atom of the cell. Two more conditions have no field. Each of the three
-ends has to be a pair. And a relaxation toward the start with a third of the push has to end within 0.01 Å of the near
-side. Its own distance from the current minimum is not part of `clear_A`.
+The other distances in this table are the largest of any atom of the cell. Three more conditions are not in the table.
+Each of the three ends has to be a pair. A relaxation toward the start with a third of the push has to end within
+0.01 Å of the near side. Its own distance from the current minimum is not part of `clear_A`. And if the further
+refinement found a saddle, its barrier has to be within 5 meV of the listed one.
 
 A product at the next site stands for a rotation as follows. At the top of a rotation the split axis lies
 half way between the old and the new one, and the ridge follows it to the next site. The hop to that site,
@@ -173,8 +174,8 @@ no copies, for example with saddles more than 0.01 Å apart, both can stay. The 
 the draw.
 
 No catalogue event is purged for a failed placement, because it may hold at other atoms.
-`cu_pair_failures.jsonl` keeps the placements that were judged while the list was settled and those that failed once
-drawn, with the frames that are available. It does not hold every failed path (see [Files](#files)).
+`cu_pair_failures.jsonl` keeps the failed placements that `audit.settled` names and those that failed once drawn,
+with the frames that are available. It does not hold every failed path (see [Files](#files)).
 
 ## Repeated paths
 
@@ -189,11 +190,12 @@ decides, whatever the rate.
 | `cu_unique_all` | Any state, all paths selected for comparison | One row is kept of each group in which every pair is a copy. Without this key, such a group flags the list if two or more verified rows of it are left after the other rules |
 
 `cu_unique_fast` also switches on all of [Failed placements in the list](#failed-placements-in-the-list), at
-any separation. A prepared input sets both keys. A grown catalogue often holds several events for one hop. If
-two or more listed rows of such a group are verified, only `cu_unique_all` removes the copies, except where
-`cu_unique_fast` reduces a distant pair to its eight translations. In a group with at most one verified row in
-the list, `cu_unique_fast` alone removes the failed copies, at any separation, except the row that is kept. That is
-the verified one, or one of the failed ones if the list has no other (`own_exit`).
+any separation. A prepared input sets both keys. A grown catalogue often holds several events for one hop. The
+copies among them leave the list only if every pair of their group is a copy. If two or more verified rows of such a
+group are listed, that also needs `cu_unique_all`, except where `cu_unique_fast` reduces a distant pair to its eight
+translations. If at most one is listed, `cu_unique_fast` alone removes the failed copies from the list, at any
+separation, except the row that is kept. That is the verified one, or one of the failed ones if no verified row of the
+group is listed (`own_exit`).
 
 Two copies of a hop can stop up to about 0.01 Å apart at the force limit of a refinement. Two rows are
 compared as follows:
@@ -283,7 +285,7 @@ and the distances. A common destination alone never makes two rows copies.
 | `source_max_A`, `saddle_max_A`, `product_max_A` | Largest atom distance to the kept path, on the paths that were compared last |
 | `first_…` of the three | The same before the further refinement, if there was one |
 | `moved_A`, `kept_moved_A` | How far that refinement moved each saddle. The limit is 0.4 Å for a rotation, else 0.1 Å |
-| `rotation`, `kept_rotation` | Signed on-site rotation of each path, or empty |
+| `rotation`, `kept_rotation` | Signed on-site rotation of each path, or empty. Only given after a further refinement |
 | `refined_barrier_eV`, `kept_refined_barrier_eV`, `kept_listed_barrier_eV` | Barriers after it, and the listed one of a kept row that was rerated |
 | `group_rows`, `group_…` | Number of rows in the group, and the largest distances and barrier difference of any pair |
 
@@ -366,7 +368,7 @@ The run writes these. The collector reads the first two.
 |---|---|
 | `cu_pair.json` | Settings, digests, outcome, clock, last two holds and barriers, counts, the last geometry if an accepted step filled every site, and `held_step` if the run was held |
 | `cu_pair_steps.jsonl` | One line per accepted step: sites and axis of the pair before the event (no atom positions), hold in ps, every candidate of the accepted draw with its rate, the selected one, the two random numbers of the draw, `audit`, `rejected`, `placements`. After a rejection, `audit` with its row indices and `placements` still describe the list before the first draw |
-| `cu_pair_failures.jsonl` | One line per failed placement that was judged while the list was settled, or drawn. One that first fails in the later checks and is not drawn has no line. The start, saddle and landing are given as far as they are known, for the atoms that one of them moves by more than 0.02 Å. The landing or all three can be missing. If the list is settled again because more events were refined, a placement can have several lines |
+| `cu_pair_failures.jsonl` | One line per failed placement that was judged while the list was settled, or drawn. One that first fails in the later checks and is not drawn has no line. The start, saddle and landing are given as far as they are known, for the atoms that one of them moves by more than 0.02 Å. The landing or all three can be missing. If the list is settled again because more events were refined, a placement can have several lines. If [several sets of returning rows](#repeated-paths) were tried, one that was judged only for a set that was not left has no line |
 | `cu_pair_held.npz` | The minimum of a held step, the known frames of the candidates of its list that failed (`row<n>_…`), and those of drawn candidates that failed and left the list (`rejected<n>_…`). Rows that are in doubt for another reason have no frames here |
 | `cu_pair_transition.npz` | The cell before the last event, at its saddle and after it. Written when an accepted step fills every site, even if the environment test then disagrees and the outcome is `ambiguous` |
 

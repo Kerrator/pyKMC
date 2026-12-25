@@ -22,7 +22,7 @@ def digest(path: Path) -> str:
 
 
 def check_sources() -> None:
-    """Compare the imported pyKMC with the files of this checkout."""
+    """Compare the Python files of the imported pyKMC with this checkout."""
     import pykmc
 
     source, used = ROOT / "pykmc", Path(pykmc.__file__).resolve().parent

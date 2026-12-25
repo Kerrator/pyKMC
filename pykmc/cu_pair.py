@@ -72,7 +72,7 @@ class Tight(NamedTuple):
 class Group(NamedTuple):
     """Rows that comparisons link, with the answer and the evidence of every pair.
 
-    ``further`` says that the pairs were compared on the paths refined further.
+    ``further`` says that a pair, and in a whole group every pair, was refined further.
     """
 
     rows: list[int]
@@ -124,8 +124,8 @@ class Sides(NamedTuple):
     """Where the relaxations from a failed row's saddle end, if never at the start.
 
     ``source`` is the minimum on the side of the start, and ``ends`` those on the
-    other side of the installed saddle. The distances are over both saddles, the
-    installed one and its further refinement: the least of these from the current
+    other side of the installed saddle. The distances are over that saddle and the one
+    of its further refinement, if there is one: the least of these from the current
     minimum, and between the two sides. The shorter push is in neither. ``turns`` are the
     on-site rotations that the far sides stand for, with None for one not told.
     """
@@ -654,9 +654,9 @@ class CuPairRun:
         refine: Callable | None,
         relax: Callable | None,
     ) -> None:
-        """Keep these three for one settlement, each called once for the same input.
+        """Reuse the results of these three for equal input, until the list is rebuilt.
 
-        So the same paths are judged whichever rows return. A lower cut starts afresh.
+        Equal rows new in one batch are each refined, and the last result is reused.
         """
         paths: dict[tuple, Any] = {}
         saddles: dict[tuple, Any] = {}
@@ -937,8 +937,8 @@ class CuPairRun:
 
         - One relaxation toward the start, by the push of a reconstruction, and two to the
           other side end in pairs over 0.4 A from the current minimum, the two sides over
-          0.4 A apart. A third of that push ends within 0.01 A of the first. The same
-          holds for its further refinement, if that found a saddle.
+          0.4 A apart. A third of that push ends within 0.01 A of the first. If its further
+          refinement found a saddle, the same holds there and the barriers agree within 5 meV.
         - The near side of the installed saddle is the end of a verified row.
         - The far sides and the predicted product stand for one signed on-site rotation, told
           by `FCC.ridge_turn`. For the event's neighbours, that product is within 0.4 A of
@@ -1117,7 +1117,7 @@ class CuPairRun:
         return self.data["k0_ps_inv"] * float(np.exp(-barrier / kt))
 
     def _remove(self, active: ActiveEventTable, gone: list[int]) -> None:
-        """Remove rows, and keep what is known of the others under their new labels."""
+        """Remove rows, and keep the further refinements of the others by new label."""
         kept = [i for i in active.table.index if i not in gone]
         self._tight = {
             n: self._tight[i] for n, i in enumerate(kept) if i in self._tight
@@ -1535,7 +1535,7 @@ class CuPairRun:
     ) -> tuple[dict[int, int], str | None]:
         """Reduce an overfull far list to its eight translations.
 
-        All rows of the list have to be refined, valid and classified, and all
+        All rows under 0.16 eV have to be refined, valid and classified, and all
         eight directions present. Within a direction every pair must be a copy.
         Return each copy with its kept row, or the reason to remove none.
         """
@@ -1808,8 +1808,8 @@ class CuPairRun:
         A placement fails if the relaxations from its saddle miss the current minimum or
         the end that its event predicts. Where they went decides:
 
-        - Every pair of its group is a copy: it leaves (with two or more verified rows,
-          only with ``cu_unique_all``). One stays, as an exit, if no verified row is left.
+        - Every pair of its group is a copy: it leaves (if two or more verified rows are
+          still listed, only with ``cu_unique_all``). One stays, as an exit, if none is.
         - No other row is linked to it, and it links the current minimum to another
           one: it is an exit of its own, and keeps the end that was measured.
         - It went nowhere known: it is refined once more from its own saddle. If that
@@ -1852,8 +1852,8 @@ class CuPairRun:
         """Refine a failed row further and reconstruct it from the new saddle.
 
         The row changes only if that gives a path of this minimum, from a saddle
-        that is still the row's own: no atom of the cell may be farther from the
-        saddle that was installed than 0.1 A, or 0.4 A if the row's event and the
+        that is still the row's own: its barrier within 5 meV, and no atom of the cell
+        farther from the installed saddle than 0.1 A, or 0.4 A if the row's event and the
         new path make the same on-site rotation. Return the path and the evidence.
         """
         assert self._refine is not None and self._reconstruct is not None
@@ -1960,8 +1960,8 @@ class CuPairRun:
     ) -> tuple[dict[int, int], list[str]]:
         """Keep one row of each whole group, at any separation and atom.
 
-        Without ``cu_unique_all`` the group is left as it is and flagged. Return each
-        copy with its kept row, and the groups that were left.
+        Without ``cu_unique_all`` a group with two or more valid rows left is flagged.
+        Return each copy with its kept row, and the groups that were flagged.
         """
         rows = active.table
         copies: dict[int, int] = {}

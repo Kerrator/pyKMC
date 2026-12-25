@@ -80,7 +80,7 @@ Once per machine, check both drivers:
 python examples/Cu_FP/check_stack.py
 ```
 
-It compares the imported pyKMC with this checkout, looks for the native features that `fire/artn` and
+It compares the Python files of the imported pyKMC with this checkout, looks for the native features that `fire/artn` and
 `next_displ` need, and prints the digests of the loaded libraries and of their Python wrappers. It must end with `All checks passed.` It runs
 no force call. The next step does.
 
