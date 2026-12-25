@@ -108,25 +108,39 @@ list is still flagged after the first. A list that is not flagged is never chang
    must still be within `refined_energy_thr` of the stored one, and the list is checked again below. The force calls
    are per attempt of pARTn. With the default five attempts (`r_max_attempts`), one placement can use up to
    3,000, without the relaxation of the other atoms before the first.
-2. **A lost way back is refined from the saddle of the hop.** An atom that crosses the 9 Å shell changes the label
-   of the environment, so the stored reverse of the hop is no longer tried at its atom. The saddle and the minimum
-   before the hop are known from the step before, so they are used instead, under the usual limits of the
-   refinement. It is centred on the atom that moves most from the present minimum to that saddle, which can be another
-   one than in the hop. The result carries the number of the stored reverse. If the catalogue has none, nothing is
-   tried. If the path of that stored event, matched onto the present atoms around that centre, does not lead over the
-   saddle to the minimum before the hop, nothing is refined. Labels are not compared for this, because each of the
-   two events is labelled around its own centre. The refined path is then reconstructed by itself. It joins the list
-   only if its barrier, its saddle and its product, over the whole cell, are within the limits of `lost_return`. If
-   that no longer holds once the list is settled, it is taken out again and the list is built without it.
+2. **A lost way back is refined from the saddle of the hop.** An atom that crosses the 9 Å shell changes the label of
+   the environment, so the stored reverse of the hop is no longer tried at its atom. The step before executed the hop,
+   so its saddle and the minimum before it are known and are used instead, under the usual limits of the refinement.
+   If the hop was marked `F`, that saddle can be the one of its stored event, matched onto the atoms and not refined
+   there. The way back is refined and checked all the same. It is centred on the atom that moves most from the present
+   minimum to that saddle, which can be another one than in the hop. The result carries the number of the stored
+   reverse. If the catalogue has none, nothing is tried. If the path of that stored event, matched onto the present
+   atoms around that centre, does not lead over the saddle to the minimum before the hop, nothing is refined. Labels
+   are not compared for this. An event and its reverse that were stored together have swapped labels, but the reverse
+   can also be an older event, which was linked by its starting label, its barrier and its path, whatever its label at
+   the end. And the present label can have changed. The refined path is then reconstructed by itself. It joins the
+   list only if its barrier is finite and not negative, and its barrier, its saddle and its product, over the whole
+   cell, are within the limits of `lost_return`. If that no longer holds once the list is settled, it is taken out
+   again and the list is built without it.
 
 If either gives a candidate, the list is built, compared and judged again from the start by the same rules, with the same
-limits. If it is still flagged, it is held. The seeds of the second tries, and of every refinement that they cause later
-in the step, come from a stream of their own, so the random numbers of the draw stay the same.
+limits. If it is still flagged, it is held.
+
+A rotation that its second try found has to be an exit of its own in the settled list, by the path that a draw would
+execute. It is taken out again if its barrier is negative or not finite, if its path does not start at the current
+minimum, or if that path ends within 0.4 Å of it. If the way back of the last hop is still lost, it is also taken out
+if both its saddle and its product are within 0.4 Å of those of that way back. It can then be the lost exit, measured
+outside the limits of `lost_return`, and does not count as another one. The list is built and judged without it, and
+if it is flagged, the way back is still tried.
+
+The seeds of the second tries, and of every refinement that they cause later in the step, come from a stream of their
+own, so the random numbers of the draw stay the same.
 
 `audit.rescued` gives what was tried, by `kind`. A `retry` has the `placements` with their first reason, and `found`
-counts the candidates. The last reason of one that failed again is in `placements.failed`. A `way_back` has the event
-and the atom of the hop (`hop_reference`, `hop_atom`), the stored reverse and the atom it was centred on (`reference`,
-`atom`), `found`, and the `reason` if it was not found.
+counts the candidates that were not taken out again. Those that were are under `withdrawn`, each with the event, the
+atom, the symmetry of the event (`copy`) and the `reason`. The last reason of one that failed again or was taken out
+is in `placements.failed`. A `way_back` has the event and the atom of the hop (`hop_reference`, `hop_atom`), the
+stored reverse and the atom it was centred on (`reference`, `atom`), `found`, and the `reason` if it was not found.
 
 The limits of a second try depend on the input. `cu_pair.json` records those of a first try (`refine_evaluations`,
 `refine_norm_A`, `refine_atom_A`) and of a second one (`retry_evaluations`, `retry_norm_A`, `retry_atom_A`), and runs
@@ -383,7 +397,7 @@ rates that were not placed or not refined.
 
 | Field | Meaning |
 |---|---|
-| `failed` | Placements without a candidate, because the match to the site or the refinement failed: event, atom, number of copies, stored barrier and rate, reason, and which symmetry of the event (`copy`) if it was matched. A [second try](#second-tries-for-a-list-in-doubt) that fails replaces its entry |
+| `failed` | Placements without a candidate, because the match to the site or the refinement failed: event, atom, number of copies, stored barrier and rate, reason, and which symmetry of the event (`copy`) if it was matched. A [second try](#second-tries-for-a-list-in-doubt) that fails, or whose candidate is taken out again, replaces its entry |
 | `left_out` | Added symmetry copies dropped by the engine's check, and stored placements they replaced. The refined ones are [compared again](#repeated-paths), and one can return to the list (`audit.restored`) |
 | `refine_cut_ps_inv` | Stored rate under which the ordinary refinement pass refined no event |
 | `unplaced_rate_ps_inv` | Stored rate of the added copies under that cut. They are missing from the draw |
@@ -443,9 +457,11 @@ The run writes these. The collector reads the first two.
 | `cu_pair_held.npz` | The minimum of a held step, the known frames of the candidates of its list that failed (`row<n>_…`), and those of drawn candidates that failed and left the list (`rejected<n>_…`). Rows that are in doubt for another reason have no frames here |
 | `cu_pair_transition.npz` | The cell before the last event, at its saddle and after it. Written when an accepted step fills every site, even if the environment test then disagrees and the outcome is `ambiguous` |
 
-Indices start at zero. `refined` is `T` for a candidate that the ordinary refinement pass refined at its atom in this
-step, and `F` for one under the rate cut. A row marked `F` starts with the barrier of its stored event. A later check of
-the Cu paths can refine it and change its barrier and rate without changing the `F`.
+Indices start at zero. `refined` is `T` for a candidate that was refined in this step before the list was settled: by
+the ordinary refinement pass at its atom, by a [second try](#second-tries-for-a-list-in-doubt) of a failed rotation,
+or as the way back from the saddle of the last hop. It is `F` for one under the rate cut. A row marked `F` starts with
+the barrier of its stored event. A later check of the Cu paths can refine it and change its barrier and rate without
+changing the `F`.
 
 `rejected` holds each candidate that was drawn and then failed its reconstruction: the row, its index in
 the list it was drawn from, the reason, the two random numbers of that draw and the total rate it was

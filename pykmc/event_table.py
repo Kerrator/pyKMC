@@ -1083,6 +1083,8 @@ class ActiveEventTable:
             dfactive["added"] = True
         if event_refinement_output.rescued:
             dfactive["rescued"] = True
+        if event_refinement_output.retried is not None:
+            dfactive["retried"] = event_refinement_output.retried
         return dfactive
 
     def remove(self, ind: int | list[int]) -> None:

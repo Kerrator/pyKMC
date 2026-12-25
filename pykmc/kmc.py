@@ -1036,8 +1036,9 @@ class KMC:
         gets two more chances, one after the other, each only if it is still in doubt:
         rotations whose refinement failed are tried again, and a lost way back of the
         last hop is refined from the saddle of that hop. What they give joins the
-        list, which is then built and judged again by the same rules. A way back that
-        settling turned into another path is taken out again.
+        list, which is then built and judged again by the same rules. A candidate of a
+        second try that is no exit of its own in the settled list is taken out again,
+        and the list is built and judged without it before the other chance is used.
         """
         run, active = self.cu_pair, self.active_table
         assert run is not None and active is not None
@@ -1062,7 +1063,16 @@ class KMC:
             else:
                 run.note_placements(refinement, subset, active)
                 run.inspect(active, minimum, labels, reconstruct)
-                if run.drops_way_back(active, minimum, reconstruct):
+                refused = run.refused_retries(active, minimum, reconstruct)
+                if refused:
+                    refinement.withdraw(refused)
+                    for (atom, reference, _), error in refused.items():
+                        self.loggers.info(
+                            "log",
+                            "\t :=> Cu Frenkel pair: second try of reference event "
+                            f"{reference} at atom {atom} taken out: {error.message}",
+                        )
+                elif run.drops_way_back(active, minimum, reconstruct):
                     refinement.results = [
                         r
                         for r in refinement.results
@@ -1078,7 +1088,8 @@ class KMC:
                 else:
                     break
             active.table = active.table.iloc[0:0].drop(
-                columns=["added", "checked", "failed", "rescued"], errors="ignore"
+                columns=["added", "checked", "failed", "rescued", "retried"],
+                errors="ignore",
             )
             self.add_active_events(refinement.get_successes_results())
             self._deduplicate(active)
@@ -1118,12 +1129,13 @@ class KMC:
     def _refine_cu_way_back(self, refinement: Refinement, _: pd.DataFrame) -> bool:
         """Refine the lost way back of the last hop from the saddle of that hop.
 
-        The saddle and the other minimum were measured in the step before, so this needs
-        no label of the present environment. The row is centred on the atom that moves
-        most from this minimum to the saddle, which need not be the atom of the hop, and
-        named after the stored reverse of the event, if that makes this very hop. It
-        becomes a candidate only if its own reconstruction undoes the hop. Return
-        whether it does.
+        The step before executed the path over this saddle and relaxed the other minimum,
+        so this needs no label of the present environment. If that row was marked ``F``,
+        its saddle can be the mapped one of its event, not refined at its atom before. The
+        way back is refined here all the same. It is centred on the atom that moves most
+        from this minimum to the saddle, which need not be the atom of the hop, and named
+        after the stored reverse of the event, if that makes this very hop. It becomes a
+        candidate only if its own reconstruction undoes the hop. Return whether it does.
         """
         run, system = self.cu_pair, self.system
         assert run is not None
@@ -1140,6 +1152,7 @@ class KMC:
         if event_makes_hop(
             self.config, system, atom, events.loc[reverse], saddle, start
         ):
+            refinement.n_run += 1  # one job, whatever becomes of it
             result, fault = self._refine_from_hop(atom, reverse, saddle, start)
         else:
             fault = (

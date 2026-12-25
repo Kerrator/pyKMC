@@ -176,7 +176,9 @@ def event_makes_hop(
 
     No label is compared. The label of the site changes if an atom crosses rcut, so the
     event is registered onto as many of the nearest atoms as it holds. And the labels
-    of an event and its reverse need not swap: each is centred on its own move atom.
+    of an event and its linked reverse swap if both were stored from one search, but
+    need not if a row that was already stored was linked: that match compares the
+    start's label, the barrier and the registered path, not the label of the end.
     """
     _, distances = geometry.minimum_image(
         system.positions - system.positions[at_idx], system.cell, system.pbc
@@ -587,7 +589,8 @@ class Refinement:
         Each entry of ``failures`` names an event, an atom and the ``copy`` of the event
         there. No other placement is refined again. A placement that fails again
         replaces its entry. The seeds come from the stream of the added copies, so the
-        random numbers of the draw stay as they are. Return how many gave a saddle.
+        random numbers of the draw stay as they are. Each result keeps its copy as
+        ``retried``, so that `withdraw` can take it back. Return how many gave a saddle.
         """
         only: dict[tuple[int, int], set[int]] = {}
         for f in failures:
@@ -609,6 +612,33 @@ class Refinement:
         finally:
             self.config, self.rng, self._only = config, rng, None
         return sum(result.is_ok() for result in self.results[before:])
+
+    def withdraw(self, refused: dict[tuple[int, int, int], ErrorInfo]) -> None:
+        """Turn these results of `retry` into failures.
+
+        ``refused`` gives the reason by atom, event and copy. Each becomes a failed
+        placement again, so the record does not lose it with its row.
+        """
+        for n, result in enumerate(self.results):
+            if not result.is_ok() or result.ok_value().retried is None:
+                continue
+            found = result.ok_value()
+            site, ref = int(found.central_atom_index), int(found.num_reference_event)
+            error = refused.get((site, ref, found.retried))
+            if error is None:
+                continue
+            error.variables = {"n_ref_event": ref, "central_atom": site}
+            self.results[n] = Err(error)
+            self._note_failure(
+                dict(
+                    num_reference_event=ref,
+                    site=site,
+                    copy=found.retried,
+                    added=found.added,
+                ),
+                error,
+            )
+            self.failures[-1]["reason"] += f": {error.message}"
 
     def _copies(self, dfevent: pd.Series) -> int:
         """Return how many copies of an event may be placed on one atom."""
@@ -732,6 +762,8 @@ class Refinement:
                 res.ok_value().min2_positions = ctx["min2_positions"]
                 res.ok_value().num_reference_event = ctx["num_reference_event"]
                 res.ok_value().added = ctx.get("added", False)
+                if self._only is not None:
+                    res.ok_value().retried = int(ctx["copy"])
                 # The saddle covers the whole system. Outside rcut, keep the
                 # atoms it displaces, so the executed event moves them as well.
                 outer_atoms, saddle_displacements = self._displaced_outer_atoms(

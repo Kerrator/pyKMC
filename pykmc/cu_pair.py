@@ -73,6 +73,11 @@ def retry_limits(partn: PartnConfig) -> dict[str, Any]:
     )
 
 
+def is_barrier(value: float) -> bool:
+    """Whether this can be the barrier of an exit: finite, and not negative."""
+    return bool(np.isfinite(value)) and value >= 0
+
+
 class Draw(NamedTuple):
     """The accepted draw in native pyKMC units."""
 
@@ -2164,6 +2169,8 @@ class CuPairRun:
         """
         assert self.last_hop is not None
         start, hop, expected = self.last_hop
+        if not is_barrier(row["energy_barrier"]):
+            return f"its barrier is {row['energy_barrier']:.4g} eV"
         moved, change = self.fcc.gap(saddle, hop), row["energy_barrier"] - expected
         if not (moved <= self._return_limit(start) and abs(change) <= RETURN_EV):
             return f"another saddle, {moved:.4g} A and {change:.4g} eV from the expected one"  # fmt: skip
@@ -2175,6 +2182,59 @@ class CuPairRun:
         if undoes:
             return None
         return "it leads elsewhere, its saddle {:.4g} A and its product {:.4g} A from the hop's".format(*apart.values())  # fmt: skip
+
+    def refused_retries(
+        self, active: ActiveEventTable, before: np.ndarray, reconstruct: Callable
+    ) -> dict[tuple[int, int, int], ErrorInfo]:
+        """Say which rows of a second try are no exit of their own in the settled list.
+
+        Their rates would lower the share of an exit that is still lost, so each has to
+        hold as the draw would execute it, also if settling gave it another path:
+
+        - Its barrier is finite and not negative.
+        - Its path starts at the current minimum and ends over 0.4 A from it. That is the
+          limit for the landing of a failed placement (`_landing`). A row that lands so
+          without the end its event predicts stays, and is judged as any such row.
+        - If no exit undoes the last hop, it is not within 0.4 A of both the saddle and
+          the start of that hop. Such a row can be the lost way back, measured too far
+          off to count as it, so it is no evidence of another exit either.
+
+        Return the reasons by atom, event and copy, and note them in the record.
+        """
+        rows = active.table
+        if "retried" not in rows:
+            return {}
+        lost = any(w["kind"] == "lost_return" for w in self.review["warnings"])
+        refused = {}
+        for idx in rows.index[rows["retried"].notna()]:
+            barrier = float(rows.at[idx, "energy_barrier"])
+            path, _ = self._path(active, idx, before, reconstruct)
+            if path is None:
+                path = self._landing(rows.at[idx, "failed"], before)
+            kind, reason = ErrorType.REFINEMENT_INVALID_MINIMA, ""
+            if not is_barrier(barrier):
+                kind = ErrorType.REFINEMENT_INVALID_ENERGY_BARRIER
+                reason = f"its barrier is {barrier:.4g} eV"
+            elif path is None:
+                reason = "its path does not link the current minimum to another one"
+            elif self.fcc.gap(path.min2_positions, before) <= CLOSE_A:
+                reason = "its path returns to the current minimum"
+            elif lost:
+                undoes, apart = self._undoes(path, barrier)
+                if not undoes and max(apart.values()) <= CLOSE_A:
+                    reason = "it may be the lost way back, but its saddle is {:.4g} A and its product {:.4g} A from the hop's, over {:.4g} eV".format(*apart.values(), barrier)  # fmt: skip
+            if reason:
+                row = rows.loc[idx]
+                key = int(row["atom_index"]), int(row["num_reference_event"]), int(row["retried"])  # fmt: skip
+                refused[key] = ErrorInfo(kind, reason)
+        if refused:
+            entry = next(r for r in self.rescued if r["kind"] == "retry")
+            entry["found"] -= len(refused)
+            entry["withdrawn"] = entry.get("withdrawn", []) + [
+                dict(reference=ref, atom=atom, copy=copy, reason=error.message)
+                for (atom, ref, copy), error in refused.items()
+            ]
+        return refused
 
     def drops_way_back(
         self, active: ActiveEventTable, before: np.ndarray, reconstruct: Callable
@@ -2209,7 +2269,10 @@ class CuPairRun:
     def _undoes(
         self, path: ReconstructionOutput, barrier: float
     ) -> tuple[bool, dict[str, float]]:
-        """Whether a path from this minimum undoes the last hop, and how far it is off."""
+        """Whether a path from this minimum undoes the last hop, and how far it is off.
+
+        A negative barrier is never that of an exit, however near the expected one it is.
+        """
         assert self.last_hop is not None
         start, saddle, expected = self.last_hop
         apart = dict(
@@ -2217,7 +2280,8 @@ class CuPairRun:
             product_max_A=self.fcc.gap(path.min2_positions, start),
         )
         undoes = (
-            abs(barrier - expected) <= RETURN_EV
+            is_barrier(barrier)
+            and abs(barrier - expected) <= RETURN_EV
             and apart["saddle_max_A"] <= self._return_limit(start)
             and apart["product_max_A"] <= RETURN_A
         )

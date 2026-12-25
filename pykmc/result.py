@@ -181,6 +181,8 @@ class EventRefinementOutput:
     rescued : bool
         The way back of the last hop of a Cu pair, refined from the saddle of that hop
         and not from a placement of its reference event.
+    retried : Optional[int]
+        Which symmetric copy of its event this is, if only a second try refined it.
     """
 
     central_atom_index: int
@@ -199,6 +201,7 @@ class EventRefinementOutput:
     cache_guard_id: Optional[int] = None
     added: bool = False
     rescued: bool = False
+    retried: Optional[int] = None
 
 
 @dataclass
