@@ -1307,7 +1307,7 @@ def test_failing_slow_exits_near_the_vacancy_are_reported():
     cell, _ = pair()
     x = cell.positions
     run = CuPairRun(config(), cell)
-    held = ReconstructionOutput(x, x + 0.1, x, 0.0)
+    held = ReconstructionOutput(x, x + 0.1, x + 0.2, 0.0)
     lost = Err(ErrorInfo(ErrorType.RECONSTRUCTION_INVALID_MIN2, "missed"))
 
     def reviewed(outcome, barrier):
@@ -1939,12 +1939,309 @@ def test_the_way_back_stands_for_the_rows_merged_with_it(monkeypatch, case):
     assert record["total_rate_ps_inv"] == pytest.approx(sum(rates))
 
 
+@pytest.mark.parametrize("when", ["at first", "in the rebuilt list", "drawn"])
+def test_a_row_that_goes_nowhere_is_never_drawn(monkeypatch, when):
+    """An ordinary row whose path ends at the current minimum, 0.31 A from the end that its event predicts, is no exit. It holds the list although the way back was found, also if its path fails for the first time once that is in the list and its further refinement then returns. One among the slowest, which nobody verifies, is refused once it is drawn, before time passes.
+
+    Gap: the engine's own check allows 0.4 A to the predicted end, and no example has such an event.
+    """
+    drawn = when == "drawn"
+    step = Settling(monkeypatch, "--check-rotations", "--refine-thr", "0.9" if drawn else "0.9999")  # fmt: skip
+    run, barrier = step.run, 0.25 if drawn else 0.19
+    step.turns[1] = nowhere = lifted(step, 0.0)
+    step.events.append(stored(3, step.system, lifted(step, 0.31), step.turning, barrier, label="here"))  # fmt: skip
+    step.barrier[id(nowhere)] = barrier
+    if when == "in the rebuilt list":
+        step.strayed = lambda path, n: 0.55 * (path is nowhere and n == 3)
+    step.settle()
+    assert [ref for ref, *_ in step.listed] == [2, 3, 9]
+    assert run.review["way_back"]["reference"] == 9
+    assert run.review["flagged"] == run.held.is_file() == (not drawn)
+    assert "own_exit" not in [entry["outcome"] for entry in run.settled]
+    if not drawn:
+        (warning,) = run.review["warnings"]
+        assert (warning["kind"], warning["reference"]) == ("unresolved_exit", 3)
+        assert "returns to the current minimum" in warning["reason"]
+        return
+    rates = step.kmc.active_table.table.k.to_numpy()
+    low = rates[:1].sum() / rates.sum()  # rows 2, 3 and 9
+    choice = (low + rates[1] / rates.sum() / 2, 0.5)
+    step.kmc.rng = SimpleNamespace(random=lambda size=None: np.array(choice) if size else choice[0])  # fmt: skip
+    monkeypatch.setattr(run, "keep_held", lambda *_: (_ for _ in ()).throw(SystemExit))
+    step.kmc.hooks, step.kmc.bias = SimpleNamespace(select=lambda _: None), None
+    with pytest.raises(SystemExit):
+        step.kmc.reconstruction(step.kmc.active_table)
+    (refused,) = run.rejected
+    assert refused["reference"] == 3 and run.data["steps"] == 1
+
+
+@pytest.mark.parametrize("swapped", [False, True], ids=["3 first", "5 first"])
+@pytest.mark.parametrize("other", [True, False], ids=["another reverse", "no reverse"])
+def test_a_failed_landing_never_replaces_a_verified_row(monkeypatch, swapped, other):
+    """Two events reach the previous minimum over one saddle. The one whose saddle is within the limits of a way back misses the end that it predicts by 0.52 A, so it is no way back. The verified row stays, whichever came first.
+
+    A draw would reconstruct the failed row again, and the record would show the path of
+    another relaxation.
+    Gap: the engine and the relaxation are scripted.
+    """
+    monkeypatch.setattr(Settling, "BACK", 0.189596 if other else 0.192)
+    step = Settling(monkeypatch, "--check-rotations", "--refine-thr", "0.9")
+    events = []
+    for ref, saddle, end in ((3, 0.054, 0.24), (5, 0.046, 0.52)):
+        top, predicted = step.back.saddle_positions.copy(), step.x.copy()
+        top[step.turning, 2] += saddle
+        predicted[step.atom, 2] += end
+        path = replace(step.back, saddle_positions=top)
+        step.turns.append(path)
+        step.barrier[id(path)] = 0.192
+        events.append(stored(ref, step.system, replace(path, min2_positions=predicted), step.atom, 0.192))  # fmt: skip
+        step.sites[f"start of {ref}"] = [step.atom]
+    step.events += events[::-1] if swapped else events
+    if other:
+        step.events.append(stored(6, step.system, step.back, step.turning, step.BACK))
+        step.sites["start of 6"] = [step.turning]
+    else:
+        step.barrier[id(step.back)] = None
+    step.settle()
+    review, rows = step.run.review, step.kmc.active_table.table
+    assert [ref for ref, *_ in step.listed] == [2, 3] + [6] * other
+    assert all(isinstance(path, ReconstructionOutput) for path in rows.checked)
+    assert not review["flagged"] and not step.run.held.is_file()
+    assert [w["kind"] for w in review["warnings"]] == ["lost_return"] * (not other)
+    (gone,) = review["merged"]
+    assert (gone["reference"], gone["kept_reference"]) == (5, 3)
+    if other:
+        assert review["way_back"]["reference"] == 6
+    record, _ = step.draw()
+    barriers = [0.1, 0.192] + [step.BACK] * other
+    assert record["total_rate_ps_inv"] == pytest.approx(sum(1.25 * np.exp(-e / (KB * 500)) for e in barriers))  # fmt: skip
+
+
+@pytest.mark.parametrize("when", ["way back last", "way back first", "from the saddle"])
+def test_a_way_back_replaces_its_copy_that_ends_too_near(monkeypatch, when):
+    """Two copies of one path end 0.048 and 0.056 A from the current minimum. The first is no exit by the limit of 0.05 A, so it cannot keep the verified one out. It leaves as its copy.
+
+    Gap: no example has two minima this close.
+    """
+    step = Settling(monkeypatch, "--refine-thr", "0.9999", "--check-rotations")
+    atom, near, back = step.turning, lifted(step, 0.048, 0.027), lifted(step, 0.056, 0.028)  # fmt: skip
+    step.run.last_hop = back.min2_positions, back.saddle_positions, step.BACK
+    step.turns += [near, back]
+    step.barrier |= {id(near): step.BACK, id(back): step.BACK}
+    rows = [stored(3, step.system, near, atom, step.BACK), stored(9, step.system, back, atom, step.BACK, 4)]  # fmt: skip
+    step.events[2:] = rows[::-1] if when == "way back first" else rows
+    step.sites["start of 3"] = [atom]
+    if when != "from the saddle":
+        step.sites["start of 9"] = [atom]
+
+    def relax(config, positions, types):
+        if not any(step.path(positions) is path for path in (near, back)):
+            return Settling.relax(step, config, positions, types)
+        height = step.fcc.wrap(positions - step.y)[atom, 2]
+        ends = step.y, near.min2_positions, back.min2_positions
+        return ends[int(np.searchsorted((0.0275, 0.0312), height))].copy(), -1.0
+
+    step.kmc.manager.group_minimize_with_results = relax
+    step.settle()
+    review = step.run.review
+    assert step.listed == [(2, atom, "T"), (9, atom, "T")]
+    assert review["way_back"]["reference"] == 9 and not review["flagged"]
+    (gone,) = review["merged"]
+    assert (gone["reference"], gone["kept_reference"]) == (3, 9)
+    record, _ = step.draw()
+    assert len(record["candidates"]) == 2
+
+
+def three_turns(
+    monkeypatch, *options, order=(3, 5, 9), centres="two", saddles=None, ends=None
+):
+    """Settle rows 3, 5 and 9 of one rotation in this order of the catalogue.
+
+    By default 3 and 5 are 0.5 A apart at the saddle and 9, the way back, 0.333 A from
+    each. An event left out of ``order`` is not placed. With two centres 5 is the one that
+    is stored at the other atom. ``ends`` moves the end that an event predicts.
+    """
+    step = Settling(monkeypatch, "--refine-thr", "0.9999", "--check-rotations", *options)  # fmt: skip
+    atom, way = step.turning, step.turns[1]
+    top = way.saddle_positions.copy()
+    top[atom, 2] += 0.02 * np.sign(step.fcc.wrap(top - step.y)[atom, 2])
+    step.turns[1] = way = replace(way, saddle_positions=top)
+    step.run.last_hop = way.min2_positions, top, step.BACK
+    saddles = saddles or {3: (0.25, 0, 0.38), 5: (-0.25, 0, 0.38), 9: (0, 0, 0.16)}
+    step.lift[id(way)] = saddles[9][2]
+    step.barrier[id(way)] = step.BACK
+    placed = {}
+    for ref in saddles:
+        path, end = way, way.min2_positions.copy()
+        if ref != 9:
+            top = way.saddle_positions.copy()
+            top[atom] += saddles[ref]
+            path = replace(way, saddle_positions=top)
+            step.turns.append(path)
+            step.barrier[id(path)] = step.BACK
+        end[atom] += (ends or {}).get(ref, 0)
+        centre = step.atom if ref == 5 and centres == "two" else atom
+        placed[ref] = stored(ref, step.system, replace(path, min2_positions=end), centre, step.BACK, 4 if ref == 9 else -1)  # fmt: skip
+        step.sites[f"start of {ref}"] = [centre]
+    if 9 not in order:
+        del step.sites["start of 9"]
+    step.events[2:] = [placed[ref] for ref in dict.fromkeys((*order, 9))]
+    return step
+
+
+@pytest.mark.parametrize("centres", ["one", "two"])
+@pytest.mark.parametrize(
+    ("order", "hop"),
+    [
+        *((order, hop) for order in permutations((3, 5, 9)) for hop in (True, False)),
+        ((3, 5), True),
+        ((5, 3), True),
+    ],
+    ids=str,
+)
+def test_one_row_stands_for_one_of_two_rotations(monkeypatch, order, centres, hop):
+    """A rotation between two others that are 0.5 A apart stands for one of them only, and the list is the same in every order of the catalogue, also if the way back is only found from the saddle of the hop.
+
+    Without a last hop the rank decides alone, so the two others stay.
+    Gap: the engine keeps the row that came first.
+    """
+    step = three_turns(monkeypatch, order=order, centres=centres)
+    if not hop:
+        step.run.last_hop = None
+    step.settle()
+    review = step.run.review
+    assert [ref for ref, *_ in step.listed] == ([2, 5, 9] if hop else [2, 3, 5])
+    assert not review["flagged"] and review["warnings"] == []
+    (gone,) = review["merged"]
+    assert gone["reference"] == (3 if hop else 9)
+    record, _ = step.draw()
+    rates = [1.25 * np.exp(-e / (KB * 500)) for e in (0.1, step.BACK, step.BACK)]
+    assert record["total_rate_ps_inv"] == pytest.approx(sum(rates))
+
+
+@pytest.mark.parametrize(
+    ("out", "centres", "saddles", "ends"),
+    [
+        (9, "two", {3: (0.331, 0.108, -0.129), 5: (0.144, -0.27, 0.221), 7: (0.268, -0.284, -0.031), 9: (0, 0, 0)}, {}),
+        (5, "one", {3: (0.133, -0.033, -0.076), 5: (0.138, -0.091, -0.043), 7: (-0.074, 0.105, -0.314), 9: (-0.199, 0.052, -0.147)}, {3: (0.04, -0.23, 0.29), 7: (0.22, -0.25, -0.18), 9: (-0.06, 0.13, -0.24)}),
+    ],
+    ids=["one row", "two rows"],
+)  # fmt: skip
+@pytest.mark.parametrize("order", [*permutations((3, 5, 7, 9))][::3], ids=str)
+def test_a_row_that_was_only_dropped_for_a_dropped_one_returns(
+    monkeypatch, order, out, centres, saddles, ends
+):
+    """The engine drops 7, or 7 and 9, for a row that then stays out for 3. No row that is left was compared with them, so they are listed in every order, though 7 is near 5, a row at another atom, or near 9, whose predicted end is too far away.
+
+    Gap: all of them are within the limits of a way back, so the rank decides.
+    """
+    step = three_turns(monkeypatch, order=order, centres=centres, saddles=saddles, ends=ends)  # fmt: skip
+    step.settle()
+    review = step.run.review
+    assert [ref for ref, *_ in step.listed] == sorted({2, 3, 5, 7, 9} - {out})
+    assert not review["flagged"] and review["warnings"] == []
+    assert [m["reference"] for m in review["merged"]] == [out]
+
+
+@pytest.mark.parametrize("unique", [True, False], ids=["unique all", "no unique all"])
+@pytest.mark.parametrize("order", permutations((3, 5, 9)), ids=str)
+def test_the_way_back_leaves_other_listed_copies_to_the_setting(
+    monkeypatch, order, unique
+):
+    """Of three copies, the engine compares the two at one atom, and the third, at another atom, stays listed. If the way back takes a place, that does not clear the list: the copies hold it in every order unless `cu_unique_all` may remove them.
+
+    Gap: the engine compares ordinary rows of two events at one atom only.
+    """
+    high = (0, 0, 0.405)
+    options = [] if unique else ["--no-unique-all"]
+    step = three_turns(monkeypatch, *options, order=order, saddles={3: high, 5: high, 9: (0, 0, 0.398)})  # fmt: skip
+    step.settle()
+    review = step.run.review
+    assert [ref for ref, *_ in step.listed] == ([2, 9] if unique else [2, 3, 5, 9])
+    assert review["flagged"] == step.run.held.is_file() == (not unique)
+    assert [m["reference"] for m in review["merged"]] == [3] * unique
+
+
+@pytest.mark.parametrize("hop", [True, False], ids=["hop", "no hop"])
+@pytest.mark.parametrize("order", permutations((3, 5, 9)), ids=str)
+def test_a_third_copy_does_not_settle_two_that_hold_the_list(monkeypatch, order, hop):
+    """Two copies predict ends 0.5 A apart, so the engine lists both, and without `cu_unique_all` they hold the list. A copy between them does not change that, also if the engine drops both for it because it comes first.
+
+    Gap: no example has such predictions.
+    """
+    high = (0, 0, 0.405)
+    step = three_turns(monkeypatch, "--no-unique-all", order=order, centres="one", saddles={3: high, 5: high, 9: (0, 0, 0.398)}, ends={3: (0.25, 0, 0), 5: (-0.25, 0, 0)})  # fmt: skip
+    if not hop:
+        step.run.last_hop = None
+    step.settle()
+    assert [ref for ref, *_ in step.listed][:3] == [2, 3, 5]
+    assert step.run.review["flagged"] and step.run.held.is_file()
+
+
+@pytest.mark.parametrize("order", [(3, 5), (5, 3)], ids=str)
+def test_a_failed_row_that_takes_a_place_is_judged(monkeypatch, order):
+    """Two copies both miss the end that they predict by 0.5 A. One stays with its measured end, the same in both orders, and is settled as an exit.
+
+    Gap: the relaxation is scripted.
+    """
+    high = (0, 0, 0.405)
+    step = three_turns(monkeypatch, order=order, centres="one", saddles={3: high, 5: high, 9: (0, 0, 0.398)}, ends={3: (0.5, 0, 0), 5: (0.5, 0, 0)})  # fmt: skip
+    step.run.last_hop = None
+    step.settle()
+    assert [ref for ref, *_ in step.listed] == [2, 3]
+    assert not step.run.review["flagged"]
+    (entry,) = step.run.settled
+    assert (entry["reference"], entry["outcome"]) == (3, "own_exit")
+    record, _ = step.draw()
+    assert len(record["candidates"]) == 2
+
+
+@pytest.mark.parametrize("listed", [0.242, 0.238])
+@pytest.mark.parametrize("swapped", [False, True], ids=["3 first", "5 first"])
+def test_the_refined_barrier_decides_which_copy_is_the_way_back(
+    monkeypatch, listed, swapped
+):
+    """Of two copies, compared on their further refinements, only one is within the limits of a way back. It stays, also if both were listed with a barrier 0.0524 eV off the expected one and the further refinement brings that to 0.0484 eV.
+
+    Gap: the engine is scripted.
+    """
+    step = Settling(monkeypatch, "--refine-thr", "0.9999", "--check-rotations")
+    step.barrier[id(step.back)] = None
+    events, tight = [], {}
+    for ref, first, last in ((3, 0.067, 0.054), (5, 0.034, 0.046)):
+        top, end = (step.back.saddle_positions.copy() for _ in range(2))
+        top[step.turning, 2] += first
+        end[step.turning, 2] += last
+        path = replace(step.back, saddle_positions=top)
+        step.turns.append(path)
+        step.barrier[id(path)] = lambda limits: listed if limits.r_nevalf_max < 6000 else 0.238  # fmt: skip
+        tight[id(path)] = end
+        events.append(stored(ref, step.system, path, step.atom, listed))
+        step.sites[f"start of {ref}"] = [step.atom]
+    step.events[2:] = [step.events[2], *(events[::-1] if swapped else events)]
+
+    def refine(**job):
+        path, future = step.path(job["positions"]), step.refine(**job)
+        if job["config"].partn.r_nevalf_max >= 6000 and id(path) in tight:
+            future.result().ok_value().saddle_positions = tight[id(path)].copy()
+        return future
+
+    step.kmc.manager.partn_refine = refine
+    step.settle()
+    review = step.run.review
+    assert step.listed == [(2, step.turning, "T"), (5, step.atom, "T")]
+    assert review["way_back"]["reference"] == 5 and not review["flagged"]
+    assert review["way_back"]["saddle_max_A"] == pytest.approx(0.046)
+    record, _ = step.draw()
+    rates = [1.25 * np.exp(-e / (KB * 500)) for e in (0.1, 0.238)]
+    assert record["total_rate_ps_inv"] == pytest.approx(sum(rates), rel=1e-6)
+
+
 @pytest.mark.parametrize("again", [True, False], ids=["second try", "found at first"])
 def test_a_step_that_returned_to_its_start_has_no_way_back(monkeypatch, again):
     """If the step before went nowhere, a path that returns to the present minimum is not its way back. Nothing is refined for it and the hold stays.
 
-    Both steps are made here. The first draws a row whose path returns, as the ordinary
-    checks allow 0.4 A to the end that its event predicts.
+    The step before is written into the record, as a list with such a row is held.
     Gap: the engine and the relaxation are scripted.
     """
     step = Settling(monkeypatch, "--refine-thr", "0.9999", "--check-rotations")
@@ -1952,19 +2249,14 @@ def test_a_step_that_returned_to_its_start_has_no_way_back(monkeypatch, again):
     event = stored(4, step.system, lifted(step, 0.31), atom, 0.23, 4, label="here")
     step.turns[1] = nowhere = replace(lifted(step, 0.0), min2_positions=step.y)
     step.events, step.barrier[id(nowhere)] = [step.events[0], event], 0.23
-    run.last_hop = None
-    step.settle()
-    step.kmc.rng = step_rng(4, 1)  # draws the slower row
-    record, path = step.draw()
-    assert record["reference"] == 4 and run.fcc.gap(path.min2_positions, step.y) == 0
-    assert run.last_hop is not None
+    drawn = table(energy_barrier=[0.23], num_reference_event=[4], atom_index=[atom])
+    before = replace(nowhere, min1_etot=-1.0)
+    run.accept(Draw(2, 0, 1.0, 0.05, 2e-12), drawn, step.y, before, step.y)
+    assert run.last_hop is not None and run.hop_returned(step.y)
 
-    active = step.kmc.active_table
-    active.table = active.table.iloc[0:0].drop(columns=["checked", "failed"])
     if again:  # only the ordinary job fails
         first = iter([None])
         step.barrier[id(nowhere)] = lambda _: next(first, 0.23)
-    step.jobs.clear()
     refinement = step.settle()
     *retry, way_back = run.review["rescued"]
     assert not way_back["found"] and "minimum it started from" in way_back["reason"]

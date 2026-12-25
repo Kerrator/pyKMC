@@ -242,7 +242,7 @@ def check_elsewhere(path):
 
 
 def check_merged(path):
-    """Check the evidence for a row that the engine dropped and that stayed out."""
+    """Check the evidence for a row that is out, dropped by the engine or replaced."""
     if path["kind"] == "copy":
         check_copy(path)
     elif path["kind"] == "returns":

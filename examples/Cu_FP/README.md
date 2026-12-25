@@ -211,8 +211,10 @@ barrier taken from it.
   `unresolved`. A smaller one gives the warning `lost_return` only, and is tried again only if something else
   flags the list.
 - An on-site rotation can count more than once, because its saddle is nearly flat. `audit.close_saddles` gives at
-  most one earlier close match for each refined row that holds and is not among the slowest. `audit.merged` records
-  refined rows that the engine dropped and that stayed out. Neither is a complete count of repeated turns. In one
+  most one earlier close match for each refined row that was verified before the draw. These are the rows that are not
+  among the slowest, and slow ones that failed in an earlier list of the same step and hold now. `audit.merged` records
+  the refined rows that are out in the end for the row that is kept. That can be a row that the engine had dropped, or
+  one that it had listed and that a dropped one replaced. Neither is a complete count of repeated turns. In one
   saved list at 500 K, eight extra rows carried 4 % of the rate. They leave the rate of each hop and
   capture as it is, but they shorten the waits and make turns more likely.
 - A distant interstitial and one with the vacancy just outside its 9 Å shell share a label. Capture
