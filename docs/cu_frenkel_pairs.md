@@ -88,7 +88,7 @@ reasons for a flag are not warnings. They are in `audit`, under `missing`, `repe
 | Warning | Meaning | Flags the list |
 |---|---|---|
 | `unresolved_exit` | A refined candidate is `unresolved` or a `source_mismatch`, and the rules below did not settle it. One of the slowest, or an unrefined one, gets no such warning, but can still flag the list (see [below](#failed-placements-in-the-list)) | Yes |
-| `lost_return` | No exit undoes the last hop. The way back has to be reconstructed with its barrier within 0.05 eV of the expected one, its saddle within 0.05 Å of the saddle of the hop and its product within 0.05 Å of the previous minimum. For an on-site rotation, told by the labels of its atoms, only the saddle limit widens, to 0.4 Å. An atom that crosses the 9 Å shell can hide it | If its share of the rate is above `1 - refine_thr` |
+| `lost_return` | No exit undoes the last hop. The way back has to be reconstructed with its barrier within 0.05 eV of the expected one, its saddle within 0.05 Å of the saddle of the hop and its product within 0.05 Å of the previous minimum. It has to end more than 0.05 Å from the current one, so a step that returned to its start has no way back. For an on-site rotation, told by the labels of its atoms, only the saddle limit widens, to 0.4 Å. An atom that crosses the 9 Å shell can hide it | If its share of the rate is above `1 - refine_thr`. The total for this leaves out what a [second try](#second-tries-for-a-list-in-doubt) added |
 | `slow_exit_not_placed` | With `cu_check_rotations`, for a pair that is not distant: an event with a stored barrier from 0.16 to 0.35 eV could not be placed at an atom. It may not apply there | No |
 
 `audit.way_back` names an exit that undoes the last hop, if one was found.
@@ -118,28 +118,35 @@ list is still flagged after the first. A list that is not flagged is never chang
    atoms around that centre, does not lead over the saddle to the minimum before the hop, nothing is refined. Labels
    are not compared for this. An event and its reverse that were stored together have swapped labels, but the reverse
    can also be an older event, which was linked by its starting label, its barrier and its path, whatever its label at
-   the end. And the present label can have changed. The refined path is then reconstructed by itself. It joins the
-   list only if its barrier is finite and not negative, and its barrier, its saddle and its product, over the whole
-   cell, are within the limits of `lost_return`. If that no longer holds once the list is settled, it is taken out
-   again and the list is built without it.
+   the end. And the present label can have changed. If the last step ended within 0.05 Å of its start, nothing is
+   refined either. The refined path is then reconstructed by itself. It joins the list only if it is an exit by the
+   rule below, and its barrier, its saddle and its product, over the whole cell, are within the limits of
+   `lost_return`. If that no longer holds once the list is settled, it is taken out again and the list is built
+   without it.
 
 If either gives a candidate, the list is built, compared and judged again from the start by the same rules, with the same
 limits. If it is still flagged, it is held.
 
-A rotation that its second try found has to be an exit of its own in the settled list, by the path that a draw would
-execute. It is taken out again if its barrier is negative or not finite, if its path does not start at the current
-minimum, or if that path ends within 0.4 Å of it. If the way back of the last hop is still lost, it is also taken out
-if both its saddle and its product are within 0.4 Å of those of that way back. It can then be the lost exit, measured
-outside the limits of `lost_return`, and does not count as another one. The list is built and judged without it, and
-if it is flagged, the way back is still tried.
+One rule decides what either try may add, and which row can count as the way back at all. In the settled list, the
+barrier has to be finite and not negative, and the path has to pass its reconstruction, start at the current minimum
+and end more than 0.05 Å from it. A draw executes that very path. If the reconstruction fails, it does not count that
+the path landed at another minimum, unless [settling the list](#failed-placements-in-the-list) gave the row that path
+(`own_exit`). A row that breaks the rule is taken out, and the list is built and judged without it.
+
+Any other row that a second try of a rotation found stays, also one close to the lost way back. It can be another exit,
+or the way back measured outside the limits of `lost_return`. So its rate is in the draw, but does not lower the share of
+the lost way back, and the way back is still tried. If that fails too, the list can be held although the share would be
+small enough with that rate.
 
 The seeds of the second tries, and of every refinement that they cause later in the step, come from a stream of their
 own, so the random numbers of the draw stay the same.
 
 `audit.rescued` gives what was tried, by `kind`. A `retry` has the `placements` with their first reason, and `found`
-counts the candidates that were not taken out again. Those that were are under `withdrawn`, each with the event, the
-atom, the symmetry of the event (`copy`) and the `reason`. The last reason of one that failed again or was taken out
-is in `placements.failed`. A `way_back` has the event and the atom of the hop (`hop_reference`, `hop_atom`), the
+counts those whose second try gave a candidate, less those taken out again by the rule above. It does not go down if
+settling the list removes one, for example as a copy of another row. Such a row is named in `audit.merged` or in the
+`removed` of `audit.filters`, so the try can have added fewer rows to the draw than `found` says. The ones taken out by
+the rule are under `withdrawn`, each with the event, the atom, the symmetry of the event (`copy`) and the `reason`. The
+last reason of one that failed again or was taken out is in `placements.failed`. A `way_back` has the event and the atom of the hop (`hop_reference`, `hop_atom`), the
 stored reverse and the atom it was centred on (`reference`, `atom`), `found`, and the `reason` if it was not found.
 
 The limits of a second try depend on the input. `cu_pair.json` records those of a first try (`refine_evaluations`,
@@ -186,7 +193,8 @@ atom of the whole cell may be more than 0.1 Å from it, by minimum images, and t
 same one (`rotation`). If it also gives a path from the current minimum to another one, the row takes the new barrier
 and its rate (`rerated` in `audit.filters`). `retry` records the outcome, and if a saddle was found, `moved_A`,
 `moved_limit_A` and `refined_barrier_eV` do too. `retry_error` and `retry_message` say why the reconstruction from the
-new saddle failed.
+new saddle failed. A refinement that gives a position or an energy that is not finite is no saddle (`no finite saddle`),
+and none of its numbers is used or recorded.
 
 **A rotation can fail at the next site.** The top of an on-site rotation is a flat ridge that runs on to
 the neighbouring site. The energy changes by about 1 meV over 0.3 Å, so a refinement can stop anywhere on it.

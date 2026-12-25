@@ -1622,20 +1622,20 @@ def test_a_second_try_that_returns_here_does_not_count(monkeypatch, back, replac
 
 
 @pytest.mark.parametrize(
-    ("missed", "kept", "tried", "flagged"),
+    ("missed", "tried", "flagged"),
     [
-        (lambda n: 0.12, [], [("retry", 0), ("way_back", False)], True),
-        (lambda n: 0.12 * (n == 1), [9], [("retry", 0), ("way_back", True)], False),
-        (lambda n: 0.0, [9], [("retry", 1)], False),
+        (lambda n: 0.12, [("retry", 1), ("way_back", False)], True),
+        (lambda n: 0.12 * (n == 1), [("retry", 1), ("way_back", True)], False),
+        (lambda n: 0.0, [("retry", 1)], False),
     ],
     ids=["never verified", "verified from the saddle", "verified by the second try"],
 )
 def test_a_lost_way_back_found_by_a_second_try_has_to_undo_the_hop(
-    monkeypatch, missed, kept, tried, flagged
+    monkeypatch, missed, tried, flagged
 ):
-    """The linked reverse can come back as a failed placement that is refined again. If it misses the previous minimum by 0.12 A it leaves the list, and the way back is refined from the saddle of the hop.
+    """The linked reverse can come back as a failed placement that is refined again. If it misses the previous minimum by 0.12 A it stays as another exit, but the way back is still lost and is refined from the saddle of the hop.
 
-    Its rate would bring the lost share under 1 - refine_thr.
+    Its rate would bring the lost share under 1 - refine_thr, if it counted there.
     Gap: the engine and the relaxation are scripted.
     """
     step = Settling(monkeypatch)
@@ -1646,21 +1646,20 @@ def test_a_lost_way_back_found_by_a_second_try_has_to_undo_the_hop(
     refinement = step.settle()
     review = step.run.review
     assert [(r["kind"], r["found"]) for r in review["rescued"]] == tried
-    withdrawn = review["rescued"][0].get("withdrawn", [])
-    assert [w["reference"] for w in withdrawn] == [9] * (len(tried) - 1)
-    assert all("may be the lost way back" in w["reason"] for w in withdrawn)
-    assert [ref for ref, *_ in step.listed] == [2, *kept]
-    assert ("way_back" in review) == bool(kept)
+    assert "withdrawn" not in review["rescued"][0]
+    assert [ref for ref, *_ in step.listed] == [2, 9]
+    assert ("way_back" in review) != flagged
     assert review["flagged"] == step.run.held.is_file() == flagged
     assert refinement.n_run == len(step.jobs) == 2 + len(tried)
-    if kept:
+    if not flagged:
         assert review["way_back"]["product_max_A"] < 1e-9
         step.draw()
 
 
 def test_a_second_try_that_is_another_exit_counts(monkeypatch):
-    """A rotation that leads to another minimum stays and can clear the hold, also under the number of the linked reverse.
+    """A rotation that leads to another minimum stays, also under the number of the linked reverse. It is no reason to miss the way back, so that is still tried and the hold stays without it.
 
+    Its rate would bring the lost share under 1 - refine_thr, if it counted there.
     Gap: the engine and the relaxation are scripted.
     """
     step = Settling(monkeypatch)
@@ -1669,12 +1668,227 @@ def test_a_second_try_that_is_another_exit_counts(monkeypatch):
     step.barrier[id(turn)] = lambda limits: None if limits.r_nevalf_max < 600 else step.BACK - 0.04  # fmt: skip
     step.settle()
     review = step.run.review
-    (entry,) = review["rescued"]
+    entry, way_back = review["rescued"]
     assert (entry["kind"], entry["found"]) == ("retry", 1) and "withdrawn" not in entry
+    assert (way_back["kind"], way_back["found"]) == ("way_back", False)
     assert step.listed == [(2, step.turning, "T"), (9, step.turning, "T")]
-    assert [w["kind"] for w in review["warnings"]] == ["lost_return"]
-    assert not review["flagged"] and step.run.placements["failed"] == []
-    step.draw()
+    (warning,) = review["warnings"]
+    lost, total = warning["rate_ps_inv"], step.kmc.active_table.table.k.sum()
+    assert warning["kind"] == "lost_return" and lost / (total + lost) < 0.1
+    assert review["flagged"] and step.run.held.is_file()
+    assert step.run.placements["failed"] == []
+
+
+def lifted(step, end, height=0.18):
+    """Return the path from the present minimum that lifts one atom by ``end`` A, over ``height`` A."""
+    top, last = step.y.copy(), step.y.copy()
+    top[step.turning, 2] += height
+    last[step.turning, 2] += end
+    return ReconstructionOutput(step.y, top, last, -1.0)
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["changing", "the same again"])
+def test_a_second_try_whose_reconstruction_fails_does_not_count(monkeypatch, linked):
+    """A slow row of a second try that misses the end of its event is taken out, although it landed at another minimum. The hold stays.
+
+    No check of the slowest rows would tell, and a draw would reconstruct the row again.
+    In the first case that ends at the present minimum, so time would pass without a
+    move. In the second one the linked reverse misses the previous minimum by 0.55 A.
+    Gap: the engine and the relaxation are scripted.
+    """
+    monkeypatch.setattr(Settling, "BACK", 0.189596 if linked else 0.192)
+    step = Settling(monkeypatch, "--check-rotations")
+    if linked:
+        step.sites["start of 9"] = [step.atom]
+        path, predicted = step.back, step.x
+        later = step.x.copy()
+        later[step.atom, 2] += 0.55
+        first = iter([later])
+    else:
+        step.turns[1] = path = lifted(step, 0.31)
+        step.events.append(stored(3, step.system, path, step.turning, 0.19, label="here"))  # fmt: skip
+        predicted = path.min2_positions
+        first, later = iter([lifted(step, 0.85).min2_positions]), step.y
+
+    def relax(**job):
+        end, energy = step.relax(**job)
+        return (next(first, later) if np.array_equal(end, predicted) else end), energy
+
+    step.kmc.manager.group_minimize_with_results = relax
+    # The way back itself has no saddle in either case
+    outcomes = {600: 0.21}
+    step.barrier[id(path)] = lambda limits: outcomes.get(limits.r_nevalf_max)
+    if not linked:
+        step.barrier[id(step.back)] = None
+    step.settle()
+    run, review = step.run, step.run.review
+    retry, way_back = review["rescued"]
+    assert (retry["found"], way_back["found"]) == (0, False)
+    (gone,) = retry["withdrawn"]
+    assert gone["reference"] == (9 if linked else 3)
+    assert "did not retreive expected final minimum" in gone["reason"]
+    assert step.listed == [(2, step.turning, "T")]
+    assert review["flagged"] and run.held.is_file()
+
+
+@pytest.mark.parametrize("again", [True, False], ids=["second try", "found at first"])
+def test_a_step_that_returned_to_its_start_has_no_way_back(monkeypatch, again):
+    """If the step before went nowhere, a path that returns to the present minimum is not its way back. Nothing is refined for it and the hold stays.
+
+    Both steps are made here. The first draws a row whose path returns, as the ordinary
+    checks allow 0.4 A to the end that its event predicts.
+    Gap: the engine and the relaxation are scripted.
+    """
+    step = Settling(monkeypatch, "--refine-thr", "0.9999", "--check-rotations")
+    run, atom = step.run, step.turning
+    event = stored(4, step.system, lifted(step, 0.31), atom, 0.23, 4, label="here")
+    step.turns[1] = nowhere = replace(lifted(step, 0.0), min2_positions=step.y)
+    step.events, step.barrier[id(nowhere)] = [step.events[0], event], 0.23
+    run.last_hop = None
+    step.settle()
+    step.kmc.rng = step_rng(4, 1)  # draws the slower row
+    record, path = step.draw()
+    assert record["reference"] == 4 and run.fcc.gap(path.min2_positions, step.y) == 0
+    assert run.last_hop is not None
+
+    active = step.kmc.active_table
+    active.table = active.table.iloc[0:0].drop(columns=["checked", "failed"])
+    if again:  # only the ordinary job fails
+        first = iter([None])
+        step.barrier[id(nowhere)] = lambda _: next(first, 0.23)
+    step.jobs.clear()
+    refinement = step.settle()
+    *retry, way_back = run.review["rescued"]
+    assert not way_back["found"] and "minimum it started from" in way_back["reason"]
+    assert refinement.n_run == len(step.jobs) == 2 + again
+    assert [entry["found"] for entry in retry] == [0] * again
+    if again:
+        assert "returns to the current minimum" in retry[0]["withdrawn"][0]["reason"]
+    assert [ref for ref, *_ in step.listed] == [2] + [4] * (not again)
+    assert [w["kind"] for w in run.review["warnings"] if w["kind"] == "lost_return"]
+    assert "way_back" not in run.review
+    assert run.review["flagged"] and run.held.is_file()
+
+
+@pytest.mark.parametrize(("end", "found"), [(0.07, True), (0.03, False)])
+def test_the_way_back_of_a_short_hop_has_to_leave_the_minimum(monkeypatch, end, found):
+    """A hop of 0.07 A is undone by a path to its start, but not by one that ends within 0.05 A of both minima.
+
+    Gap: no example has two minima this close.
+    """
+    step = Settling(monkeypatch)
+    run, path = step.run, lifted(step, end)
+    run.last_hop = lifted(step, 0.07).min2_positions, path.saddle_positions, 0.1
+    rows = SimpleNamespace(table=table(energy_barrier=[0.1]))
+    run.inspect(rows, step.y, 12, lambda *_: Ok(path))
+    assert ("way_back" in run.review) == found
+    assert run.review["flagged"] != found
+
+
+@pytest.mark.parametrize("back", [True, False], ids=["way back found", "way back lost"])
+@pytest.mark.parametrize("when", ["at first", "second try", "both second try"])
+def test_an_exit_near_the_lost_way_back_stays_beside_it(monkeypatch, when, back):
+    """An exit 0.25 A off the saddle and 0.26 A off the product of the lost way back is another path. It stays, whenever it was found, and the way back is still refined.
+
+    The list, its rate and the draw are then the same as if it was found at first. If the
+    way back stays lost, the exit is in the list that is held.
+    Gap: the engine and the relaxation are scripted.
+    """
+    step = Settling(monkeypatch, "--refine-thr", "0.9999", "--check-rotations")
+    top, end = (p.copy() for p in (step.back.saddle_positions, step.x))
+    top[step.atom, 2] += 0.25
+    end[step.atom, 2] += 0.26
+    step.turns[1] = near = ReconstructionOutput(step.y, top, end, -1.0)
+    step.events.append(stored(3, step.system, near, step.atom, 0.23))
+    step.sites["start of 3"] = [step.atom]
+
+    def second(barrier):
+        return lambda limits: None if limits.r_nevalf_max < 600 else barrier
+
+    step.barrier[id(near)] = 0.23 if when == "at first" else second(0.23)
+    if when == "both second try":
+        step.sites["start of 9"] = [step.atom]
+        step.barrier[id(step.back)] = second(step.BACK if back else None)
+    elif not back:
+        step.barrier[id(step.back)] = None
+    step.settle()
+    run, review = step.run, step.run.review
+    exits = [(2, step.turning, "T"), (3, step.atom, "T"), (9, step.atom, "T")]
+    assert step.listed == exits[: 2 + back]
+    assert review["flagged"] == run.held.is_file() == (not back)
+    lost = [w for w in review["warnings"] if w["kind"] == "lost_return"]
+    assert len(lost) == (not back) and ("way_back" in review) == back
+    tried = [("retry", 1 + (back and when.startswith("both")))] * (when != "at first")
+    if not (back and when.startswith("both")):
+        tried.append(("way_back", back))
+    assert [(r["kind"], r["found"]) for r in review["rescued"]] == tried
+    assert not any("withdrawn" in r for r in review["rescued"])
+    if back:
+        assert review["way_back"]["reference"] == 9
+        record, _ = step.draw()
+        rates = [1.25 * np.exp(-e / (KB * 500)) for e in (0.1, 0.23, step.BACK)]
+        assert record["total_rate_ps_inv"] == pytest.approx(sum(rates))
+
+
+@pytest.mark.parametrize(("end", "kept"), [(0.31, True), (0.06, True), (0.04, False)])
+def test_a_second_try_ends_at_the_minimum_only_within_the_limit(monkeypatch, end, kept):
+    """An exit to a minimum 0.06 A away or farther stays, as only a path that ends within 0.05 A returns.
+
+    Gap: the engine and the relaxation are scripted.
+    """
+    step = Settling(monkeypatch, "--refine-thr", "0.9999", "--check-rotations")
+    step.turns[1] = path = lifted(step, end, end / 2)
+    step.events.append(stored(3, step.system, path, step.turning, 0.23, label="here"))
+    step.barrier[id(path)] = lambda limits: None if limits.r_nevalf_max < 600 else 0.23
+    step.settle()
+    assert [ref for ref, *_ in step.listed] == [2] + [3] * kept + [9]
+    assert ("withdrawn" in step.run.review["rescued"][0]) != kept
+    assert not step.run.review["flagged"]
+
+
+def test_a_second_try_that_is_a_copy_still_counts_as_found(monkeypatch):
+    """The number found is that of the second tries that gave a candidate and were not taken out. One that is merged into another row is counted, and named under what was merged.
+
+    Gap: the engine and the relaxation are scripted.
+    """
+    step = Settling(monkeypatch, "--check-rotations")
+    turn, atom = step.turns[1], step.turning
+    step.events += [stored(ref, step.system, turn, atom, 0.19, label="here") for ref in (3, 5)]  # fmt: skip
+    outcomes = iter([0.19, None])  # of 3 and of 5
+    step.barrier[id(turn)] = lambda _: next(outcomes, 0.19)
+    step.settle()
+    review = step.run.review
+    retry = review["rescued"][0]
+    assert [f["reference"] for f in retry["placements"]] == [5]
+    assert retry["found"] == 1 and "withdrawn" not in retry
+    (merged,) = review["merged"]
+    assert (merged["reference"], merged["kept_reference"]) == (5, 3)
+    assert [ref for ref, *_ in step.listed] == [2, 3, 9]
+    assert step.run.placements["failed"] == []
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
+def test_a_further_refinement_that_is_not_finite_is_no_evidence(monkeypatch, value):
+    """If the further refinement of two close saddles gives an energy that is not finite, the comparison says so. Nothing of it reaches the rows or the record, and the held run is written.
+
+    Gap: the engine is scripted.
+    """
+    step = Settling(monkeypatch)
+    turn, run = step.turns[1], step.run
+    hop = replace(turn, min2_positions=step.x)
+    close = replace(hop, saddle_positions=hop.saddle_positions + [0.05, 0, 0])
+    active = ActiveEventTable(SimpleNamespace(), None)
+    active.table = table(energy_barrier=[0.1, 0.1])
+    paths = [hop, close]
+    run.remove_repeats(active, step.y, 6, lambda i, _: Ok(paths[i]), lambda _, rows: [(paths[i].saddle_positions, value) for i in rows])  # fmt: skip
+    (report,) = run.filters
+    (pair,) = report["doubts"][0]["pairs"]
+    assert pair["not_refined"] == ["a further refinement gave no finite saddle"] * 2
+    assert list(active.table.energy_barrier) == [0.1, 0.1]
+    run.inspect(active, step.y, 6, lambda i, _: Ok(paths[i]))
+    run.keep_held(active, step.y)
+    run.finish("unresolved")
+    assert json.loads(run.summary.read_text())["held_step"]["audit"]["flagged"]
 
 
 @pytest.mark.parametrize(
@@ -1713,14 +1927,17 @@ def test_a_second_try_without_a_path_from_here_is_taken_out(
         (lambda _: np.inf, "its barrier is inf eV"),
         (lambda _: np.nan, "its barrier is nan eV"),
         (lambda limits: 0.002 if limits.r_nevalf_max < 6000 else -0.002, "once the list was settled"),
+        (lambda limits: 0.002 if limits.r_nevalf_max < 6000 else np.inf, "once the list was settled"),
+        (lambda limits: 0.002 if limits.r_nevalf_max < 6000 else np.nan, "once the list was settled"),
     ],
-    ids=["negative", "infinite", "not a number", "negative once settled"],
+    ids=["negative", "infinite", "not a number", "negative once settled", "infinite once settled", "not a number once settled"],
 )  # fmt: skip
 def test_a_way_back_needs_a_barrier_that_is_not_negative(monkeypatch, found, reason):
     """A way back over a negative or a non-finite barrier adds no rate, although the expected 0.030 eV is within 0.05 eV. The hold stays, and every candidate passes the collector.
 
-    In the last case the first refinement gives 0.002 eV. Its path fails in the list,
-    and the further refinement that settles it gives -0.002 eV.
+    In the last three cases the first refinement gives 0.002 eV. Its path fails in the
+    list, and the further refinement that settles it gives the bad barrier. The record
+    of the held run has to be written all the same.
     Gap: the engine and the relaxation are scripted.
     """
     monkeypatch.setattr(Settling, "BACK", 0.03)
@@ -1736,6 +1953,9 @@ def test_a_way_back_needs_a_barrier_that_is_not_negative(monkeypatch, found, rea
     rows = step.kmc.active_table.table
     assert step.listed == [(2, step.turning, "T")]
     assert (rows.energy_barrier >= 0).all() and (rows.k <= 1.25).all()
+    run.finish("unresolved")
+    held = json.loads(run.summary.read_text())["held_step"]
+    assert [c["reference"] for c in held["candidates"]] == [2]
     with pytest.raises(ValueError, match="invalid candidate barrier"):
         collector.number(-0.002, "candidate barrier")
     record, _ = step.draw()

@@ -1037,8 +1037,9 @@ class KMC:
         rotations whose refinement failed are tried again, and a lost way back of the
         last hop is refined from the saddle of that hop. What they give joins the
         list, which is then built and judged again by the same rules. A candidate of a
-        second try that is no exit of its own in the settled list is taken out again,
-        and the list is built and judged without it before the other chance is used.
+        second try that is no exit of this minimum in the settled list is taken out again,
+        and the list is built and judged without it before the other chance is used. One
+        that stays does not lower the share of a lost way back.
         """
         run, active = self.cu_pair, self.active_table
         assert run is not None and active is not None
@@ -1149,7 +1150,9 @@ class KMC:
             return False
         reverse = int(link)
         atom = move_atom(system.positions, saddle, system.cell, system.pbc)
-        if event_makes_hop(
+        if run.hop_returned(system.positions):
+            fault = "the last hop ended at the minimum it started from"
+        elif event_makes_hop(
             self.config, system, atom, events.loc[reverse], saddle, start
         ):
             refinement.n_run += 1  # one job, whatever becomes of it

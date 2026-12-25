@@ -590,7 +590,8 @@ class Refinement:
         there. No other placement is refined again. A placement that fails again
         replaces its entry. The seeds come from the stream of the added copies, so the
         random numbers of the draw stay as they are. Each result keeps its copy as
-        ``retried``, so that `withdraw` can take it back. Return how many gave a saddle.
+        ``retried``, so that `withdraw` can take it back. Return how many gave a candidate,
+        whether or not one is later merged into another row as its copy.
         """
         only: dict[tuple[int, int], set[int]] = {}
         for f in failures:

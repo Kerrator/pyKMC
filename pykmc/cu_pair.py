@@ -44,7 +44,9 @@ ROTATION_BARRIER_EV = 0.23  # of the on-site rotation, to weigh one that is miss
 MOVED_A = (
     0.1  # farthest a saddle may move when it is refined further, except a rotation
 )
-RETURN_A = 0.05  # largest atom distance between a hop and its way back
+# Largest atom distance between a hop and its way back. A path that ends no farther from
+# its start returns there, and is no exit
+RETURN_A = 0.05
 LAMMPS_SKIN_A = 2.0  # neighbour skin of LAMMPS in metal units, if none is set
 RETURN_EV = 0.05  # and largest difference of the way back from its expected barrier
 # Limits of the second try of a rotation whose refinement gave no saddle, made only
@@ -76,6 +78,18 @@ def retry_limits(partn: PartnConfig) -> dict[str, Any]:
 def is_barrier(value: float) -> bool:
     """Whether this can be the barrier of an exit: finite, and not negative."""
     return bool(np.isfinite(value)) and value >= 0
+
+
+def missing_saddle(found: tuple[np.ndarray, float] | None) -> str | None:
+    """Say what a further refinement gave if it is no saddle to use, None if it is one.
+
+    An engine can report success with a number that is not finite. That may reach
+    neither the rows nor the record, which holds finite numbers only.
+    """
+    if found is None:
+        return "no saddle"
+    finite = np.isfinite(found[0]).all() and np.isfinite(found[1])
+    return None if finite else "no finite saddle"
 
 
 class Draw(NamedTuple):
@@ -1751,8 +1765,9 @@ class CuPairRun:
         comparison uses this path. If the row is kept to represent copies compared on these
         refinements, a draw of the row uses it too.
         """
-        if found is None:
-            return "a further refinement gave no saddle"
+        missing = missing_saddle(found)
+        if found is None or missing:
+            return f"a further refinement gave {missing}"
         saddle, barrier = found[0], float(found[1])
         moved, reach = self.fcc.gap(saddle, path.saddle_positions), self._reach(path)
         change = abs(barrier - float(active.table.at[idx, "energy_barrier"]))
@@ -1910,9 +1925,10 @@ class CuPairRun:
         assert self._refine is not None and self._reconstruct is not None
         (found,) = self._refine(active, [idx])
         self._tight[idx] = "a further refinement gave no path"
-        if found is None:
+        missing = missing_saddle(found)
+        if found is None or missing:
             self._again[idx] = {}
-            return None, dict(retry="no saddle")
+            return None, dict(retry=missing)
         rows, saddle, barrier = active.table, found[0], float(found[1])
         first, turn = self._installed(rows.loc[idx])
         moved = self.fcc.gap(saddle, first)
@@ -2144,6 +2160,11 @@ class CuPairRun:
             and failure["reason"].startswith(ErrorType.EVENT_NOT_FOUND.name)
         ]
 
+    def hop_returned(self, before: np.ndarray) -> bool:
+        """Whether the last hop ended at the minimum it started from. It has no way back."""
+        assert self.last_hop is not None
+        return self.fcc.gap(self.last_hop[0], before) <= RETURN_A
+
     def lost_way_back(self) -> tuple[int, int, np.ndarray, np.ndarray] | None:
         """Return the event and the atom of the last hop, its saddle and its start.
 
@@ -2169,62 +2190,72 @@ class CuPairRun:
         """
         assert self.last_hop is not None
         start, hop, expected = self.last_hop
-        if not is_barrier(row["energy_barrier"]):
-            return f"its barrier is {row['energy_barrier']:.4g} eV"
-        moved, change = self.fcc.gap(saddle, hop), row["energy_barrier"] - expected
-        if not (moved <= self._return_limit(start) and abs(change) <= RETURN_EV):
+        barrier = float(row["energy_barrier"])
+        moved, change = self.fcc.gap(saddle, hop), barrier - expected
+        near = moved <= self._return_limit(start) and abs(change) <= RETURN_EV
+        if is_barrier(barrier) and not near:
             return f"another saddle, {moved:.4g} A and {change:.4g} eV from the expected one"  # fmt: skip
         trial: Any = SimpleNamespace(table=row.to_frame().T)
-        path, _ = self._path(trial, row.name, before, reconstruct)
+        path, fault = self._exit(trial, row.name, before, reconstruct)
         if path is None:
-            return str(trial.table.at[row.name, "failed"]["message"])
-        undoes, apart = self._undoes(path, float(row["energy_barrier"]))
+            return fault
+        undoes, apart = self._undoes(path, barrier)
         if undoes:
             return None
         return "it leads elsewhere, its saddle {:.4g} A and its product {:.4g} A from the hop's".format(*apart.values())  # fmt: skip
 
+    def _exit(
+        self,
+        active: ActiveEventTable,
+        idx: int,
+        before: np.ndarray,
+        reconstruct: Callable,
+    ) -> tuple[ReconstructionOutput | None, str]:
+        """Return a row's path if it is an exit of the current minimum, or why it is not.
+
+        This is the one rule for each row of a second try, and for each row that may be
+        the way back of the last hop:
+
+        - Its barrier is finite and not negative.
+        - Its path passes its reconstruction and starts at the current minimum. A draw
+          would execute that very path. Where a failed one landed does not count, unless
+          settling the list gave the row that path.
+        - It ends over 0.05 A from the current minimum, the limit for an added copy that
+          comes back (`_returns`).
+        """
+        barrier = float(active.table.at[idx, "energy_barrier"])
+        if not is_barrier(barrier):
+            return None, f"its barrier is {barrier:.4g} eV"
+        path, _ = self._path(active, idx, before, reconstruct)
+        if path is None:
+            why = active.table.at[idx, "failed"]["message"]
+            return None, f"its path does not link the current minimum to another one as predicted: {why}"  # fmt: skip
+        if self.fcc.gap(path.min2_positions, before) <= RETURN_A:
+            return None, "its path returns to the current minimum"
+        return path, ""
+
     def refused_retries(
         self, active: ActiveEventTable, before: np.ndarray, reconstruct: Callable
     ) -> dict[tuple[int, int, int], ErrorInfo]:
-        """Say which rows of a second try are no exit of their own in the settled list.
+        """Say which rows of a second try are no exit (`_exit`) in the settled list.
 
-        Their rates would lower the share of an exit that is still lost, so each has to
-        hold as the draw would execute it, also if settling gave it another path:
-
-        - Its barrier is finite and not negative.
-        - Its path starts at the current minimum and ends over 0.4 A from it. That is the
-          limit for the landing of a failed placement (`_landing`). A row that lands so
-          without the end its event predicts stays, and is judged as any such row.
-        - If no exit undoes the last hop, it is not within 0.4 A of both the saddle and
-          the start of that hop. Such a row can be the lost way back, measured too far
-          off to count as it, so it is no evidence of another exit either.
-
-        Return the reasons by atom, event and copy, and note them in the record.
+        Any other one stays, also near the way back of the last hop. It lowers no share of
+        a way back that is still lost (`_check_return`), so that one is tried all the
+        same. Return the reasons by atom, event and copy, and note them in the record.
         """
         rows = active.table
         if "retried" not in rows:
             return {}
-        lost = any(w["kind"] == "lost_return" for w in self.review["warnings"])
         refused = {}
         for idx in rows.index[rows["retried"].notna()]:
-            barrier = float(rows.at[idx, "energy_barrier"])
-            path, _ = self._path(active, idx, before, reconstruct)
+            path, reason = self._exit(active, idx, before, reconstruct)
             if path is None:
-                path = self._landing(rows.at[idx, "failed"], before)
-            kind, reason = ErrorType.REFINEMENT_INVALID_MINIMA, ""
-            if not is_barrier(barrier):
-                kind = ErrorType.REFINEMENT_INVALID_ENERGY_BARRIER
-                reason = f"its barrier is {barrier:.4g} eV"
-            elif path is None:
-                reason = "its path does not link the current minimum to another one"
-            elif self.fcc.gap(path.min2_positions, before) <= CLOSE_A:
-                reason = "its path returns to the current minimum"
-            elif lost:
-                undoes, apart = self._undoes(path, barrier)
-                if not undoes and max(apart.values()) <= CLOSE_A:
-                    reason = "it may be the lost way back, but its saddle is {:.4g} A and its product {:.4g} A from the hop's, over {:.4g} eV".format(*apart.values(), barrier)  # fmt: skip
-            if reason:
                 row = rows.loc[idx]
+                kind = (
+                    ErrorType.REFINEMENT_INVALID_MINIMA
+                    if is_barrier(row["energy_barrier"])
+                    else ErrorType.REFINEMENT_INVALID_ENERGY_BARRIER
+                )
                 key = int(row["atom_index"]), int(row["num_reference_event"]), int(row["retried"])  # fmt: skip
                 refused[key] = ErrorInfo(kind, reason)
         if refused:
@@ -2249,8 +2280,9 @@ class CuPairRun:
             return False
         rows = active.table
         holds = "way_back" in self.review
-        for idx in rows.index[self._rescued_rows(rows)]:
-            path, _ = self._path(active, idx, before, reconstruct)
+        rescued = rows.get("rescued", pd.Series(False, index=rows.index))
+        for idx in rows.index[rescued.eq(True)]:
+            path, _ = self._exit(active, idx, before, reconstruct)
             barrier = float(rows.at[idx, "energy_barrier"])
             holds &= path is not None and self._undoes(path, barrier)[0]
         if not holds:
@@ -2260,19 +2292,15 @@ class CuPairRun:
         return not holds
 
     @staticmethod
-    def _rescued_rows(rows: pd.DataFrame) -> pd.Series:
-        """Mark the rows that were refined from the saddle of the last hop."""
-        if "rescued" not in rows:
-            return pd.Series(False, index=rows.index)
-        return rows["rescued"].eq(True)
+    def _second_tries(rows: pd.DataFrame) -> pd.Series:
+        """Mark the rows of a second try, of a failed rotation or of the way back."""
+        tries = rows.reindex(columns=["rescued", "retried"])
+        return tries["rescued"].eq(True) | tries["retried"].notna()
 
     def _undoes(
         self, path: ReconstructionOutput, barrier: float
     ) -> tuple[bool, dict[str, float]]:
-        """Whether a path from this minimum undoes the last hop, and how far it is off.
-
-        A negative barrier is never that of an exit, however near the expected one it is.
-        """
+        """Whether an exit (`_exit`) undoes the last hop, and how far it is off."""
         assert self.last_hop is not None
         start, saddle, expected = self.last_hop
         apart = dict(
@@ -2280,8 +2308,7 @@ class CuPairRun:
             product_max_A=self.fcc.gap(path.min2_positions, start),
         )
         undoes = (
-            is_barrier(barrier)
-            and abs(barrier - expected) <= RETURN_EV
+            abs(barrier - expected) <= RETURN_EV
             and apart["saddle_max_A"] <= self._return_limit(start)
             and apart["product_max_A"] <= RETURN_A
         )
@@ -2296,8 +2323,9 @@ class CuPairRun:
         energies of the hop give. An atom that crosses the 9 A shell of an
         environment can hide that event. If the hop turned the interstitial on its
         site, as the labels of its atoms tell, the way back may stop elsewhere on
-        that flat saddle, so the limit of the saddle alone is wider there. A row that was
-        refined as the way back and is not does not count toward the total here.
+        that flat saddle, so the limit of the saddle alone is wider there. The rates of
+        second tries do not count toward the total here, as their event was not found at
+        first and can be the lost one, measured too far off.
         """
         if self.last_hop is None:
             return
@@ -2305,7 +2333,7 @@ class CuPairRun:
         rows = active.table
         gaps = (rows.energy_barrier - barrier).abs()
         for idx in gaps[gaps <= RETURN_EV].sort_values().index:
-            path, _ = self._path(active, idx, before, reconstruct)
+            path, _ = self._exit(active, idx, before, reconstruct)
             if path is None:
                 continue
             undoes, apart = self._undoes(path, float(rows.at[idx, "energy_barrier"]))
@@ -2318,7 +2346,7 @@ class CuPairRun:
             np.exp(-max(barrier, 0.0) / (KB * self.data["temperature_K"]))
         )
         # As much as refine_thr itself may leave out is no reason to hold a run
-        share = rate / (float(rows.k[~self._rescued_rows(rows)].sum()) + rate)
+        share = rate / (float(rows.k[~self._second_tries(rows)].sum()) + rate)
         flagged = share > 1 - self.data["refine_thr"]
         self._warn("lost_return", rate, flagged, barrier_eV=float(barrier))
 
