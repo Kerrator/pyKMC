@@ -197,8 +197,9 @@ and the wait is too short. Rows are copies if they agree as above and their barr
 most 1 meV. Of the listed rows, a verified one is kept before a failed one, except by the distant filter
 (`cu_unique_fast` in the table below). Among equals the rank decides, which is set before failed placements are
 settled. It starts with the lowest event number, then the lowest atom. In a tie a row that is no added copy comes
-first, then the lower barrier, then an order of the stored geometry. The distant filter goes by this rank alone, so it
-can keep a row that failed at first and then got a [valid path](#failed-placements-in-the-list) before a verified one.
+first, then the lower barrier, then an order of the stored geometry, and last the order of the table. The distant
+filter goes by this rank alone, so it can keep a row that failed at first and then got a
+[valid path](#failed-placements-in-the-list) before a verified one.
 
 | Key | Case | Rule |
 |---|---|---|
@@ -291,10 +292,12 @@ can be empty in that case. For a held step, `audit` is under `held_step` in `cu_
 
 Rows that share a label (event number, atom, barrier and rate) before failed placements are settled get a `tied_rank`. It
 is given in `restored`, `choices`, `merged` and `removed` (`kept_tied_rank` for a kept row). It counts these rows from 0,
-added copies last, in an order set by their positions, not by the order of the table, and is no ranking by distance. A
-row keeps its rank, or stays without one, when its barrier changes. So two labels that become equal later may have no
-ranks, or equal ones, and then the ranks do not tell them apart. The candidates of the draw, `doubts`, `settled`,
-`rerated` and the `near_` labels have no rank. So it cannot say which of several candidates with one label is meant.
+added copies last. The stored geometry orders rows that are otherwise equal. If that ties too, their order in the
+assembled table decides, in which the listed rows come before those that the engine dropped. The rank is no ranking by
+distance. A row keeps its rank, or stays without one, when its barrier changes. So two labels that become equal later
+may have no ranks, or equal ones, and then the ranks do not tell them apart. The candidates of the draw, `doubts`,
+`settled`, `rerated` and the `near_` labels have no rank. So it cannot say which of several candidates with one label is
+meant.
 
 Any other refined row that the engine dropped returns to the list (`audit.restored`) and is judged with it. A
 comparison that cannot be settled then flags the list. `placements.left_out` gives the engine's own reason for each

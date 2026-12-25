@@ -354,7 +354,7 @@ class CuPairRun:
         # Rows the engine had dropped: those that stay out, and those that return
         self.merged: list[dict[str, Any]] = []
         self.restored: list[dict[str, Any]] = []
-        # The place of each row in an order that does not depend on the table's
+        # The place of each row by its content, and by the table's order if that ties
         self._ranks: dict[int, int] = {}
         # And that among the rows with the same label before any is settled
         self._tied: dict[int, int] = {}
@@ -1130,7 +1130,7 @@ class CuPairRun:
         Those checks accept ``matching_score_thr`` (0.4 A in a prepared input) and, at
         one atom, 0.1 eV. Every refined row they dropped is reconstructed, whatever its
         rate, as the total is not final yet. It is compared again if it leads to another
-        minimum. They are sorted by content, not as dropped. Return the first label.
+        minimum. They are sorted by content, or as dropped if that ties. Return the first label.
         """
         dropped, active.dropped = active.dropped, None
         first = len(active.table)
@@ -1567,10 +1567,10 @@ class CuPairRun:
 
     @staticmethod
     def _content(row: pd.Series) -> tuple:
-        """Return what a row holds, to order rows whatever their place in the table.
+        """Return what a row holds, to order rows by that before their place in the table.
 
         The event number comes first, then the atom. The rest tells apart the copies
-        that one event has at one atom.
+        that one event has at one atom, unless they are stored alike.
         """
         names = ("saddle_positions", "final_positions", "outer_atoms", "outer_saddle_displacements")  # fmt: skip
         arrays = [row.get(name) for name in names]

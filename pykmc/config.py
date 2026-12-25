@@ -2472,7 +2472,7 @@ class Config(BaseModel):
 
     @model_validator(mode="after")
     def check_cu_pair(self) -> "Config":
-        """Require one unbiased draw from a full-cell, freshly refined list per record."""
+        """Check the Cu pair options. A recorded run refuses, for example, bias and recycling."""
         c, search = self.control, self.eventsearch
         if c.cu_pair_run_id is None:
             if c.cu_check_paths:
