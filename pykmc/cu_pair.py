@@ -37,7 +37,7 @@ FAR_ENVIRONMENTS = 6  # labels of a cell whose two defects do not overlap
 SAME_A = 0.01  # largest atom distance between two copies of one path
 SAME_EV = 0.001  # and largest difference of their barriers
 CLOSE_A = (
-    0.4  # nearer saddles to one product are refined further before they count apart
+    0.4  # nearer saddles to one product can need a further refinement to count apart
 )
 MERGE_EV = 0.005  # largest barrier difference of two close saddles of one rotation
 ROTATION_BARRIER_EV = 0.23  # of the on-site rotation, to weigh one that is missing
@@ -335,7 +335,7 @@ class CuPairRun:
         self._relax: Callable | None = None
         # The second failure of a row that was refined again, empty without a saddle
         self._again: dict[int, dict[str, Any]] = {}
-        self._stepped: set[int] = set()  # failed rows moved back along their ridge
+        self._stepped: set[int] = set()  # failed rows already tried for a step back
         self._sides: dict[int, Sides | None] = {}
         self._before = np.asarray(system.positions)
         # A row refined further, or why that says nothing of it
@@ -505,10 +505,10 @@ class CuPairRun:
     ) -> tuple[ReconstructionOutput | None, str]:
         """Return a row's path if it starts at the current minimum, and its state.
 
-        A path that holds is kept in the row's ``checked`` cell, and the draw executes
-        it. Its start is confirmed first, because the engine accepts one within the
-        matching tolerance. The audit reuses a failure in the ``failed`` cell until the
-        list is rebuilt or the row gets a new path. If drawn, the row can be tried again.
+        A path that holds is kept in the ``checked`` cell for a draw, unless `_resolve`
+        replaces it. Its start is checked first, as the engine accepts one within its
+        tolerance. The audit reuses a failure in the ``failed`` cell until the list is
+        rebuilt or the row gets a new path. If drawn, the row can be tried again.
         """
         rows = active.table
         for column in ("checked", "failed"):
@@ -992,14 +992,13 @@ class CuPairRun:
         judged: dict[int, tuple[dict, dict]],
         rows: list[int],
     ) -> bool:
-        """Move failed rotations 0.01 A back along their ridge, each once per `_settle`.
+        """Try failed rotations 0.01 A back along their ridge, each once per `_settle`.
 
-        A refinement slides along the flat ridge of a rotation toward the neighbouring
-        site. It can stop just past the place up to which the ridge leads to the
-        current minimum. Saddles within 0.01 A count as one, so the row's saddle is
-        moved by that much, straight away from its further refinement. The row takes
-        that path only if it starts at the current minimum and makes the signed turn
-        that the event predicts. Its barrier stays. Return whether a row did.
+        A refinement can slide along a rotation's flat ridge toward the next site, and
+        stop just past the part leading to the current minimum. The step is 0.01 A, the
+        saddle-distance tolerance for copies, straight away from the further refinement.
+        The row takes it only if the path starts at this minimum and makes the signed
+        turn its event predicts. Its barrier stays. Return whether a row did.
         """
         assert self._reconstruct is not None
         moved = False
@@ -1127,10 +1126,11 @@ class CuPairRun:
     def _take_back(self, active: ActiveEventTable) -> int:
         """Append the rows that the engine's own duplicate checks dropped.
 
-        Those checks accept ``matching_score_thr`` (0.4 A in a prepared input) and, at
-        one atom, 0.1 eV. Every refined row they dropped is reconstructed, whatever its
-        rate, as the total is not final yet. It is compared again if it leads to another
-        minimum. They are sorted by content, or as dropped if that ties. Return the first label.
+        Those checks accept ``matching_score_thr`` (0.4 A in a prepared input). Ordinary
+        rows at one atom also need barriers within 0.1 eV. The later check of added
+        copies has no barrier cutoff. Each refined row they dropped is reconstructed at
+        any rate, as the total is not final yet, and compared again if it leads to
+        another minimum. Sort them by content, ties as dropped. Return the first label.
         """
         dropped, active.dropped = active.dropped, None
         first = len(active.table)
@@ -1592,10 +1592,9 @@ class CuPairRun:
     ) -> tuple[bool | None, dict[str, Any]]:
         """Whether two paths are one, None if that cannot be told, and the evidence.
 
-        This is the only comparison for copies. They agree at the start, the saddle
-        and the product. At the force limit of a refinement, those of one hop stop up
-        to about 0.01 A apart, so close saddles are refined further and compared
-        again, by `_compare_further`.
+        This is the only comparison for copies: start, saddle and product. At a
+        refinement's force limit, those of one hop can stop up to about 0.01 A apart, so
+        close saddles are refined further and compared again, by `_compare_further`.
 
         An on-site rotation, told by the atoms' labels, can have a direction along
         which its energy changes by some 0.01 meV over 0.1 A. More force calls do
@@ -1696,9 +1695,10 @@ class CuPairRun:
     ) -> Tight | str:
         """Return a further refinement if it still describes the row's path, or why not.
 
-        The search may leave the first saddle for another one. It has to stay near
-        it, in place and in energy. It is reconstructed again and has to link the
-        same two minima, and that path is the one that is compared and executed.
+        The search may leave the first saddle for another one. It has to stay near it, in
+        place and in energy, and its reconstruction has to link the same two minima. The
+        comparison uses this path. If the row is kept to represent copies compared on these
+        refinements, a draw of the row uses it too.
         """
         if found is None:
             return "a further refinement gave no saddle"

@@ -250,8 +250,9 @@ A comparison that is not settled flags the list. If every pair of a group agrees
 refinement, every pair of that group is compared on it. The kept row takes over the path that was compared, so the draw executes that one. If its
 barrier is more than 1 meV from the listed one, it gets that barrier and its rate too (`rerated`).
 
-**The engine removes duplicates first,** within its matching threshold, 0.4 Å in the prepared input, and, at one
-atom, within 0.1 eV. It also drops an added copy that fails its reconstruction or comes back to the start. With
+**The engine removes duplicates first,** within its matching threshold, 0.4 Å in the prepared input. For ordinary rows
+at the same atom it also requires a barrier difference below 0.1 eV. Its later check of added copies has no barrier
+cutoff. The engine also drops an added copy that fails its reconstruction or comes back to the start. With
 `cu_check_paths`, each refined row it dropped is reconstructed, whatever its rate, and compared again if that gives a
 path to another minimum. `audit.merged` lists every one of these that stays out, with its evidence. The
 collector checks the recorded numbers of each merge in accepted steps. It skips the held list.
