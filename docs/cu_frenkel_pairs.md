@@ -99,21 +99,38 @@ Before a flagged list is held, two things are tried, each at most once in a step
 list is still flagged after the first. A list that is not flagged is never changed by them.
 
 1. **Failed rotations are refined again.** These are the placements in `placements.failed` with a stored barrier from
-   0.16 to 0.35 eV for which pARTn gave no saddle within its limits. A pair in a strained cell can need more force
+   0.16 to 0.35 eV for which pARTn gave no saddle within its limits. For a pair that is not distant, such a failure
+   alone is only a warning, so something else has to flag the list. A pair in a strained cell can need more force
    calls, and many small shifts can add up to more than 0.4 Å over all atoms although the saddle is the right one. The
    second try allows 600 force calls (`r_nevalf_max`) and 0.8 Å over all atoms (`r_delr_sad_thr`), or the values of
-   the input if they are larger. No single atom may be more than 0.4 Å from where it started (`r_delr_sad_max_thr`).
-   The barrier must still be within `refined_energy_thr` of the stored one.
+   the input if they are larger. An atom that is 0.4 Å or more from where it started refuses the saddle, or a smaller
+   `r_delr_sad_max_thr` of the input. That bounds the shifts and does not prove that it is the same saddle. The barrier
+   must still be within `refined_energy_thr` of the stored one, and the list is checked again below. The force calls
+   are per attempt of pARTn. With the default five attempts (`r_max_attempts`), one placement can use up to
+   3,000, without the relaxation of the other atoms before the first.
 2. **A lost way back is refined from the saddle of the hop.** An atom that crosses the 9 Å shell changes the label
    of the environment, so the stored reverse of the hop is no longer tried at its atom. The saddle and the minimum
    before the hop are known from the step before, so they are used instead, under the usual limits of the
-   refinement. The result joins the list only if its barrier and its saddle are within the limits of `lost_return`.
-   It carries the number of the stored reverse. If the catalogue has none, nothing is tried.
+   refinement. It is centred on the atom that moves most from the present minimum to that saddle, which can be another
+   one than in the hop. The result carries the number of the stored reverse. If the catalogue has none, nothing is
+   tried. If the path of that stored event, matched onto the present atoms around that centre, does not lead over the
+   saddle to the minimum before the hop, nothing is refined. Labels are not compared for this, because each of the
+   two events is labelled around its own centre. The refined path is then reconstructed by itself. It joins the list
+   only if its barrier, its saddle and its product, over the whole cell, are within the limits of `lost_return`. If
+   that no longer holds once the list is settled, it is taken out again and the list is built without it.
 
 If either gives a candidate, the list is built, compared and judged again from the start by the same rules, with the same
-limits. If it is still flagged, it is held. `audit.rescued` gives what was tried: `kind` (`retry` or `way_back`), the
-`placements`, or the `reference` and the `atom`, and `found`. The limits of the second try are fixed in the code, so runs
-that can be pooled share them.
+limits. If it is still flagged, it is held. The seeds of the second tries, and of every refinement that they cause later
+in the step, come from a stream of their own, so the random numbers of the draw stay the same.
+
+`audit.rescued` gives what was tried, by `kind`. A `retry` has the `placements` with their first reason, and `found`
+counts the candidates. The last reason of one that failed again is in `placements.failed`. A `way_back` has the event
+and the atom of the hop (`hop_reference`, `hop_atom`), the stored reverse and the atom it was centred on (`reference`,
+`atom`), `found`, and the `reason` if it was not found.
+
+The limits of a second try depend on the input. `cu_pair.json` records those of a first try (`refine_evaluations`,
+`refine_norm_A`, `refine_atom_A`) and of a second one (`retry_evaluations`, `retry_norm_A`, `retry_atom_A`), and runs
+that differ in any of them are not pooled.
 
 Only the exits named above are recovered. Another exit that a changed label hides has no known saddle, and is
 found only by the searches of the new label.
@@ -556,6 +573,8 @@ rejection, the peaks take rates from before the first draw and the total of the 
 | `lammps_…`, `partn_…`, `ira_…` | `sha256` and `wrapper_sha256` of each |
 | `potential_sha256` | Digest of the potential |
 | `fire_mode`, `neighbor_skin_A`, `searches_per_label`, `refine_attempts` | `--driver`, `--skin`, `--searches`, `--refine-attempts` |
+| `refine_evaluations`, `refine_norm_A`, `refine_atom_A` | Limits of a refinement: `r_nevalf_max` per attempt, `r_delr_sad_thr`, `r_delr_sad_max_thr` (blank if unset) |
+| `retry_evaluations`, `retry_norm_A`, `retry_atom_A` | The same limits of a [second try](#second-tries-for-a-list-in-doubt) |
 | `refine_thr`, `refine_all`, `check_paths`, `check_rotations`, `unique_fast`, `unique_all`, `hold` | The options of the same name. `hold` is true only if `check_paths` is too |
 | `mpi_sessions`, `sites`, `a_A`, `k0_ps_inv`, `kb_eV_K` | Workers, lattice sites, lattice constant, prefactor, Boltzmann constant |
 

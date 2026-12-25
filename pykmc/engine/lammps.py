@@ -926,7 +926,6 @@ class LammpsEngine(Engine):
         last_delr_sad = (
             None  # rank 0: saddle distance of the last attempt, if it found one
         )
-        farthest_thr = config.partn.r_delr_sad_max_thr
         farthest = None  # and that of the atom that moved farthest, if it is limited
         atoms_frozen = self._make_frozen_group(config, positions, types, atom_map)
         self._apply_frozen_fix("f_frozen_pre", atoms_frozen)
@@ -937,43 +936,25 @@ class LammpsEngine(Engine):
             self._start_partn(config, config.partn.r_dmax, atoms_frozen)
             self._run_partn(artn, config, config.partn.r_nevalf_max, atoms_frozen)
 
+            error = cause = None
             if self._is_rank0:
-                err = artn.get_error()
-                last_delr_sad = farthest = None
-                if err[0] == 0:
-                    delr_sad = artn.extract("delr_sad")
-                    last_delr_sad = delr_sad
-                    if farthest_thr is not None:
-                        farthest = self._farthest_shift(artn)
-                    if delr_sad < config.partn.r_delr_sad_thr and (
-                        farthest is None or farthest < farthest_thr
-                    ):
-                        E_sad = artn.extract("etot_sad")
-                        E_result = E_sad - E_init
-                        saddlepositions = self._positions_from_lammps(
-                            artn.extract("tau_sad")
-                        )
-                        if use_av:
-                            saddlepositions_results = positions.copy()
-                            for i, atom_idx in enumerate(atom_map):
-                                saddlepositions_results[atom_idx] = saddlepositions[i]
-                        else:
-                            saddlepositions_results = saddlepositions
-                        exit_flag = True
-                        result = Ok(
-                            EventRefinementOutput(
-                                central_atom_index=central_atom_idx,
-                                saddle_positions=saddlepositions_results,
-                                E_saddle=E_result,
-                                refined="T",
-                            )
-                        )
+                try:
+                    result, last_delr_sad, farthest = self._read_refined(
+                        artn, config, central_atom_idx, E_init, positions, atom_map
+                    )
+                    exit_flag = result is not None
+                except Exception as exc:
+                    if self.comm is None or self.comm.Get_size() == 1:
+                        raise
+                    error, cause = f"{type(exc).__name__}: {exc}", exc
 
-            exit_flag = (
-                self.comm.bcast(exit_flag, root=0)
-                if self.comm is not None
-                else exit_flag
-            )
+            # The other ranks wait here, so an error of the leader has to pass as well
+            if self.comm is not None:
+                exit_flag, error = self.comm.bcast((exit_flag, error), root=0)
+            if error is not None:
+                raise RuntimeError(
+                    f"Reading pARTn's refinement failed on the session leader: {error}"
+                ) from cause
             if exit_flag:
                 self._remove_frozen_fix("f_frozen_pre", atoms_frozen)
                 self._delete_frozen_group(atoms_frozen)
@@ -1013,6 +994,46 @@ class LammpsEngine(Engine):
                     )
                 )
             return None
+
+    def _read_refined(
+        self,
+        artn: Any,
+        config: Config,
+        central_atom_idx: int,
+        E_init: float,
+        positions: np.ndarray | None,
+        atom_map: np.ndarray | list[int] | None,
+    ) -> tuple[Ok[EventRefinementOutput] | None, float | None, float | None]:
+        """Read one attempt on the session leader, the only rank that has its results.
+
+        Return the saddle if it is within the distance limits, and how far it is from
+        the start: the norm over all atoms, if there is a saddle, and the largest
+        distance of one atom, if that is limited too.
+        """
+        if artn.get_error()[0] != 0:
+            return None, None, None
+        limits = config.partn
+        delr_sad, farthest = artn.extract("delr_sad"), None
+        if limits.r_delr_sad_max_thr is not None:
+            farthest = self._farthest_shift(artn)
+        if not delr_sad < limits.r_delr_sad_thr or not (
+            farthest is None or farthest < limits.r_delr_sad_max_thr
+        ):
+            return None, delr_sad, farthest
+        energy = artn.extract("etot_sad") - E_init
+        saddle = self._positions_from_lammps(artn.extract("tau_sad"))
+        if atom_map is not None:  # an active volume: the rest stays at the minimum
+            whole = positions.copy()
+            for i, atom_idx in enumerate(atom_map):
+                whole[atom_idx] = saddle[i]
+            saddle = whole
+        found = EventRefinementOutput(
+            central_atom_index=central_atom_idx,
+            saddle_positions=saddle,
+            E_saddle=energy,
+            refined="T",
+        )
+        return Ok(found), delr_sad, farthest
 
     def _farthest_shift(self, artn: Any) -> float:
         """Return the largest distance of an atom between pARTn's start and its saddle."""

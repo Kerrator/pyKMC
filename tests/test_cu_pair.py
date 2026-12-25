@@ -3,6 +3,8 @@
 import ctypes
 import hashlib
 import json
+import tempfile
+from concurrent.futures import Future
 from dataclasses import replace
 from itertools import permutations
 from pathlib import Path
@@ -19,6 +21,9 @@ from pykmc.cu_pair import FCC, RETRY_LIMITS, CuPairRun, Draw
 from pykmc.event_table import ActiveEventTable
 from pykmc.kmc import KMC
 from pykmc.neighbors_list import NeighborsList
+from pykmc.rate_constant import RateConstant
+from pykmc.rate_constant.strategies.constant import ConstantStrategy
+from pykmc.refinement import Refinement, event_makes_hop
 from pykmc.result import (
     Err,
     ErrorInfo,
@@ -27,6 +32,7 @@ from pykmc.result import (
     Ok,
     ReconstructionOutput,
 )
+from pykmc.rng import draw_seed
 from pykmc.system import System
 from pykmc.utils import native
 from scripts import collect_cu_pairs as collector
@@ -347,6 +353,7 @@ def test_the_script_defaults_are_the_checked_settings():
     once = config("--refine-attempts", "1")
     assert once.partn.r_max_attempts == 1
     assert CuPairRun(once, pair()[0]).data["refine_attempts"] == 1
+    limit = "\n[pARTn]\n", "\n[pARTn]\nr_delr_sad_max_thr = {}\n"
     for bad in (["--refine-attempts", "0"], ["--refine-thr", "0"], ["--k0", "nan"], ["--no-check-paths"], ["--seed", "0"], ["--no-unique-fast"]):  # fmt: skip
         with pytest.raises(ValueError):
             config(*bad)
@@ -359,7 +366,11 @@ def test_the_script_defaults_are_the_checked_settings():
         ("style = partn\n", "style = partn\nactive_volume = True\nrmov = 14\nrbuff = 6\n"),
         ("seed = 12", "seed = 0"),
         ("cu_pair_run_id = 3\n", ""),
+        (limit[0], limit[1].format("inf")),
+        (limit[0], limit[1].format("nan")),
+        (limit[0], "\n[pARTn]\nr_delr_sad_thr = inf\n"),
     ):  # fmt: skip
+        assert old in text
         Path("bad.in").write_text(text.replace(old, new, 1))
         with pytest.raises(ValueError):
             Config.from_ini_file("bad.in")
@@ -1313,102 +1324,337 @@ def test_failing_slow_exits_near_the_vacancy_are_reported():
     assert reviewed(lost, 0.07) == (["unresolved_exit"], True)
 
 
+def stored(ref, start, path, atom, barrier, backward=-1, label=None):
+    """Return the catalogue row of a path from ``start``, centred on ``atom``, with no symmetry."""
+    fcc, x = FCC(start), start.positions
+    near = np.asarray(NeighborsList(start, 3.0, 9.0).get_neighbors("rcut", atom))
+    initial = x[atom] + fcc.wrap(x[near] - x[atom])
+    return dict(
+        idx_ref=ref,
+        event_id=label or f"start of {ref}",
+        id_final=f"end of {ref}",
+        initial_positions=initial,
+        saddle_positions=initial + fcc.wrap(path.saddle_positions - x)[near],
+        final_positions=initial + fcc.wrap(path.min2_positions - x)[near],
+        types=["Cu"] * len(near),
+        energy_barrier=barrier,
+        k=1.25 * np.exp(-barrier / (KB * 500)),
+        k_pref=1.25,
+        move_atom_idx=int(np.flatnonzero(near == atom)[0]),
+        sym_matrix=[np.eye(3)],
+        sym_perm=[np.arange(len(near))],
+        sym_native=1,
+        idx_backward=backward,
+    )
+
+
+class Settling:
+    """The step after a hop that lost its way back, with a scripted engine.
+
+    The tables, the registration, the rates, the reconstruction and the settlement are
+    those of a run. ``barrier`` says over what barrier the engine finds the saddle that
+    a job starts from, None for no saddle, and ``missed`` by how much the n-th
+    relaxation toward the previous minimum misses it.
+    """
+
+    BACK = 0.189596
+
+    def __init__(self, monkeypatch, *options, **limits):
+        monkeypatch.chdir(tempfile.mkdtemp(dir="."))
+        cell, hops, _ = far_pair()
+        fcc = FCC(cell)
+        # Small shifts leave one way to register an event, as it is stored without copies
+        shifts = np.random.default_rng(1).uniform(-0.02, 0.02, cell.positions.shape)
+        x = cell.positions = (cell.positions + shifts) % 28.0
+        y = (hops[0].min2_positions + shifts) % 28.0
+        # From x one atom moves most to the saddle, and from y another one
+        step = fcc.wrap(y - x)
+        self.hop_atom, self.atom = map(int, np.argsort(-np.linalg.norm(step, axis=1), kind="stable")[:2])  # fmt: skip
+        part = np.full((len(x), 1), 0.5)
+        part[self.hop_atom], part[self.atom] = 0.9, 0.35
+        saddle = (x + part * step) % 28.0
+        self.system = System(cell.types, y.copy(), cell.cell, cell.pbc)
+        self.config = config("--no-check-rotations", "--refine-thr", "0.9", *options)  # fmt: skip
+        for name, value in limits.items():
+            setattr(self.config.partn, name, value)
+        self.run = run = CuPairRun(self.config, cell)
+        hop = ReconstructionOutput(x, saddle, y, -1.0, min1_etot=-1.0)
+        drawn = table(energy_barrier=[self.BACK], num_reference_event=[4], atom_index=[self.hop_atom])  # fmt: skip
+        run.accept(Draw(1, 0, 1.0, 0.05, 1e-12), drawn, x, hop, y)
+        self.back = ReconstructionOutput(y, saddle, x, -1.0)
+        # Two other exits of y: the split interstitial turns on its site
+        i, j = run.geometry["sia_atoms"]
+        half = fcc.wrap(y[i] - y[j]) / 2
+        self.turns = []
+        for sense in (1, -1):
+            end = y.copy()
+            end[[i, j]] = y[j] + half + np.outer([sense, -sense], np.roll(half, 1))
+            top = y + fcc.wrap(end - y) / 2
+            self.turns.append(ReconstructionOutput(y, top % 28.0, end % 28.0, -1.0))
+        self.fcc, self.x, self.y, self.turning = fcc, x, y, i
+        self.events = [
+            stored(2, self.system, self.turns[0], i, 0.1, label="here"),
+            stored(4, cell, hop, self.hop_atom, self.BACK, 9),
+            stored(9, self.system, self.back, self.atom, self.BACK, 4),
+        ]
+        self.sites = {"here": [i]}
+        self.jobs, self.said, self.relaxed, self.moved = [], [], 0, 0.0
+        self.barrier = {id(self.back): self.BACK, id(self.turns[0]): 0.1}
+        self.missed, self.reason = lambda n: 0.0, lambda: "STEPS"
+        self.kmc = kmc = KMC.__new__(KMC)
+        kmc.cu_pair, kmc.config, kmc.system = run, self.config, self.system
+        kmc.total_energy, kmc.event_cache = -1.0, None
+        kmc.neighbors_list = NeighborsList(self.system, 3.0, 9.0)
+        kmc.atomic_environment = SimpleNamespace(atomic_environment_list=["here"], get_atoms_with_id=lambda label: self.sites.get(label, []))  # fmt: skip
+        say = dict.fromkeys(("info", "warning", "error"), lambda _, line: self.said.append(line))  # fmt: skip
+        kmc.loggers = SimpleNamespace(progress_bar=lambda *_: None, **say)
+        kmc.manager = SimpleNamespace(partn_refine=self.refine, group_minimize_with_results=self.relax)  # fmt: skip
+        rates = RateConstant(ConstantStrategy(SimpleNamespace(k0=1.25)), 500.0)
+        kmc.active_table = ActiveEventTable(self.config, rates)
+        kmc.rng, kmc.added_rng = np.random.default_rng(12), np.random.default_rng(13)
+        monkeypatch.setattr(kmc, "_save", lambda: None, raising=False)
+        monkeypatch.setattr(kmc, "_close", lambda _: None, raising=False)
+
+    def path(self, frame):
+        """Return the path whose saddle is nearest to a frame."""
+        return min((self.back, *self.turns), key=lambda p: self.fcc.gap(p.saddle_positions, frame))  # fmt: skip
+
+    def refine(self, **job):
+        self.jobs.append(job)
+        barrier = self.barrier[id(self.path(job["positions"]))]
+        future = Future()
+        if barrier is None:
+            future.set_result(Err(ErrorInfo(ErrorType.EVENT_NOT_FOUND, "no event found", details=(1, self.reason()))))  # fmt: skip
+        else:
+            saddle = job["positions"].copy()
+            if self.path(saddle) is self.back:
+                saddle[:, 0] += self.moved
+            future.set_result(Ok(EventRefinementOutput(job["central_atom_idx"], saddle, barrier - 1.0, refined="T")))  # fmt: skip
+        return future
+
+    def relax(self, config, positions, types):
+        """Go to the side of the nearest saddle that the frame was pushed to."""
+        path, wrap = self.path(positions), self.fcc.wrap
+        pushed = wrap(positions - path.saddle_positions)
+        ends = path.min1_positions, path.min2_positions
+        end = max(ends, key=lambda m: np.vdot(pushed, wrap(m - path.saddle_positions)))
+        end = end.copy()
+        if path is self.back and np.allclose(end, self.x):
+            self.relaxed += 1
+            end[self.turning + 5, 2] += self.missed(self.relaxed)
+        return end, -1.0
+
+    def settle(self):
+        """Place the catalogue, settle the list and return the refinement."""
+        kmc = self.kmc
+        rows = pd.DataFrame(self.events)
+        kmc.reference_table = SimpleNamespace(table=rows)
+        subset = rows[rows.event_id.isin(list(self.sites))]
+        refinement = Refinement(self.config, kmc.loggers, self.system, kmc.neighbors_list, kmc.atomic_environment, kmc.manager, rng=kmc.rng, added_rng=kmc.added_rng)  # fmt: skip
+        refinement.execute(subset, kmc.total_energy)
+        kmc.add_active_events(refinement.get_successes_results())
+        kmc._deduplicate(kmc.active_table)
+        self.stream = kmc.rng.bit_generator.state
+        kmc._settle_cu_pair(refinement, subset)
+        return refinement
+
+    @property
+    def listed(self):
+        """The event, the atom and the mark of each row of the settled list."""
+        rows = self.kmc.active_table.table
+        return sorted(zip(rows.num_reference_event, rows.atom_index, rows.refined, strict=True))  # fmt: skip
+
+
 def test_a_list_in_doubt_gets_its_way_back_and_its_failed_rotations_again(monkeypatch):
     """Before a hold, the way back is refined from the saddle of the hop, and failed rotations are refined again. The audit still decides.
 
-    A saddle that is not the one of the hop leaves the hold, and a list that is not
-    in doubt causes no refinement.
+    The way back is centred on the atom that moves most from the present minimum, not
+    on the atom of the hop. A saddle that is not the one of the hop leaves the hold, and
+    a list that is not in doubt causes no refinement.
     Gap: no example loses an exit to a changed label or to the limits of a refinement.
     """
-    cell, hops, _ = far_pair()
-    x, hop, other = cell.positions, hops[0], hops[1]
-    y = hop.min2_positions % 28.0
-    run = CuPairRun(config("--no-check-rotations"), cell)
-    atom = int(np.argmax(np.linalg.norm(run.fcc.wrap(y - x), axis=1)))
-    run.accept(
-        Draw(1, 0, 1.0, 0.05, 1e-12),
-        table(energy_barrier=[0.1], num_reference_event=[4], atom_index=[atom]),
-        x,
-        ReconstructionOutput(x, hop.saddle_positions, y, -1.02, min1_etot=-1.0),
-        y,
-    )
-    elsewhere = ReconstructionOutput(y, y + 0.1, other.min2_positions, 0.0)
-    kmc = KMC.__new__(KMC)
-    kmc.cu_pair, kmc.total_energy, kmc.config = run, -1.02, config()
-    kmc.system = System(cell.types, y.copy(), cell.cell, cell.pbc)
-    kmc.neighbors_list = NeighborsList(kmc.system, 3.0, 9.0)
-    kmc.atomic_environment = SimpleNamespace(atomic_environment_list=[1])
-    kmc.loggers = SimpleNamespace(warning=lambda *_: None, error=lambda *_: None, info=lambda *_: None)  # fmt: skip
-    kmc.reference_table = SimpleNamespace(table=pd.DataFrame(dict(idx_ref=[4, 9], idx_backward=[9, 4])))  # fmt: skip
-    kmc._deduplicate = lambda _: None
+    retried = []
 
-    def add(events):
-        rows = table(
-            energy_barrier=[0.13] + [e.dE_forward for e in events],
-            num_reference_event=[2] + [e.num_reference_event for e in events],
-        )
-        rows["event"] = [None, *events]
-        kmc.active_table.table = rows
+    def retry(self, _subset, _energy, failures, limits):
+        retried.append((failures, limits))
+        return 0
 
-    def reconstruct(idx, active, **_):
-        event = active.table.at[idx, "event"]
-        if event is None:
-            return Ok(elsewhere)
-        saddle, end = y.copy(), y.copy()
-        saddle[event.neighbors] = event.saddle_positions
-        saddle[event.outer_atoms] += event.outer_saddle_displacements
-        end[event.neighbors] = event.min2_positions
-        return Ok(ReconstructionOutput(y, saddle, end, 0.0))
+    monkeypatch.setattr(Refinement, "retry", retry)
 
-    kmc.add_active_events, kmc._reconstruction_active_event = add, reconstruct
-    for name in ("remove_repeats", "further_cut", "note_placements"):
-        monkeypatch.setattr(run, name, lambda *_: None)
-
-    def settled(moved, failed=()):
+    def settled(moved, failed=(), hold=True, hop=True):
         """Settle a list without the way back, whose saddle is found ``moved`` A away."""
-        jobs, retried = [], []
+        step = Settling(monkeypatch)
+        run, step.moved = step.run, moved
+        run.hold = hold
+        if not hop:
+            run.last_hop = None
+        run.note_placements = lambda *_: setattr(run, "placements", dict(failed=list(failed)))  # fmt: skip
+        retried.clear()
+        step.settle()
+        return step, run.review, [job["central_atom_idx"] for job in step.jobs[1:]]
 
-        def refine(**job):
-            jobs.append(job)
-            event = EventRefinementOutput(job["central_atom_idx"], job["positions"] + [moved, 0, 0], -0.9, refined="T")  # fmt: skip
-            return SimpleNamespace(result=lambda: Ok(event))
-
-        def retry(_subset, _energy, failures, limits):
-            retried.append((failures, limits))
-            return 0
-
-        kmc.manager = SimpleNamespace(partn_refine=refine)
-        kmc.added_rng = np.random.default_rng(5)
-        kmc.active_table = ActiveEventTable(SimpleNamespace(), None)
-        run.placements = dict(failed=list(failed))
-        refinement = SimpleNamespace(results=[], retry=retry)
-        refinement.get_successes_results = lambda: [r.ok_value() for r in refinement.results]  # fmt: skip
-        add([])
-        kmc._settle_cu_pair(refinement, None)
-        return jobs, retried
-
-    ((job,), retried) = settled(0.0)
-    assert not run.review["flagged"] and retried == []
-    assert job["central_atom_idx"] == atom
-    way_back = run.review["way_back"]
-    assert (way_back["reference"], way_back["atom"]) == (9, 1)
+    step, review, jobs = settled(0.0)
+    assert not review["flagged"] and retried == []
+    assert jobs == [step.atom] != [step.hop_atom]
+    way_back = review["way_back"]
+    assert (way_back["reference"], way_back["atom"]) == (9, step.atom)
     assert way_back["saddle_max_A"] < 1e-9 and way_back["product_max_A"] < 1e-9
-    assert [r["found"] for r in run.review["rescued"]] == [True]
+    (entry,) = review["rescued"]
+    assert entry == dict(kind="way_back", hop_reference=4, hop_atom=step.hop_atom, reference=9, atom=step.atom, found=True)  # fmt: skip
 
     # Another saddle is no way back. The rotations that found no saddle come first
     band = dict(reference=7, atom=3, copy=1, copies=1, barrier_eV=0.23, rate_ps_inv=0.01, reason="EVENT_NOT_FOUND: STEPS")  # fmt: skip
     others = [band | dict(reason="NO_MATCH"), band | dict(barrier_eV=0.5)]
-    run.hold = False
-    jobs, retried = settled(0.1, [band, *others])
-    assert run.review["flagged"] and len(jobs) == 1
+    step, review, jobs = settled(0.1, [band, *others], hold=False)
+    assert review["flagged"] and len(jobs) == 1
     assert retried == [([band], RETRY_LIMITS)]
-    assert [(r["kind"], r["found"]) for r in run.review["rescued"]] == [("retry", 0), ("way_back", False)]  # fmt: skip
-    run.hold = True
-    monkeypatch.setattr(kmc, "_save", lambda: None, raising=False)
-    monkeypatch.setattr(kmc, "_close", lambda *_: None, raising=False)
-    settled(0.1)
-    assert run.held.is_file()
+    assert [(r["kind"], r["found"]) for r in review["rescued"]] == [("retry", 0), ("way_back", False)]  # fmt: skip
+    assert review["rescued"][1]["reason"].startswith("another saddle")
+    assert not step.run.held.is_file()
+    assert settled(0.1)[0].run.held.is_file()
 
-    run.last_hop = None
-    assert settled(0.0, [band]) == ([], [])
-    assert not run.review["flagged"] and run.review["rescued"] == []
+    _, review, jobs = settled(0.0, [band], hop=False)
+    assert jobs == retried == [] == review["rescued"]
+    assert not review["flagged"]
+
+
+@pytest.mark.parametrize(
+    ("missed", "relaxed", "reason"),
+    [
+        (lambda n: 0.12, 1, "it leads elsewhere"),
+        (lambda n: 0.12 * (n > 1), 2, "it was no way back once the list was settled"),
+    ],
+    ids=["by itself", "in the settled list"],
+)
+def test_a_way_back_counts_only_if_its_product_is_the_minimum_before(
+    monkeypatch, missed, relaxed, reason
+):
+    """A rescued row whose product is 0.12 A off the previous minimum adds no rate, and the hold stays.
+
+    The saddle and the barrier pass their own limits in both cases. The faster rate of
+    that row would bring the lost share under 1 - refine_thr.
+    Gap: the engine and the relaxation are scripted.
+    """
+    step = Settling(monkeypatch)
+    engine, step.missed = step.BACK - 0.04, missed
+    step.barrier[id(step.back)] = engine
+
+    def rate(barrier):
+        return 1.25 * np.exp(-barrier / (KB * 500))
+
+    lost = rate(step.BACK)
+    assert lost / (rate(0.1) + rate(engine) + lost) < 0.1 < lost / (rate(0.1) + lost)
+
+    step.settle()
+    review = step.run.review
+    assert step.relaxed == relaxed
+    assert step.listed == [(2, step.turning, "T")]
+    (entry,) = review["rescued"]
+    assert not entry["found"] and entry["reason"].startswith(reason)
+    assert [w["kind"] for w in review["warnings"]] == ["lost_return"]
+    assert review["flagged"] and step.run.held.is_file()
+
+
+def test_what_a_rescue_causes_leaves_the_random_numbers_of_the_draw(monkeypatch):
+    """The draw's generator stays as it was before the rescue, also if the rescue makes the settlement refine more.
+
+    The lower cut then covers another placement of the event that the way back is named
+    after, and the rescued row stays in the list.
+    Gap: the need for a lower cut is scripted.
+    """
+    step = Settling(monkeypatch)
+    slow = stored(3, step.system, step.turns[1], step.turning, 0.6, label="here")
+    step.barrier[id(step.turns[1])] = 0.6
+    step.events[2] = step.events[2] | dict(energy_barrier=0.6, k=slow["k"])
+    step.events.append(slow)
+    step.sites["start of 9"] = [100]
+    cuts = [None, slow["k"], None]
+    step.run.further_cut = lambda *_: cuts.pop(0)
+    added = np.random.default_rng(13)
+
+    refinement = step.settle()
+    assert cuts == [] and refinement.k_thr == slow["k"]
+    assert [job["central_atom_idx"] for job in step.jobs] == [step.turning, step.atom, step.turning]  # fmt: skip
+    assert step.listed == [(2, step.turning, "T"), (3, step.turning, "T"), (9, step.atom, "T")]  # fmt: skip
+    assert [f["reference"] for f in refinement.failures] == [9]
+    assert not step.run.review["flagged"]
+    assert step.kmc.rng.bit_generator.state == step.stream
+    assert [job["zseed"] for job in step.jobs[1:]] == [draw_seed(added), draw_seed(added)]  # fmt: skip
+
+
+def test_a_stored_reverse_that_leads_elsewhere_is_not_refined(monkeypatch):
+    """The link of the catalogue is checked by its path. If that does not undo the hop, nothing is refined and the reason is kept.
+
+    The labels of the two ends need not swap: each event is centred on its own atom.
+    Gap: one symmetric copy per event.
+    """
+    step = Settling(monkeypatch)
+    ends = {e["idx_ref"]: (e["event_id"], e["id_final"]) for e in step.events}
+    assert ends[4] != ends[9][::-1]
+
+    def makes_hop(path, end):
+        event = pd.Series(stored(9, step.system, path, step.atom, step.BACK))
+        return event_makes_hop(step.config, step.system, step.atom, event, step.back.saddle_positions, end)  # fmt: skip
+
+    assert makes_hop(step.back, step.x)
+    # Another end, and another path from the same atom
+    assert not makes_hop(step.back, step.y)
+    assert not makes_hop(step.turns[0], step.x)
+
+    step.events[2] = stored(9, step.system, step.turns[0], step.atom, step.BACK, 4)
+    state = step.kmc.added_rng.bit_generator.state
+    step.settle()
+    (entry,) = step.run.review["rescued"]
+    assert not entry["found"] and "does not lead back" in entry["reason"]
+    assert len(step.jobs) == 1 and step.kmc.added_rng.bit_generator.state == state
+    assert step.run.review["flagged"]
+
+
+def test_a_failed_second_try_leaves_its_last_reason_in_the_evidence(monkeypatch):
+    """If no retried placement gives a row, the placements and the warnings still say how it failed last. The record of the try keeps the first reason.
+
+    Gap: the reasons are scripted.
+    """
+    step = Settling(monkeypatch, "--check-rotations", "--refine-all")
+    slow = stored(3, step.system, step.turns[1], step.turning, 0.25, label="here")
+    step.events = [step.events[0], step.events[1] | dict(idx_backward=-1), slow]
+    step.barrier[id(step.turns[1])] = None
+    reasons = iter(["the first reason", "the last reason"])
+    step.reason = lambda: next(reasons)
+    step.settle()
+    run = step.run
+    (last,) = run.placements["failed"]
+    (warned,) = [w for w in run.review["warnings"] if w["kind"] == "slow_exit_not_placed"]  # fmt: skip
+    (entry,) = run.review["rescued"]
+    assert (entry["kind"], entry["found"]) == ("retry", 0)
+    assert "the first reason" in entry["placements"][0]["reason"]
+    assert "the last reason" in last["reason"] and "the last reason" in warned["reason"]
+    assert run.review["flagged"]
+
+
+@pytest.mark.parametrize(
+    ("own", "used"),
+    [
+        ((60, 0.5, None), (600, 0.8, 0.4)),
+        ((900, 1.0, 0.15), (900, 1.0, 0.15)),
+        ((60, 0.5, 0.6), (600, 0.8, 0.4)),
+    ],
+    ids=["the defaults", "wider and stricter input", "wider atom limit"],
+)
+def test_a_second_try_keeps_the_limits_that_the_input_sets(monkeypatch, own, used):
+    """The job of a second try gets no fewer calls and no smaller norm than the first, and no wider limit for one atom. The record holds both sets.
+
+    Gap: the engine is scripted, so no limit is reached.
+    """
+    names = "r_nevalf_max", "r_delr_sad_thr", "r_delr_sad_max_thr"
+    step = Settling(monkeypatch, "--refine-all", **dict(zip(names, own, strict=True)))
+    slow = stored(3, step.system, step.turns[1], step.turning, 0.25, label="here")
+    step.events = [step.events[0], step.events[1] | dict(idx_backward=-1), slow]
+    step.barrier[id(step.turns[1])] = None
+    step.settle()
+    limits = [tuple(getattr(job["config"].partn, name) for name in names) for job in step.jobs]  # fmt: skip
+    assert limits == [own, own, used]
+    data = step.run.data
+    recorded = "evaluations", "norm_A", "atom_A"
+    assert tuple(data[f"refine_{key}"] for key in recorded) == own
+    assert tuple(data[f"retry_{key}"] for key in recorded) == used

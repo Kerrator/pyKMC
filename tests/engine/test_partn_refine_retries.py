@@ -160,12 +160,16 @@ def refine(monkeypatch: pytest.MonkeyPatch) -> Callable[..., tuple[Any, _Run]]:
     monkeypatch.setitem(sys.modules, "pypARTn", SimpleNamespace(artn=_FakeArtn))
 
     def _refine(
-        outcomes: list[Outcome], zseed: int = ZSEED, max_attempts: int | None = None
+        outcomes: list[Outcome],
+        zseed: int = ZSEED,
+        max_attempts: int | None = None,
+        comm: object = None,
     ) -> tuple[Any, _Run]:
         run = _Run(outcomes)
         monkeypatch.setattr(_FakeArtn, "run", run)
         eng = LammpsEngine(config=None)
         eng.lmp = _Recorder(run)
+        eng.comm = comm
         eng._is_orthorhombic = True
         config = SimpleNamespace(
             frozen_atoms=None,
@@ -370,6 +374,64 @@ def test_a_second_limit_holds_for_the_atom_that_moves_farthest(
     result, _ = ended(one)
     assert isinstance(result, Err)
     assert result.err_value().variables["delr_sad_max"] == pytest.approx(0.45)
+
+
+class _Replay:
+    """One of two session ranks. The leader's broadcasts are kept for the other rank."""
+
+    def __init__(self, rank: int, sent: list) -> None:
+        self.rank, self.sent = rank, sent
+
+    def Get_rank(self) -> int:  # noqa: N802
+        return self.rank
+
+    def Get_size(self) -> int:  # noqa: N802
+        return 2
+
+    def bcast(self, value: Any, root: int) -> Any:
+        assert root == 0
+        if self.rank:
+            assert self.sent, "this rank would wait for ever"
+            return self.sent.pop(0)
+        self.sent.append(value)
+        return value
+
+
+@pytest.mark.parametrize("driver", ["fire", "next_displ"])
+def test_an_error_of_the_leader_ends_the_refinement_on_every_rank(
+    refine: Callable[..., tuple[Any, _Run]],
+    monkeypatch: pytest.MonkeyPatch,
+    driver: str,
+) -> None:
+    """If the leader cannot read pARTn's result, the other ranks raise as well and do not wait for a flag that never comes. Without a failure they return after the same attempts.
+
+    Gap: the ranks run one after the other, so no real broadcast is made.
+    """
+
+    def step(lmp, artn, comm, limit):
+        lmp.run.attempt += 1
+
+    monkeypatch.setattr(_Params, "fire_mode", driver)
+    monkeypatch.setattr(_Params, "r_delr_sad_max_thr", 0.4)
+    monkeypatch.setattr("pykmc.engine.partn_step.run_steps", step)
+    outcomes = [(FAIL, 0.0), ((0, ""), 0.0), (FAIL, 0.0)]
+
+    def unread(self, artn):
+        raise ValueError("no tau_init")
+
+    monkeypatch.setattr(LammpsEngine, "_farthest_shift", unread)
+    sent: list = []
+    for rank in (0, 1):
+        with pytest.raises(RuntimeError, match="session leader: ValueError: no tau_in"):
+            refine(outcomes, comm=_Replay(rank, sent))
+        assert _FakeArtn.run.attempt == 1
+    assert sent == []
+
+    monkeypatch.setattr(LammpsEngine, "_farthest_shift", lambda *_: 0.1)
+    result, _ = refine(outcomes, comm=_Replay(0, sent))
+    assert result.ok_value().E_saddle == -99.0
+    result, run = refine(outcomes, comm=_Replay(1, sent))
+    assert (result, run.attempt, sent) == (None, 1, [])
 
 
 def test_a_plugin_without_the_minimizer_is_named(

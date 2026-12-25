@@ -17,7 +17,12 @@ from pykmc.config import Config, EventCacheConfig, IraConfig, ReconstructionConf
 from pykmc.event_cache import REVERSE_KEYS, EventCache
 from pykmc.initializer import Initializer
 from pykmc.kmc import KMC
-from pykmc.refinement import Refinement, map_reference_event
+from pykmc.py_artn import RefineAttempt, RefineResult
+from pykmc.refinement import (
+    Refinement,
+    map_reference_event,
+    py_artn_refine_result,
+)
 from pykmc.result import Err, ErrorInfo, ErrorType, EventRefinementOutput, Ok
 
 A = 2.5  # simple cubic lattice parameter, A
@@ -1186,13 +1191,15 @@ STUB_ATOMS = 4
 TOTAL_ENERGY = -100.0
 
 
-def _stub_refinement(outcomes: dict[int, object]) -> tuple[Refinement, list[str]]:
+def _stub_refinement(
+    outcomes: dict[int, object], atom_limit: float | None = None
+) -> tuple[Refinement, list[str]]:
     """Build a Refinement whose refinements return ``outcomes[reference event]``, and its log."""
     config = SimpleNamespace(
         eventsearch=SimpleNamespace(
             refined_energy_thr=0.05, refine_style="partn", active_volume=False
         ),
-        partn=SimpleNamespace(r_delr_sad_thr=0.4),
+        partn=SimpleNamespace(r_delr_sad_thr=0.4, r_delr_sad_max_thr=atom_limit),
         reconstruction=SimpleNamespace(saddle_disp_thr=0.001),
         frozen_atoms=None,
     )
@@ -1311,3 +1318,45 @@ def test_a_refinement_off_its_reference_is_refused_and_logged_with_its_size(
     assert result.err_value().type == error
     if error is ErrorType.EVENT_NOT_FOUND:  # the worker's error keeps its row
         assert result.err_value().variables["n_ref_event"] == 7
+
+
+@pytest.mark.parametrize(
+    ("refiner", "norm", "atom", "limit", "line"),
+    [
+        ("py_artn", 0.1, None, None, None),
+        ("py_artn", 0.55, None, None, "saddle moved 0.5500 A >= r_delr_sad_thr 0.4 A"),
+        ("partn", 0.1, None, None, None),
+        ("partn", 0.35, 0.3, 0.2, "one atom of the saddle moved 0.3000 A >= r_delr_sad_max_thr 0.2 A"),
+        ("partn", 0.35, 0.1, 0.2, None),
+    ],
+    ids=["python within", "python beyond", "native within", "atom beyond", "atom within"],
+)  # fmt: skip
+def test_a_failed_refinement_names_only_a_distance_limit_it_exceeds(
+    refiner: str, norm: float, atom: float | None, limit: float | None, line: str | None
+) -> None:
+    """A refinement that fails with its saddle within the distance limits, as over a start energy that is not finite, is a miss without a mismatch line.
+
+    Python ARTn reports the norm but no farthest atom, and `r_delr_sad_max_thr` is
+    unset by default.
+
+    Gap: no example has a refinement that fails after it found its saddle.
+    """
+    if refiner == "py_artn":
+        raw = RefineResult(
+            success=False, reason="non_finite_force", saddle_positions=None,
+            e_saddle=None, e_start=None, barrier=None, curvature=None, delr_sad=norm,
+            attempts=(RefineAttempt(11, None, norm, 80),), force_calls=81,
+        )  # fmt: skip
+        failed = py_artn_refine_result(raw, 2)
+    else:
+        failed = _saddle_moved()
+        failed.err_value().variables.update(delr_sad=norm, delr_sad_max=atom)
+    refinement, lines = _stub_refinement({7: failed}, limit)
+
+    refinement.execute(pd.DataFrame({"event_id": ["e"], "idx_ref": [7]}), TOTAL_ENERGY)
+
+    (result,) = refinement.results
+    assert result.err_value().variables["n_ref_event"] == 7
+    assert [logged for logged in lines if "mismatch" in logged] == (
+        [MISMATCH + line] if line else []
+    )

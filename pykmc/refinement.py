@@ -23,7 +23,7 @@ from .eventsearch.strategies.py_artn import (
 from .eventsearch.strategies.dimer import _then, movable_atom_indices
 from collections import Counter
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 from . import constants
 import ase.geometry
 import logging
@@ -66,7 +66,7 @@ def draw_refine_seeds(rng: np.random.Generator, config: Config) -> list[int]:
     return [seed + attempt for attempt in range(config.partn.r_max_attempts)]
 
 
-def map_reference_event(
+def _onto_site(
     config: Config,
     positions: np.ndarray,
     types: Any,
@@ -74,22 +74,12 @@ def map_reference_event(
     neighbors: np.ndarray,
     at_idx: int,
     dfevent: pd.Series,
-) -> Optional[tuple[np.ndarray, list[np.ndarray]]]:
-    """Map a reference event onto a site, as :meth:`Refinement.refine_single` does.
+) -> Callable[[np.ndarray], np.ndarray] | None:
+    """Register a reference event's start onto a site, its move atom onto `at_idx`.
 
-    `positions`, `types` and `cell` are the minimum the event starts from, and
-    `neighbors` the rcut atoms of the site `at_idx`, which takes the reference's
-    move atom.
-
-    Returns
-    -------
-    Optional[tuple[np.ndarray, list[np.ndarray]]]
-        The reference's initial positions on the site, and the final positions
-        of each symmetric copy, both in the order of `neighbors`. None if the
-        reference does not register onto the site.
-
+    Return the map of the event's positions to those of `neighbors`, or None if the
+    start does not register.
     """
-    neighbors = np.asarray(neighbors, dtype=int)
     initial = dfevent.at["initial_positions"]
     if len(initial) != len(neighbors):
         return None
@@ -124,6 +114,37 @@ def map_reference_event(
             psr.permutation_matrix,
         )
 
+    return onto_site
+
+
+def map_reference_event(
+    config: Config,
+    positions: np.ndarray,
+    types: Any,
+    cell: Any,
+    neighbors: np.ndarray,
+    at_idx: int,
+    dfevent: pd.Series,
+) -> Optional[tuple[np.ndarray, list[np.ndarray]]]:
+    """Map a reference event onto a site, as :meth:`Refinement.refine_single` does.
+
+    `positions`, `types` and `cell` are the minimum the event starts from, and
+    `neighbors` the rcut atoms of the site `at_idx`, which takes the reference's
+    move atom.
+
+    Returns
+    -------
+    Optional[tuple[np.ndarray, list[np.ndarray]]]
+        The reference's initial positions on the site, and the final positions
+        of each symmetric copy, both in the order of `neighbors`. None if the
+        reference does not register onto the site.
+
+    """
+    neighbors = np.asarray(neighbors, dtype=int)
+    onto_site = _onto_site(config, positions, types, cell, neighbors, at_idx, dfevent)
+    if onto_site is None:
+        return None
+    initial = dfevent.at["initial_positions"]
     displacement = dfevent.at["final_positions"] - initial
     native = native_copies(dfevent)  # an added copy is never cached
     finals = [
@@ -137,6 +158,53 @@ def map_reference_event(
         )
     ]
     return onto_site(initial.copy()), finals
+
+
+def event_makes_hop(
+    config: Config,
+    system: System,
+    at_idx: int,
+    dfevent: pd.Series,
+    saddle: np.ndarray,
+    end: np.ndarray,
+) -> bool:
+    """Whether a reference event at `at_idx` leads over `saddle` to `end`.
+
+    `system` is the minimum it has to start from, and `saddle` and `end` are frames of
+    the whole cell. One registration has to place the start, the saddle and the end
+    within `[PSR] matching_score_thr`, for one of the event's symmetric copies.
+
+    No label is compared. The label of the site changes if an atom crosses rcut, so the
+    event is registered onto as many of the nearest atoms as it holds. And the labels
+    of an event and its reverse need not swap: each is centred on its own move atom.
+    """
+    _, distances = geometry.minimum_image(
+        system.positions - system.positions[at_idx], system.cell, system.pbc
+    )
+    initial = dfevent.at["initial_positions"]
+    nearest = np.argsort(distances, kind="stable")[: len(initial)]
+    onto_site = _onto_site(
+        config, system.positions, system.types, system.cell, nearest, at_idx, dfevent
+    )
+    if onto_site is None:
+        return False
+
+    def placed(field: str, sym_matrix: np.ndarray, perm: np.ndarray) -> np.ndarray:
+        shift = dfevent.at[field] - initial
+        return onto_site(
+            initial + geometry.transform_positions(shift, sym_matrix, 0, perm)
+        )
+
+    return any(
+        all(
+            geometry.compute_delr(
+                placed(field, *copy), frame[nearest], system.cell, system.pbc
+            )
+            <= config.psr.matching_score_thr
+            for field, frame in (("saddle_positions", saddle), ("final_positions", end))
+        )
+        for copy in zip(dfevent.at["sym_matrix"], dfevent.at["sym_perm"], strict=False)
+    )
 
 
 def refinement_atoms(
@@ -484,13 +552,18 @@ class Refinement:
     ) -> None:
         """Refine the events from the rate ``cut`` up to the last cut as well.
 
-        Their stored outcomes are replaced, and ``cut`` becomes the last cut.
+        Their stored outcomes are replaced, and ``cut`` becomes the last cut. A row marked
+        ``rescued`` came from no placement of its event, so it stays.
         """
         k = df_reference_events["k"].to_numpy(dtype=float)
         refs = df_reference_events["idx_ref"].to_numpy(dtype=int)
         again = (k < self.k_thr) & (k >= cut)
         redo = {int(ref) for ref in refs[again]}
-        self.results = [r for r in self.results if self._reference_of(r) not in redo]
+        self.results = [
+            r
+            for r in self.results
+            if self._reference_of(r) not in redo or (r.is_ok() and r.ok_value().rescued)
+        ]
         self.failures = [f for f in self.failures if f["reference"] not in redo]
         rows = df_reference_events.loc[again]
         total, _ = self.get_total_refinements_todo(rows)
@@ -724,28 +797,39 @@ class Refinement:
                 if not isinstance(err.variables, dict):
                     err.variables = {}
                 err.variables["n_ref_event"] = ctx["num_reference_event"]
-                if err.variables.get("delr_sad") is not None:
-                    limits = self.config.partn
-                    if err.variables["delr_sad"] < limits.r_delr_sad_thr:
-                        moved = "one atom of the saddle", err.variables["delr_sad_max"]
-                        limit = f"r_delr_sad_max_thr {limits.r_delr_sad_max_thr}"
-                    else:
-                        moved = "saddle", err.variables["delr_sad"]
-                        limit = f"r_delr_sad_thr {limits.r_delr_sad_thr}"
+                moved = self._exceeded(err.variables)
+                if moved is not None:
                     self.loggers.info(
                         "log",
                         "\t :=> Refinement mismatch: reference event {}, atom {}: "
-                        "{} moved {:.4f} A >= {} A".format(
+                        "{} moved {:.4f} A >= {} {} A".format(
                             ctx["num_reference_event"],
                             err.variables.get("central_atom"),
                             *moved,
-                            limit,
                         ),
                     )
 
             if not res.is_ok():
                 self._note_failure(ctx, res.err_value())
             self.results.append(res)
+
+    def _exceeded(self, found: dict[str, Any]) -> tuple[str, float, str, float] | None:
+        """Return the first distance limit that a failed refinement's saddle exceeds.
+
+        A refinement can also fail with a saddle within its limits, for example over an
+        energy that is not finite, and Python ARTn reports no farthest atom.
+        """
+        exceeded = (
+            (what, found[key], name, limit)
+            for what, key, name in (
+                ("saddle", "delr_sad", "r_delr_sad_thr"),
+                ("one atom of the saddle", "delr_sad_max", "r_delr_sad_max_thr"),
+            )
+            if found.get(key) is not None
+            and (limit := getattr(self.config.partn, name)) is not None
+            and found[key] >= limit
+        )
+        return next(exceeded, None)
 
     def _note_failure(self, ctx: dict[str, Any], error: ErrorInfo) -> None:
         """Keep which placement gave no row, and why."""

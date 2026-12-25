@@ -23,7 +23,7 @@ def test_active_volume_requires_rmov_and_rbuff():
 def test_the_farthest_atom_limit_needs_the_refiner_that_reads_it(
     config_Cu: Config,
 ) -> None:
-    """`r_delr_sad_max_thr` is refused unless native pARTn refines, which alone applies it.
+    """`r_delr_sad_max_thr` is refused unless native pARTn refines, which alone applies it, and has to be a finite length.
 
     Gap: every example leaves it unset, so an ignored limit would show nowhere.
     """
@@ -31,6 +31,10 @@ def test_the_farthest_atom_limit_needs_the_refiner_that_reads_it(
     data["partn"] = {**data["partn"], "r_delr_sad_max_thr": 0.4}
     data["eventsearch"]["refine_style"] = "partn"
     assert Config.model_validate(data).partn.r_delr_sad_max_thr == 0.4
+    for value in (float("inf"), float("nan"), 0.0):
+        bad = {**data, "partn": {**data["partn"], "r_delr_sad_max_thr": value}}
+        with pytest.raises(ValidationError, match="r_delr_sad_max_thr"):
+            Config.model_validate(bad)
     data["eventsearch"]["refine_style"] = "py_artn"
     with pytest.raises(ValidationError, match="r_delr_sad_max_thr"):
         Config.model_validate(data)

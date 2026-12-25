@@ -1081,6 +1081,8 @@ class ActiveEventTable:
         )
         if event_refinement_output.added:
             dfactive["added"] = True
+        if event_refinement_output.rescued:
+            dfactive["rescued"] = True
         return dfactive
 
     def remove(self, ind: int | list[int]) -> None:

@@ -501,7 +501,7 @@
   </details>
 - **`r_delr_sad_max_thr`** : `float`, optional
   <details><summary>Description</summary>
-  Largest distance (in Angstrom) that any one atom may be from its starting position in a refined saddle point, on top of r_delr_sad_thr, which limits the norm over all atoms. Many small shifts add up in that norm, so a strained cell can need a larger r_delr_sad_thr, and this limit then still refuses another saddle. None (default) sets no such limit. Native pARTn refinement only.
+  Upper bound (in Angstrom, finite) on the distance of any one atom from its starting position in a refined saddle point: a refinement is refused if one atom is this far away or farther. It applies on top of r_delr_sad_thr, which limits the norm over all atoms. Many small shifts add up in that norm, so a strained cell can need a larger r_delr_sad_thr, and this limit then still refuses a saddle with one large shift. It bounds displacements only: another saddle within both limits passes. None (default) sets no such limit. Native pARTn refinement only.
   </details>
 - **`r_push_mode`** : `Literal['list', 'rad']`, default = `'list'`
   <details><summary>Description</summary>

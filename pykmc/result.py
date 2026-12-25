@@ -178,6 +178,9 @@ class EventRefinementOutput:
         Positions of the `neighbors` atoms in the state the event was refined in.
     added : bool
         The copy is one of those `[IRA] added_copies` makes, checked before the draw.
+    rescued : bool
+        The way back of the last hop of a Cu pair, refined from the saddle of that hop
+        and not from a placement of its reference event.
     """
 
     central_atom_index: int
@@ -195,6 +198,7 @@ class EventRefinementOutput:
     cache_entry_id: Optional[int] = None
     cache_guard_id: Optional[int] = None
     added: bool = False
+    rescued: bool = False
 
 
 @dataclass

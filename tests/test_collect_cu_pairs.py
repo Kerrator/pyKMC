@@ -31,6 +31,7 @@ def records(run_id=1, status="recombined", temperature=400.0, k0=1.0):
         a_A=3.615,
         fire_mode="fire/artn",
         refine_thr=0.9999,
+        retry_atom_A=0.4,
         status=status,
         steps=1,
         T_last_ps=3.0,
@@ -345,7 +346,7 @@ def test_runs_are_pooled_only_with_the_same_code_and_settings(tmp_path):
     assert {t: rows[0]["k0_ps_inv"] for t, rows in groups.items()} == {400: 1.0, 500: 1.25}  # fmt: skip
     with pytest.raises(ValueError, match="duplicate"):
         collector.group_runs([a, a])
-    for key, value in (("fire_mode", "next_displ"), ("code_sha256", "other"), ("refine_thr", 0.05), ("partn_wrapper_sha256", "other")):  # fmt: skip
+    for key, value in (("fire_mode", "next_displ"), ("code_sha256", "other"), ("refine_thr", 0.05), ("refine_evaluations", 600), ("refine_norm_A", 0.8), ("refine_atom_A", 0.4), ("retry_evaluations", 900), ("retry_norm_A", 1.0), ("retry_atom_A", 0.15), ("partn_wrapper_sha256", "other")):  # fmt: skip
         run, step = copy.deepcopy(records(2))
         run[key] = value
         if key == "partn_wrapper_sha256":
