@@ -47,7 +47,7 @@
   </details>
 - **`cu_check_rotations`** : `bool`, default = `False`
   <details><summary>Description</summary>
-  With cu_check_paths, also check the exits from 0.16 eV up to but not including 0.35 eV: the on-site rotations of a distant pair (at least 18 Angstroms apart, six environment labels). Repeated ones flag the list. Missing and failed ones flag it if together they would carry more than 1 - refine_thr of the rate. For any other pair, warn of the events in this range that could not be placed at an atom.
+  With cu_check_paths, also check the exits from 0.16 eV up to but not including 0.35 eV: the on-site rotations of a distant pair (at least 18 Angstroms apart, six environment labels). Repeated paths in this range flag the list. Two paths can make the same signed rotation. Missing rotations and failed candidates in this range flag it if together they would carry more than 1 - refine_thr of the rate. For any other pair, warn of the events in this range that could not be placed at an atom.
   </details>
 - **`cu_unique_fast`** : `bool`, default = `False`
   <details><summary>Description</summary>
