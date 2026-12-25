@@ -54,6 +54,7 @@ from .info_simulation import (
 from .eventsearch import EventSearch, state_defect_volumes
 from .refinement import (
     Refinement,
+    displaced_outer_atoms,
     is_adaptive_cache,
     map_reference_event,
 )
@@ -69,7 +70,7 @@ from .event_recycling import (
     ShellDisplacementRecycling,
 )
 from .bias import Bias
-from .cu_pair import CuPairRun, Draw
+from .cu_pair import RETRY_LIMITS, CuPairRun, Draw
 from .experimental import in_use as experiments_in_use
 from .experimental import step_hooks
 from .step_hooks import HookChain
@@ -1029,7 +1030,11 @@ class KMC:
         """Check the list of a Cu pair before the draw, and hold it if in doubt.
 
         Verified repeats and failed placements are settled first. More events are
-        refined if the list that is left does not meet ``refine_thr``.
+        refined if the list that is left does not meet ``refine_thr``. A list in doubt
+        gets two more chances, one after the other, each only if it is still in doubt:
+        rotations whose refinement failed are tried again, and a lost way back of the
+        last hop is refined from the saddle of that hop. What they give joins the
+        list, which is then built and judged again by the same rules.
         """
         run, active = self.cu_pair, self.active_table
         assert run is not None and active is not None
@@ -1042,21 +1047,28 @@ class KMC:
                 config=self.config, positions=positions, types=self.system.types
             )[0]
 
+        run.rescued = []
+        chances = iter((self._retry_cu_turns, self._refine_cu_way_back))
         while True:
             run.remove_repeats(
                 active, minimum, labels, reconstruct, self._refine_further, relax
             )
             cut = run.further_cut(refinement, subset, active)
             if cut is None:
-                break
-            refinement.lower_cut(subset, self.total_energy, cut)
+                run.note_placements(refinement, subset, active)
+                run.inspect(active, minimum, labels, reconstruct)
+                # Stops at the first chance that adds a candidate
+                if not run.review["flagged"] or not any(
+                    chance(refinement, subset) for chance in chances
+                ):
+                    break
+            else:
+                refinement.lower_cut(subset, self.total_energy, cut)
             active.table = active.table.iloc[0:0].drop(
                 columns=["added", "checked", "failed"], errors="ignore"
             )
             self.add_active_events(refinement.get_successes_results())
             self._deduplicate(active)
-        run.note_placements(refinement, subset, active)
-        run.inspect(active, minimum, labels, reconstruct)
         for kind, rate in run.warned_rates().items():
             self.loggers.warning(
                 "log",
@@ -1065,6 +1077,80 @@ class KMC:
             )
         if run.hold and run.review["flagged"]:
             self._hold_cu_pair()
+
+    def _retry_cu_turns(self, refinement: Refinement, subset: pd.DataFrame) -> bool:
+        """Refine the failed rotations of a Cu pair again, under wider limits.
+
+        Return whether that gave a candidate.
+        """
+        run = self.cu_pair
+        assert run is not None
+        failed = run.failed_turns()
+        if not failed:
+            return False
+        found = refinement.retry(subset, self.total_energy, failed, RETRY_LIMITS)
+        run.rescued.append(dict(kind="retry", placements=failed, found=found))
+        self.loggers.info(
+            "log",
+            f"\t :=> Cu Frenkel pair: list in doubt, {len(failed)} failed rotations "
+            f"refined again, {found} found",
+        )
+        return found > 0
+
+    def _refine_cu_way_back(self, refinement: Refinement, _: pd.DataFrame) -> bool:
+        """Refine the lost way back of the last hop from the saddle of that hop.
+
+        The saddle and the other minimum were measured in the step before, so this needs
+        no label of an environment. The row is named after the stored reverse of the
+        event. Return whether the saddle is still there, and so became a candidate.
+        """
+        run = self.cu_pair
+        assert run is not None
+        lost = run.lost_way_back()
+        if lost is None:
+            return False
+        hop, atom, saddle, start = lost
+        events = self.reference_table.table.set_index("idx_ref")
+        reverse = events.at[hop, "idx_backward"] if hop in events.index else None
+        if pd.isna(reverse) or int(reverse) not in events.index:
+            return False
+        neighbors = np.asarray(self.neighbors_list.get_neighbors("rcut", atom), int)
+        limit = self.config.reconstruction.saddle_disp_thr
+        outer, shift = displaced_outer_atoms(self.system, saddle, neighbors, limit)
+        result = self.manager.partn_refine(
+            config=self.config,
+            central_atom_idx=atom,
+            positions=self.system.positions + shift,
+            types=self.system.types.copy(),
+            saddle_idx=np.union1d(neighbors, outer).astype(int),
+            zseed=draw_seed(self.added_rng),
+        ).result()
+        found = False
+        if result.is_ok():
+            event = result.ok_value()
+            event.dE_forward = event.E_saddle - self.total_energy
+            found = run.undoes_hop(event.saddle_positions, event.dE_forward)
+        entry = dict(kind="way_back", reference=int(reverse), atom=atom, found=found)
+        run.rescued.append(entry)
+        self.loggers.info(
+            "log",
+            "\t :=> Cu Frenkel pair: list in doubt, way back of the last hop refined "
+            f"from its saddle, {'found' if found else 'not found'}",
+        )
+        if found:
+            whole = event.saddle_positions
+            outer, shift = displaced_outer_atoms(self.system, whole, neighbors, limit)
+            event.saddle_positions = whole[neighbors]
+            event.min2_positions = ase.geometry.wrap_positions(
+                start[neighbors], cell=self.system.cell, pbc=self.system.pbc
+            )
+            event.outer_atoms = outer
+            event.outer_saddle_displacements = shift[outer]
+            event.neighbors = neighbors
+            event.shell_positions = self.system.positions[neighbors].copy()
+            event.num_reference_event = int(reverse)
+            refinement.results.append(result)
+        return found
 
     def _hold_cu_pair(self) -> None:
         """End a Cu pair run on a list in doubt, before time passes."""

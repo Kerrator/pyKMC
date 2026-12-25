@@ -47,6 +47,12 @@ MOVED_A = (
 RETURN_A = 0.05  # largest atom distance between a hop and its way back
 LAMMPS_SKIN_A = 2.0  # neighbour skin of LAMMPS in metal units, if none is set
 RETURN_EV = 0.05  # and largest difference of the way back from its expected barrier
+# Limits of the second try of a rotation whose refinement gave no saddle, made only
+# for a list that would be held. Over the flat ridge of a strained pair, one needed 429
+# force calls and a norm of 0.59 A, while no atom moved more than 0.19 A
+RETRY_LIMITS = dict(
+    r_nevalf_max=600, r_delr_sad_thr=0.8, r_delr_sad_max_thr=CLOSE_A
+)  # force calls, norm over all atoms and farthest atom in A
 MOST_CHOICES = 64  # sets of rows that may return, before a list is flagged
 MOST_ORDERS = 1024  # and orders of the rows tried to find them
 
@@ -364,6 +370,9 @@ class CuPairRun:
         self.choices: list[dict[str, Any]] = []
         # The last hop: its start, its saddle and the barrier of its way back
         self.last_hop: tuple[np.ndarray, np.ndarray, float] | None = None
+        self.last_event: tuple[int, int] | None = None  # its event and atom
+        # What was tried again because the list would have been held
+        self.rescued: list[dict[str, Any]] = []
         self.placements: dict[str, Any] = {}
         self.review: dict[str, Any] = {}
         self.state, _, self.geometry = self.fcc.assign(np.asarray(system.positions))
@@ -2008,6 +2017,7 @@ class CuPairRun:
             merged=self.merged,
             restored=self.restored,
             choices=self.choices,
+            rescued=self.rescued,
             warnings=[],
             flagged=any(report["refused"] for report in self.filters),
         )
@@ -2078,6 +2088,41 @@ class CuPairRun:
             rates[kind] = rates.get(kind, 0.0) + warning["rate_ps_inv"]
         return rates
 
+    def _return_limit(self, start: np.ndarray) -> float:
+        """Return how far the saddle of the way back to ``start`` may be from the hop's."""
+        return RETURN_A if self.fcc.rotation(self.geometry, start) is None else CLOSE_A
+
+    def failed_turns(self) -> list[dict[str, Any]]:
+        """Return the placements of rotations for which the refinement gave no saddle."""
+        return [
+            failure
+            for failure in self.placements.get("failed", ())
+            if "copy" in failure
+            and FAST_EV <= failure["barrier_eV"] < ROTATION_EV
+            and failure["reason"].startswith(ErrorType.EVENT_NOT_FOUND.name)
+        ]
+
+    def lost_way_back(self) -> tuple[int, int, np.ndarray, np.ndarray] | None:
+        """Return the event and the atom of the last hop, its saddle and its start.
+
+        Return None unless the audit warns that no exit of the list undoes that hop.
+        """
+        lost = any(w["kind"] == "lost_return" for w in self.review["warnings"])
+        if not lost or self.last_hop is None or self.last_event is None:
+            return None
+        start, saddle, _ = self.last_hop
+        return (*self.last_event, saddle, start)
+
+    def undoes_hop(self, saddle: np.ndarray, barrier: float) -> bool:
+        """Whether a saddle can be the way back of the last hop, by place and barrier.
+
+        The limits are those of `_check_return`, which also reconstructs the path.
+        """
+        assert self.last_hop is not None
+        start, hop, expected = self.last_hop
+        near = self.fcc.gap(saddle, hop) <= self._return_limit(start)
+        return near and abs(barrier - expected) <= RETURN_EV
+
     def _check_return(
         self, active: ActiveEventTable, before: np.ndarray, reconstruct: Callable
     ) -> None:
@@ -2094,7 +2139,7 @@ class CuPairRun:
         start, saddle, barrier = self.last_hop
         rows = active.table
         turn = self.fcc.rotation(self.geometry, start)
-        near = RETURN_A if turn is None else CLOSE_A
+        near = self._return_limit(start)
         gaps = (rows.energy_barrier - barrier).abs()
         for idx in gaps[gaps <= RETURN_EV].sort_values().index:
             path, _ = self._path(active, idx, before, reconstruct)
@@ -2255,6 +2300,7 @@ class CuPairRun:
         self.rejected, self._rejected_frames = [], []
         self.filters, self.settled, self.merged, self.restored = [], [], [], []
         self.last_hop = None
+        self.last_event = event["reference"], event["atom"]
         if path.min1_etot is not None:
             reverse = event["barrier_eV"] + path.min1_etot - path.min2_etot
             self.last_hop = (before.copy(), path.saddle_positions, reverse)

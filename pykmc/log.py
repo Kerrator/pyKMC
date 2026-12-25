@@ -31,6 +31,7 @@ _LOGGED_ONLY_IF_SET = {
     ("ira", "added_copies"): False,
     ("partn", "fire_mode"): "fire",
     ("partn", "neighbor_skin"): None,
+    ("partn", "r_delr_sad_max_thr"): None,
 }
 
 

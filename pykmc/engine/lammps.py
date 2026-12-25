@@ -22,6 +22,7 @@ from ..activevolume.active_volume import (
     partn_refine_AV,
     position_results_AV,
 )
+from ..utils.geometry import compute_delr
 from ..utils.native import agreed, lammps_library, partn_library
 from ..atomic_environment import AtomicEnvironment, frozen_atom_indices
 from ..search_rules import (
@@ -925,6 +926,8 @@ class LammpsEngine(Engine):
         last_delr_sad = (
             None  # rank 0: saddle distance of the last attempt, if it found one
         )
+        farthest_thr = config.partn.r_delr_sad_max_thr
+        farthest = None  # and that of the atom that moved farthest, if it is limited
         atoms_frozen = self._make_frozen_group(config, positions, types, atom_map)
         self._apply_frozen_fix("f_frozen_pre", atoms_frozen)
 
@@ -936,11 +939,15 @@ class LammpsEngine(Engine):
 
             if self._is_rank0:
                 err = artn.get_error()
-                last_delr_sad = None
+                last_delr_sad = farthest = None
                 if err[0] == 0:
                     delr_sad = artn.extract("delr_sad")
                     last_delr_sad = delr_sad
-                    if delr_sad < config.partn.r_delr_sad_thr:
+                    if farthest_thr is not None:
+                        farthest = self._farthest_shift(artn)
+                    if delr_sad < config.partn.r_delr_sad_thr and (
+                        farthest is None or farthest < farthest_thr
+                    ):
                         E_sad = artn.extract("etot_sad")
                         E_result = E_sad - E_init
                         saddlepositions = self._positions_from_lammps(
@@ -1001,10 +1008,18 @@ class LammpsEngine(Engine):
                         variables={
                             "central_atom": central_atom_idx,
                             "delr_sad": last_delr_sad,
+                            "delr_sad_max": farthest,
                         },
                     )
                 )
             return None
+
+    def _farthest_shift(self, artn: Any) -> float:
+        """Return the largest distance of an atom between pARTn's start and its saddle."""
+        start, saddle = artn.extract("tau_init"), artn.extract("tau_sad")
+        boxlo, boxhi, xy, yz, xz, periodicity, _ = self.lmp.extract_box()
+        cell = lammps_box(boxlo, boxhi, xy, yz, xz)
+        return float(compute_delr(start, saddle, cell, np.array(periodicity, bool)))
 
     def _set_partn_refine_input(
         self, artn: Any, config: Any, central_lammps_id: list[int], zseed: int

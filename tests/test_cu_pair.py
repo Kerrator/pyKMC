@@ -15,7 +15,7 @@ from ase.build import bulk
 
 from pykmc.config import Config
 from pykmc.constants import KB
-from pykmc.cu_pair import FCC, CuPairRun, Draw
+from pykmc.cu_pair import FCC, RETRY_LIMITS, CuPairRun, Draw
 from pykmc.event_table import ActiveEventTable
 from pykmc.kmc import KMC
 from pykmc.neighbors_list import NeighborsList
@@ -23,6 +23,7 @@ from pykmc.result import (
     Err,
     ErrorInfo,
     ErrorType,
+    EventRefinementOutput,
     Ok,
     ReconstructionOutput,
 )
@@ -1310,3 +1311,104 @@ def test_failing_slow_exits_near_the_vacancy_are_reported():
     assert reviewed(Ok(held), 0.23) == (["slow_exit_not_placed"], False)
     assert run.warned_rates()["slow_exit_not_placed"] == pytest.approx(0.02)
     assert reviewed(lost, 0.07) == (["unresolved_exit"], True)
+
+
+def test_a_list_in_doubt_gets_its_way_back_and_its_failed_rotations_again(monkeypatch):
+    """Before a hold, the way back is refined from the saddle of the hop, and failed rotations are refined again. The audit still decides.
+
+    A saddle that is not the one of the hop leaves the hold, and a list that is not
+    in doubt causes no refinement.
+    Gap: no example loses an exit to a changed label or to the limits of a refinement.
+    """
+    cell, hops, _ = far_pair()
+    x, hop, other = cell.positions, hops[0], hops[1]
+    y = hop.min2_positions % 28.0
+    run = CuPairRun(config("--no-check-rotations"), cell)
+    atom = int(np.argmax(np.linalg.norm(run.fcc.wrap(y - x), axis=1)))
+    run.accept(
+        Draw(1, 0, 1.0, 0.05, 1e-12),
+        table(energy_barrier=[0.1], num_reference_event=[4], atom_index=[atom]),
+        x,
+        ReconstructionOutput(x, hop.saddle_positions, y, -1.02, min1_etot=-1.0),
+        y,
+    )
+    elsewhere = ReconstructionOutput(y, y + 0.1, other.min2_positions, 0.0)
+    kmc = KMC.__new__(KMC)
+    kmc.cu_pair, kmc.total_energy, kmc.config = run, -1.02, config()
+    kmc.system = System(cell.types, y.copy(), cell.cell, cell.pbc)
+    kmc.neighbors_list = NeighborsList(kmc.system, 3.0, 9.0)
+    kmc.atomic_environment = SimpleNamespace(atomic_environment_list=[1])
+    kmc.loggers = SimpleNamespace(warning=lambda *_: None, error=lambda *_: None, info=lambda *_: None)  # fmt: skip
+    kmc.reference_table = SimpleNamespace(table=pd.DataFrame(dict(idx_ref=[4, 9], idx_backward=[9, 4])))  # fmt: skip
+    kmc._deduplicate = lambda _: None
+
+    def add(events):
+        rows = table(
+            energy_barrier=[0.13] + [e.dE_forward for e in events],
+            num_reference_event=[2] + [e.num_reference_event for e in events],
+        )
+        rows["event"] = [None, *events]
+        kmc.active_table.table = rows
+
+    def reconstruct(idx, active, **_):
+        event = active.table.at[idx, "event"]
+        if event is None:
+            return Ok(elsewhere)
+        saddle, end = y.copy(), y.copy()
+        saddle[event.neighbors] = event.saddle_positions
+        saddle[event.outer_atoms] += event.outer_saddle_displacements
+        end[event.neighbors] = event.min2_positions
+        return Ok(ReconstructionOutput(y, saddle, end, 0.0))
+
+    kmc.add_active_events, kmc._reconstruction_active_event = add, reconstruct
+    for name in ("remove_repeats", "further_cut", "note_placements"):
+        monkeypatch.setattr(run, name, lambda *_: None)
+
+    def settled(moved, failed=()):
+        """Settle a list without the way back, whose saddle is found ``moved`` A away."""
+        jobs, retried = [], []
+
+        def refine(**job):
+            jobs.append(job)
+            event = EventRefinementOutput(job["central_atom_idx"], job["positions"] + [moved, 0, 0], -0.9, refined="T")  # fmt: skip
+            return SimpleNamespace(result=lambda: Ok(event))
+
+        def retry(_subset, _energy, failures, limits):
+            retried.append((failures, limits))
+            return 0
+
+        kmc.manager = SimpleNamespace(partn_refine=refine)
+        kmc.added_rng = np.random.default_rng(5)
+        kmc.active_table = ActiveEventTable(SimpleNamespace(), None)
+        run.placements = dict(failed=list(failed))
+        refinement = SimpleNamespace(results=[], retry=retry)
+        refinement.get_successes_results = lambda: [r.ok_value() for r in refinement.results]  # fmt: skip
+        add([])
+        kmc._settle_cu_pair(refinement, None)
+        return jobs, retried
+
+    ((job,), retried) = settled(0.0)
+    assert not run.review["flagged"] and retried == []
+    assert job["central_atom_idx"] == atom
+    way_back = run.review["way_back"]
+    assert (way_back["reference"], way_back["atom"]) == (9, 1)
+    assert way_back["saddle_max_A"] < 1e-9 and way_back["product_max_A"] < 1e-9
+    assert [r["found"] for r in run.review["rescued"]] == [True]
+
+    # Another saddle is no way back. The rotations that found no saddle come first
+    band = dict(reference=7, atom=3, copy=1, copies=1, barrier_eV=0.23, rate_ps_inv=0.01, reason="EVENT_NOT_FOUND: STEPS")  # fmt: skip
+    others = [band | dict(reason="NO_MATCH"), band | dict(barrier_eV=0.5)]
+    run.hold = False
+    jobs, retried = settled(0.1, [band, *others])
+    assert run.review["flagged"] and len(jobs) == 1
+    assert retried == [([band], RETRY_LIMITS)]
+    assert [(r["kind"], r["found"]) for r in run.review["rescued"]] == [("retry", 0), ("way_back", False)]  # fmt: skip
+    run.hold = True
+    monkeypatch.setattr(kmc, "_save", lambda: None, raising=False)
+    monkeypatch.setattr(kmc, "_close", lambda *_: None, raising=False)
+    settled(0.1)
+    assert run.held.is_file()
+
+    run.last_hop = None
+    assert settled(0.0, [band]) == ([], [])
+    assert not run.review["flagged"] and run.review["rescued"] == []

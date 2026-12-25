@@ -91,8 +91,32 @@ reasons for a flag are not warnings. They are in `audit`, under `missing`, `repe
 | `lost_return` | No exit undoes the last hop. The way back has to be reconstructed with its barrier within 0.05 eV of the expected one, its saddle within 0.05 Å of the saddle of the hop and its product within 0.05 Å of the previous minimum. For an on-site rotation, told by the labels of its atoms, only the saddle limit widens, to 0.4 Å. An atom that crosses the 9 Å shell can hide it | If its share of the rate is above `1 - refine_thr` |
 | `slow_exit_not_placed` | With `cu_check_rotations`, for a pair that is not distant: an event with a stored barrier from 0.16 to 0.35 eV could not be placed at an atom. It may not apply there | No |
 
-There is no automatic cure for a lost return. `audit.way_back` names an exit that undoes the last hop, if one
-was found.
+`audit.way_back` names an exit that undoes the last hop, if one was found.
+
+### Second tries for a list in doubt
+
+Before a flagged list is held, two things are tried, each at most once in a step. The second is tried only if the
+list is still flagged after the first. A list that is not flagged is never changed by them.
+
+1. **Failed rotations are refined again.** These are the placements in `placements.failed` with a stored barrier from
+   0.16 to 0.35 eV for which pARTn gave no saddle within its limits. A pair in a strained cell can need more force
+   calls, and many small shifts can add up to more than 0.4 Å over all atoms although the saddle is the right one. The
+   second try allows 600 force calls (`r_nevalf_max`) and 0.8 Å over all atoms (`r_delr_sad_thr`), or the values of
+   the input if they are larger. No single atom may be more than 0.4 Å from where it started (`r_delr_sad_max_thr`).
+   The barrier must still be within `refined_energy_thr` of the stored one.
+2. **A lost way back is refined from the saddle of the hop.** An atom that crosses the 9 Å shell changes the label
+   of the environment, so the stored reverse of the hop is no longer tried at its atom. The saddle and the minimum
+   before the hop are known from the step before, so they are used instead, under the usual limits of the
+   refinement. The result joins the list only if its barrier and its saddle are within the limits of `lost_return`.
+   It carries the number of the stored reverse. If the catalogue has none, nothing is tried.
+
+If either gives a candidate, the list is built, compared and judged again from the start by the same rules, with the same
+limits. If it is still flagged, it is held. `audit.rescued` gives what was tried: `kind` (`retry` or `way_back`), the
+`placements`, or the `reference` and the `atom`, and `found`. The limits of the second try are fixed in the code, so runs
+that can be pooled share them.
+
+Only the exits named above are recovered. Another exit that a changed label hides has no known saddle, and is
+found only by the searches of the new label.
 
 ## Failed placements in the list
 
@@ -342,7 +366,7 @@ rates that were not placed or not refined.
 
 | Field | Meaning |
 |---|---|
-| `failed` | Placements without a candidate, because the match to the site or the refinement failed: event, atom, number of copies, stored barrier and rate, reason |
+| `failed` | Placements without a candidate, because the match to the site or the refinement failed: event, atom, number of copies, stored barrier and rate, reason, and which symmetry of the event (`copy`) if it was matched. A [second try](#second-tries-for-a-list-in-doubt) that fails replaces its entry |
 | `left_out` | Added symmetry copies dropped by the engine's check, and stored placements they replaced. The refined ones are [compared again](#repeated-paths), and one can return to the list (`audit.restored`) |
 | `refine_cut_ps_inv` | Stored rate under which the ordinary refinement pass refined no event |
 | `unplaced_rate_ps_inv` | Stored rate of the added copies under that cut. They are missing from the draw |
@@ -353,7 +377,8 @@ These values are from before the first draw of the step. After a rejection they 
 The first cut comes from stored rates. Once the list is refined and its repeats are gone, the sum of the two
 rates above is compared with its total. If it exceeds `1 - refine_thr` of that, slower events are
 refined as well, until it does not. Each time slower events are added, the list is built and settled again from the
-start, with new reconstructions, and `audit` describes the last time only. A new draw after a rejection does not
+start, with new reconstructions, and `audit` describes the last time only. A
+[second try](#second-tries-for-a-list-in-doubt) that gives a candidate does the same. A new draw after a rejection does not
 repeat this. The limit covers what was found and left unrefined or unplaced, before the first draw of the step. It
 says nothing about exits that no search found, or whose placement failed.
 

@@ -20,6 +20,22 @@ def test_active_volume_requires_rmov_and_rbuff():
         EventSearchConfig(style="partn", nsearch=10, active_volume=True, rmov=15.0)
 
 
+def test_the_farthest_atom_limit_needs_the_refiner_that_reads_it(
+    config_Cu: Config,
+) -> None:
+    """`r_delr_sad_max_thr` is refused unless native pARTn refines, which alone applies it.
+
+    Gap: every example leaves it unset, so an ignored limit would show nowhere.
+    """
+    data = config_Cu.model_dump(exclude_unset=True)
+    data["partn"] = {**data["partn"], "r_delr_sad_max_thr": 0.4}
+    data["eventsearch"]["refine_style"] = "partn"
+    assert Config.model_validate(data).partn.r_delr_sad_max_thr == 0.4
+    data["eventsearch"]["refine_style"] = "py_artn"
+    with pytest.raises(ValidationError, match="r_delr_sad_max_thr"):
+        Config.model_validate(data)
+
+
 def test_event_cache_any_orientation_refuses_a_midpoint_or_mapped_centre():
     """An enabled `[EventCache]` with `orientation = any` and `centre = midpoint` or `lookup_centre = mapped` is a config error; disabled, or with `move_atom` and `stored`, it is accepted.
 

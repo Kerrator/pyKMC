@@ -868,6 +868,17 @@ class PartnConfig(BaseModel):
         "a new attempt is made, up to r_max_attempts.",
     )
 
+    r_delr_sad_max_thr: Optional[float] = Field(
+        default=None,
+        gt=0,
+        description="Largest distance (in Angstrom) that any one atom may be from its "
+        "starting position in a refined saddle point, on top of r_delr_sad_thr, which "
+        "limits the norm over all atoms. Many small shifts add up in that norm, so a "
+        "strained cell can need a larger r_delr_sad_thr, and this limit then still "
+        "refuses another saddle. None (default) sets no such limit. Native pARTn "
+        "refinement only.",
+    )
+
     # Initial_push
     r_push_mode: Literal["list", "rad"] = Field(
         default="list",
@@ -2264,6 +2275,14 @@ class Config(BaseModel):
             and "partn" not in (self.eventsearch.style, self.eventsearch.refine_style)
         ):
             raise ValueError("fire_mode and neighbor_skin apply only to native pARTn")
+        if (
+            self.partn is not None
+            and self.partn.r_delr_sad_max_thr is not None
+            and self.eventsearch.refine_style != "partn"
+        ):
+            raise ValueError(
+                "r_delr_sad_max_thr applies only to native pARTn refinement"
+            )
         if (
             self.partn is not None
             and self.partn.fire_mode == "next_displ"

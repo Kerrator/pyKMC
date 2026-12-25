@@ -145,6 +145,7 @@ class _Params:
     r_nperp = R_NPERP
     r_nperp_limitation = [100]
     r_delr_sad_thr = 0.1
+    r_delr_sad_max_thr = None
 
     def __init__(self, max_attempts: int) -> None:
         self.r_max_attempts = max_attempts
@@ -335,6 +336,40 @@ def test_far_saddle_retries_and_a_later_attempt_is_accepted(
             e[0] == "lmp" and e[1].startswith(("minimize", "fix 10", "min_style"))
             for e in run.log
         )
+
+
+def test_a_second_limit_holds_for_the_atom_that_moves_farthest(
+    refine: Callable[..., tuple[Any, _Run]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With ``r_delr_sad_max_thr`` a wide norm accepts many small shifts, also across the boundary, and refuses one long one.
+
+    Gap: no example sets this limit, and a wide norm alone would accept another saddle.
+    """
+    box = ([0.0] * 3, [10.0] * 3, 0.0, 0.0, 0.0, [1, 1, 1], 0)
+    monkeypatch.setattr(_Recorder, "extract_box", lambda _: box, raising=False)
+    monkeypatch.setattr(_Params, "r_delr_sad_thr", 0.8)
+    monkeypatch.setattr(_Params, "r_delr_sad_max_thr", 0.4)
+    start = np.zeros((9, 3))
+    extract = _FakeArtn.extract
+
+    def ended(shifts: np.ndarray) -> tuple[Any, _Run]:
+        frames = dict(tau_init=start, tau_sad=(start + shifts) % 10.0)
+        monkeypatch.setattr(
+            _FakeArtn,
+            "extract",
+            lambda self, key: frames[key] if key in frames else extract(self, key),
+        )
+        return refine([((0, ""), float(np.linalg.norm(shifts)))])
+
+    many = np.zeros((9, 3))
+    many[:, 0] = -0.19
+    result, _ = ended(many)  # a norm of 0.57 A
+    assert isinstance(result, Ok)
+    one = np.zeros((9, 3))
+    one[4, 1] = 0.45
+    result, _ = ended(one)
+    assert isinstance(result, Err)
+    assert result.err_value().variables["delr_sad_max"] == pytest.approx(0.45)
 
 
 def test_a_plugin_without_the_minimizer_is_named(

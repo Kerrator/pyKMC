@@ -499,6 +499,10 @@
   <details><summary>Description</summary>
   Acceptance threshold (in Angstrom) for a refined saddle point. A refinement run starts from the expected saddle position, and artn delr_sad measures how far the converged saddle has moved from that starting configuration. If delr_sad is strictly below this threshold (delr_sad < r_delr_sad_thr), the refined saddle stayed close to the expected saddle and is accepted; otherwise (e.g. the search fell back to the minimum), a new attempt is made, up to r_max_attempts.
   </details>
+- **`r_delr_sad_max_thr`** : `float`, optional
+  <details><summary>Description</summary>
+  Largest distance (in Angstrom) that any one atom may be from its starting position in a refined saddle point, on top of r_delr_sad_thr, which limits the norm over all atoms. Many small shifts add up in that norm, so a strained cell can need a larger r_delr_sad_thr, and this limit then still refuses another saddle. None (default) sets no such limit. Native pARTn refinement only.
+  </details>
 - **`r_push_mode`** : `Literal['list', 'rad']`, default = `'list'`
   <details><summary>Description</summary>
   Determines how the initial atomic displacement (push) is generated around the central atom of the currently explored environment:

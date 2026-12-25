@@ -1054,6 +1054,53 @@ def test_each_hop_is_offered_once_with_added_copies(case: str, tmp_path: Path) -
     pd.testing.assert_frame_equal(table.table, before)
 
 
+def test_only_the_failed_copies_are_refined_again() -> None:
+    """`Refinement.retry` runs the named copies once, under its own limits, and leaves the other results, the limits of the run and its random stream alone.
+
+    Gap: no example has a list that would be held, the only case that is tried again.
+    """
+    config = Config.from_ini_file("./tests/data/input.in")
+    config.atomicenvironment.rcut, config.atomicenvironment.rnei = 6.25, 3.0
+    config.ira.added_copies = True
+    cell = np.eye(3) * 80
+    x, m, hops = _ni100(top_vacancy=False)
+    hop = _searched(config, _pushed(x, m, [9.3, 4.1, 3.0], 0.02), m, hops[:1], [hops[0] / 2], cell).table.iloc[:1]  # fmt: skip
+    system = System(types=np.array(["Ni"] * len(x)), positions=x.copy(), cell=cell, pbc=np.array([True] * 3))  # fmt: skip
+    nl = NeighborsList(system, 3.0, 6.25)
+    jobs: list[tuple[int, np.ndarray]] = []
+
+    def refine(**job: object) -> concurrent.futures.Future:
+        """A saddle along +y or -y needs more than 300 force calls, and along -y more than 600."""
+        jobs.append((job["config"].partn.r_nevalf_max, job["positions"][m] - x[m]))
+        needed = {1: 429, -1: 700}.get(int(np.sign(np.round(jobs[-1][1][1], 1))), 0)
+        future = concurrent.futures.Future()
+        error = ErrorInfo(ErrorType.EVENT_NOT_FOUND, "no event found", details=(1, "STEPS"))  # fmt: skip
+        good = EventRefinementOutput(m, job["positions"].copy(), 0.45, refined="T")
+        future.set_result(Ok(good) if needed <= jobs[-1][0] else Err(error))
+        return future
+
+    quiet = SimpleNamespace(info=lambda *_: None, progress_bar=lambda *_: None)
+    env = SimpleNamespace(get_atoms_with_id=lambda _: [m])
+    refinement = Refinement(config, quiet, system, nl, env, SimpleNamespace(partn_refine=refine), rng=np.random.default_rng(1), added_rng=np.random.default_rng(2))  # fmt: skip
+    config.partn.r_nevalf_max = 300
+    refinement.execute(hop, 0.0)
+    kept, stream = (
+        refinement.get_successes_results(),
+        refinement.rng.bit_generator.state,
+    )
+    assert (len(jobs), len(kept), len(refinement.failures)) == (4, 2, 2)
+    failed = list(refinement.failures)
+    assert refinement.retry(hop, 0.0, failed, dict(r_nevalf_max=600)) == 1
+    assert [limit for limit, _ in jobs] == [300] * 4 + [600] * 2
+    assert all(abs(shift[1]) > 1 for _, shift in jobs[4:])
+    found = refinement.get_successes_results()
+    assert found[:2] == kept and len(found) == 3
+    (left,) = refinement.failures
+    assert left in failed
+    assert refinement.config is config and config.partn.r_nevalf_max == 300
+    assert refinement.rng.bit_generator.state == stream
+
+
 def test_added_copies_follow_the_refined_events() -> None:
     """An added copy is placed if its event is refined, always with `refine_all`, and with any [Basin] style.
 

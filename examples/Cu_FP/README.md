@@ -204,9 +204,11 @@ barrier taken from it.
 
 ## Known limits
 
-- An atom that crosses the 9 Å shell can hide the way back of a hop. If the missing exit would carry
+- An atom that crosses the 9 Å shell can hide the way back of a hop. It is then refined
+  [from the saddle of that hop](../../docs/cu_frenkel_pairs.md#second-tries-for-a-list-in-doubt), which does not
+  recover other exits that the same change hides. If that fails and the missing exit would carry
   more than `1 - refine_thr` of the rate, the list is flagged, and with `cu_hold` on the run stops as
-  `unresolved`. A smaller one only gives the warning `lost_return`. There is no cure yet.
+  `unresolved`. A smaller one is not tried again and only gives the warning `lost_return`.
 - An on-site rotation can count more than once, because its saddle is nearly flat. `audit.close_saddles` gives at
   most one earlier close match for each refined row that holds and is not among the slowest. `audit.merged` records
   refined rows that the engine dropped and that stayed out. Neither is a complete count of repeated turns. In one

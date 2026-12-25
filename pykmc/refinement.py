@@ -361,6 +361,8 @@ class Refinement:
         self.added_pairs: set[tuple[int, int]] = set()
         # The placements that gave no row: event, atom, number of copies, reason
         self.failures: list[dict[str, Any]] = []
+        # During `retry`: the copies to place, by (atom, event)
+        self._only: dict[tuple[int, int], set[int]] | None = None
         self.k_thr = 0.0  # rate (ps^-1) under which no event was refined
         if is_adaptive_cache(event_cache):
             self.adaptive, self.event_cache = event_cache, None
@@ -500,6 +502,41 @@ class Refinement:
         self.k_thr = cut
         self._refine_rows(rows, total_energy, existing_pairs or set(), cut, total)
 
+    def retry(
+        self,
+        df_reference_events: pd.DataFrame,
+        total_energy: float,
+        failures: list[dict[str, Any]],
+        limits: dict[str, Any],
+    ) -> int:
+        """Refine these failed placements once more, under other limits of ``[pARTn]``.
+
+        Each entry of ``failures`` names an event, an atom and the ``copy`` of the event
+        there. No other placement is refined again. A placement that fails again
+        replaces its entry. The seeds come from the stream of the added copies, so the
+        random numbers of the draw stay as they are. Return how many gave a saddle.
+        """
+        only: dict[tuple[int, int], set[int]] = {}
+        for f in failures:
+            only.setdefault((f["atom"], f["reference"]), set()).add(f["copy"])
+        self.failures = [
+            f
+            for f in self.failures
+            if f.get("copy") not in only.get((f["atom"], f["reference"]), ())
+        ]
+        refs = {ref for _, ref in only}
+        rows = df_reference_events[df_reference_events["idx_ref"].isin(refs)]
+        config, rng, before = self.config, self.rng, len(self.results)
+        self.config = config.model_copy(deep=True)
+        for name, value in limits.items():
+            setattr(self.config.partn, name, value)
+        self.rng, self._only = self.added_rng, only
+        try:
+            self._refine_rows(rows, total_energy, set(), self.k_thr, len(failures))
+        finally:
+            self.config, self.rng, self._only = config, rng, None
+        return sum(result.is_ok() for result in self.results[before:])
+
     def _copies(self, dfevent: pd.Series) -> int:
         """Return how many copies of an event may be placed on one atom."""
         if self.place_added:
@@ -536,6 +573,8 @@ class Refinement:
 
             for at_idx in atoms_refine_idx:
                 if (at_idx, ref_idx) in existing_pairs:
+                    continue
+                if self._only is not None and (at_idx, ref_idx) not in self._only:
                     continue
                 ###=>refine single generic
                 futures = self.refine_single(
@@ -686,14 +725,21 @@ class Refinement:
                     err.variables = {}
                 err.variables["n_ref_event"] = ctx["num_reference_event"]
                 if err.variables.get("delr_sad") is not None:
+                    limits = self.config.partn
+                    if err.variables["delr_sad"] < limits.r_delr_sad_thr:
+                        moved = "one atom of the saddle", err.variables["delr_sad_max"]
+                        limit = f"r_delr_sad_max_thr {limits.r_delr_sad_max_thr}"
+                    else:
+                        moved = "saddle", err.variables["delr_sad"]
+                        limit = f"r_delr_sad_thr {limits.r_delr_sad_thr}"
                     self.loggers.info(
                         "log",
                         "\t :=> Refinement mismatch: reference event {}, atom {}: "
-                        "saddle moved {:.4f} A >= r_delr_sad_thr {} A".format(
+                        "{} moved {:.4f} A >= {} A".format(
                             ctx["num_reference_event"],
                             err.variables.get("central_atom"),
-                            err.variables["delr_sad"],
-                            self.config.partn.r_delr_sad_thr,
+                            *moved,
+                            limit,
                         ),
                     )
 
@@ -706,15 +752,16 @@ class Refinement:
         reason = getattr(error.type, "name", str(error.type))
         if isinstance(error.details, tuple):  # pARTn's own code and text
             reason += f": {str(error.details[-1]).strip()}"
-        self.failures.append(
-            {
-                "reference": int(ctx["num_reference_event"]),
-                "atom": int(ctx.get("site", -1)),
-                "copies": int(ctx.get("copies", 1)),
-                "added": bool(ctx.get("added", False)),
-                "reason": reason,
-            }
-        )
+        entry = {
+            "reference": int(ctx["num_reference_event"]),
+            "atom": int(ctx.get("site", -1)),
+            "copies": int(ctx.get("copies", 1)),
+            "added": bool(ctx.get("added", False)),
+            "reason": reason,
+        }
+        if "copy" in ctx:  # which symmetry of the event, if it could be placed
+            entry["copy"] = int(ctx["copy"])
+        self.failures.append(entry)
 
     def _displaced_outer_atoms(
         self, saddle_positions: np.ndarray, neighbors: np.ndarray
@@ -1027,6 +1074,9 @@ class Refinement:
                 added = copy >= native
                 if added and (not self.place_added or dfevent.at["k"] < k_thr):
                     break
+                if self._only is not None:
+                    if copy not in self._only[int(at_idx), int(dfevent["idx_ref"])]:
+                        continue
                 rng = self.added_rng if added else self.rng
                 ###=> Apply symmetries to displacements
                 new_displacement_saddle = geometry.transform_positions(
@@ -1199,6 +1249,7 @@ class Refinement:
                     ),
                     "num_reference_event": dfevent["idx_ref"],
                     "site": int(at_idx),
+                    "copy": copy,
                     "reference_energy_barrier": dfevent["energy_barrier"],
                     "neighbors": neighbors.copy(),
                     "shell_positions": current_positions[neighbors].copy(),
