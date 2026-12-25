@@ -1355,7 +1355,8 @@ class Settling:
     those of a run. ``barrier`` says over what barrier the engine finds the saddle that
     a job starts from, None for no saddle, or how that follows from the limits of the
     job. ``missed`` says by how much the n-th relaxation toward the previous minimum
-    misses it, and ``strayed`` the same of the present minimum, for each path.
+    misses it, and ``strayed`` the same of the present minimum, for each path. ``lift``
+    says how far along z the engine moves one atom from the saddle of a path.
     """
 
     BACK = 0.189596
@@ -1403,6 +1404,7 @@ class Settling:
         self.barrier = {id(self.back): self.BACK, id(self.turns[0]): 0.1}
         self.missed, self.reason = lambda n: 0.0, lambda: "STEPS"
         self.strayed, self.returned = lambda path, n: 0.0, {}
+        self.lift = {}
         self.kmc = kmc = KMC.__new__(KMC)
         kmc.cu_pair, kmc.config, kmc.system = run, self.config, self.system
         kmc.total_energy, kmc.event_cache = -1.0, None
@@ -1431,8 +1433,11 @@ class Settling:
             future.set_result(Err(ErrorInfo(ErrorType.EVENT_NOT_FOUND, "no event found", details=(1, self.reason()))))  # fmt: skip
         else:
             saddle = job["positions"].copy()
-            if self.path(saddle) is self.back:
+            path = self.path(saddle)
+            if path is self.back:
                 saddle[:, 0] += self.moved
+            if self.fcc.gap(saddle, path.saddle_positions) < 1e-6:
+                saddle[self.turning, 2] += self.lift.get(id(path), 0.0)
             future.set_result(Ok(EventRefinementOutput(job["central_atom_idx"], saddle, barrier - 1.0, refined="T")))  # fmt: skip
         return future
 
@@ -1622,20 +1627,22 @@ def test_a_second_try_that_returns_here_does_not_count(monkeypatch, back, replac
 
 
 @pytest.mark.parametrize(
-    ("missed", "tried", "flagged"),
+    ("missed", "tried", "found"),
     [
-        (lambda n: 0.12, [("retry", 1), ("way_back", False)], True),
-        (lambda n: 0.12 * (n == 1), [("retry", 1), ("way_back", True)], False),
-        (lambda n: 0.0, [("retry", 1)], False),
+        (lambda n: 0.12, [("retry", 1), ("way_back", False)], False),
+        (lambda n: 0.12 * (n == 1), [("retry", 1), ("way_back", True)], True),
+        (lambda n: 0.0, [("retry", 1)], True),
     ],
     ids=["never verified", "verified from the saddle", "verified by the second try"],
 )
 def test_a_lost_way_back_found_by_a_second_try_has_to_undo_the_hop(
-    monkeypatch, missed, tried, flagged
+    monkeypatch, missed, tried, found
 ):
     """The linked reverse can come back as a failed placement that is refined again. If it misses the previous minimum by 0.12 A it stays as another exit, but the way back is still lost and is refined from the saddle of the hop.
 
-    Its rate would bring the lost share under 1 - refine_thr, if it counted there.
+    That is tried although the rate of the exit brings the lost share under
+    1 - refine_thr. If it fails, the list is judged as if the exit was found at first,
+    so it is drawn from with a warning.
     Gap: the engine and the relaxation are scripted.
     """
     step = Settling(monkeypatch)
@@ -1648,18 +1655,20 @@ def test_a_lost_way_back_found_by_a_second_try_has_to_undo_the_hop(
     assert [(r["kind"], r["found"]) for r in review["rescued"]] == tried
     assert "withdrawn" not in review["rescued"][0]
     assert [ref for ref, *_ in step.listed] == [2, 9]
-    assert ("way_back" in review) != flagged
-    assert review["flagged"] == step.run.held.is_file() == flagged
+    assert ("way_back" in review) == found
+    assert not review["flagged"] and not step.run.held.is_file()
     assert refinement.n_run == len(step.jobs) == 2 + len(tried)
-    if not flagged:
-        assert review["way_back"]["product_max_A"] < 1e-9
-        step.draw()
+    if found:
+        assert review["warnings"] == [] and review["way_back"]["product_max_A"] < 1e-9
+    else:
+        (warning,) = review["warnings"]
+        assert warning["kind"] == "lost_return" and 0 < warning["share"] < 0.1
+    step.draw()
 
 
 def test_a_second_try_that_is_another_exit_counts(monkeypatch):
-    """A rotation that leads to another minimum stays, also under the number of the linked reverse. It is no reason to miss the way back, so that is still tried and the hold stays without it.
+    """A rotation that leads to another minimum stays, also under the number of the linked reverse. It is no reason to miss the way back, so that is still tried. Its rate counts in the total that decides on the hold, as in the one of the draw.
 
-    Its rate would bring the lost share under 1 - refine_thr, if it counted there.
     Gap: the engine and the relaxation are scripted.
     """
     step = Settling(monkeypatch)
@@ -1674,9 +1683,45 @@ def test_a_second_try_that_is_another_exit_counts(monkeypatch):
     assert step.listed == [(2, step.turning, "T"), (9, step.turning, "T")]
     (warning,) = review["warnings"]
     lost, total = warning["rate_ps_inv"], step.kmc.active_table.table.k.sum()
-    assert warning["kind"] == "lost_return" and lost / (total + lost) < 0.1
-    assert review["flagged"] and step.run.held.is_file()
+    assert warning["kind"] == "lost_return"
+    assert warning["share"] == pytest.approx(lost / (total + lost))
+    assert warning["share"] < 0.1
+    assert not review["flagged"] and not step.run.held.is_file()
     assert step.run.placements["failed"] == []
+    step.draw()
+
+
+def test_one_list_gets_one_verdict_however_an_exit_was_found(monkeypatch):
+    """The share of a lost way back is the same if another exit was found at first or by a second try, and the collector computes it again from the step.
+
+    Without that exit the share is 0.111, over the limit of 0.1, and with it 0.095. Only
+    the first list of the second case is in doubt, and the way back is then tried even
+    though the exit cleared the list.
+    Gap: the engine and the relaxation are scripted.
+    """
+    lists = []
+    for again in (False, True):
+        step = Settling(monkeypatch, "--check-rotations")
+        turn = step.turns[1]
+        step.events.append(stored(3, step.system, turn, step.turning, 0.19, label="here"))  # fmt: skip
+        first = iter([None] * again)
+        step.barrier[id(turn)] = lambda _, first=first: next(first, 0.17)
+        step.barrier[id(step.back)] = None
+        step.settle()
+        review = step.run.review
+        assert [(r["kind"], r["found"]) for r in review["rescued"]] == [("retry", 1), ("way_back", False)] * again  # fmt: skip
+        assert not review["flagged"] and not step.run.held.is_file()
+        (warning,) = review["warnings"]
+        record, _ = step.draw()
+        lists.append((step.listed, warning["share"], record["total_rate_ps_inv"]))
+        record["audit"]["warnings"][0]["share"] = 0.111
+        with pytest.raises(ValueError, match="share of a lost way back"):
+            collector.review_step(record, step.run.data)
+    (listed, share, total), (_, *second) = lists
+    assert listed == lists[1][0] == [(2, step.turning, "T"), (3, step.turning, "T")]
+    assert second == pytest.approx([share, total])
+    lost, own = (1.25 * np.exp(-e / (KB * 500)) for e in (step.BACK, 0.1))
+    assert share == pytest.approx(lost / (total + lost)) and share < 0.1 < lost / (own + lost)  # fmt: skip
 
 
 def lifted(step, end, height=0.18):
@@ -1729,6 +1774,169 @@ def test_a_second_try_whose_reconstruction_fails_does_not_count(monkeypatch, lin
     assert "did not retreive expected final minimum" in gone["reason"]
     assert step.listed == [(2, step.turning, "T")]
     assert review["flagged"] and run.held.is_file()
+
+
+@pytest.mark.parametrize(
+    ("refine_thr", "barrier", "case"),
+    [
+        ("0.9", 0.19, "the same again"),
+        ("0.9", 0.19, "returns here"),
+        ("0.9999", 0.493, "the same again"),
+        ("0.9", 0.19, "seen late"),
+    ],
+)
+def test_a_row_that_failed_is_not_skipped_as_slow(
+    monkeypatch, refine_thr, barrier, case
+):
+    """An ordinary row that failed keeps the hold when a rescued way back raises the total, so that the row is among the slowest that nobody verifies. If it then has a path, that has to leave the minimum.
+
+    In the last case the way back is in the first list, and the row is first seen to
+    fail when it is tried as the way back.
+    Gap: the engine and the relaxation are scripted.
+    """
+    step = Settling(monkeypatch, "--check-rotations", "--refine-thr", refine_thr)
+    run, late = step.run, case == "seen late"
+    slow = lifted(step, 0.31)
+    if case == "returns here":
+        slow = replace(slow, min2_positions=step.y)
+    step.events.append(stored(3, step.system, lifted(step, 0.31), step.turning, barrier, label="here"))  # fmt: skip
+    step.turns[1], step.barrier[id(slow)] = slow, barrier
+    step.barrier[id(step.back)] = 0.18 if refine_thr == "0.9" else step.BACK
+    if late:
+        step.sites["start of 9"] = [step.atom]
+    step.strayed = lambda path, n: 0.55 * (path is slow and (case != "returns here" or not run.rescued))  # fmt: skip
+    step.settle()
+    review, rows = run.review, step.kmc.active_table.table
+    assert [(r["kind"], r["found"]) for r in review["rescued"]] == [("way_back", True)] * (not late)  # fmt: skip
+    assert [ref for ref, *_ in step.listed] == [2, 3, 9]
+    assert review["way_back"]["reference"] == 9
+    share = rows.k[rows.num_reference_event == 3].sum() / rows.k.sum()
+    assert share < 1 - float(refine_thr)
+    (warning,) = review["warnings"]
+    assert (warning["kind"], warning["reference"]) == ("unresolved_exit", 3)
+    assert ("returns to the current minimum" in warning["reason"]) == (case == "returns here")  # fmt: skip
+    assert review["flagged"] and run.held.is_file()
+
+
+def test_an_exit_measured_in_one_list_keeps_its_end_in_the_next(monkeypatch):
+    """A row that misses the end of its event keeps the end that was measured, also when a rescued way back raises the total, so that the row is among the slowest that nobody verifies.
+
+    Gap: the engine and the relaxation are scripted.
+    """
+    step = Settling(monkeypatch, "--check-rotations", "--refine-thr", "0.9999")
+    step.turns[1] = found = lifted(step, 0.85)
+    step.events.append(stored(3, step.system, lifted(step, 0.31), step.turning, 0.493, label="here"))  # fmt: skip
+    step.barrier[id(found)] = 0.493
+    step.settle()
+    rows, (settled,) = step.kmc.active_table.table, step.run.review["settled"]
+    assert [ref for ref, *_ in step.listed] == [2, 3, 9]
+    assert (settled["reference"], settled["outcome"]) == (3, "own_exit")
+    (path,) = rows.checked[rows.num_reference_event == 3]
+    assert step.fcc.gap(path.min2_positions, found.min2_positions) < 1e-9
+    assert rows.k[rows.num_reference_event == 3].sum() / rows.k.sum() < 0.0001
+    assert not step.run.review["flagged"]
+
+
+def test_a_failed_rotation_that_held_the_list_is_not_cleared_by_a_larger_total():
+    """A slow rotation that failed can hold a distant pair together with the missing ones. If the next list of the step has a larger total, the row has to be settled by itself.
+
+    Gap: no example has a rotation that fails.
+    """
+    cell, hops, rotations = far_pair()
+    run, x = CuPairRun(config(), cell), cell.positions
+    lost = Err(ErrorInfo(ErrorType.RECONSTRUCTION_INVALID_MIN2, "missed"))
+    outcomes = [Ok(p) for p in hops + rotations[:3]] + [lost]
+
+    def audit(total):
+        active = ActiveEventTable(SimpleNamespace(), None)
+        active.table = table(energy_barrier=[0.1] * 8 + [0.23] * 4, k=[total / 8] * 8 + [0.006] * 3 + [5e-5])  # fmt: skip
+        run.remove_repeats(active, x, 6, lambda i, _: outcomes[i])
+        run.inspect(active, x, 6, lambda i, _: outcomes[i])
+        return [w["kind"] for w in run.review["warnings"]], run.review["flagged"]
+
+    assert audit(1000.0) == ([], False)
+    run.carry_failures()  # a list that it did not hold leaves nothing behind
+    assert audit(1000.0) == ([], False)
+    assert audit(1.0) == ([], True)
+    run.carry_failures()
+    assert audit(1000.0) == (["unresolved_exit"], True)
+    run.carry_failures(first=True)
+    assert audit(1000.0) == ([], False)
+
+
+@pytest.mark.parametrize("again", [True, False], ids=["second try", "found at first"])
+def test_an_exit_is_no_way_back_of_a_step_that_went_nowhere(monkeypatch, again):
+    """If the last hop ended 0.04 A from its start, no path is its way back, although one that ends 0.08 A from here ends 0.04 A from that start. It stays as another exit, and the hold stays.
+
+    Gap: no example has two minima this close.
+    """
+    step = Settling(monkeypatch, "--refine-thr", "0.9999", "--check-rotations")
+    run, path = step.run, lifted(step, 0.08, 0.02)
+    run.last_hop = lifted(step, 0.04).min2_positions, path.saddle_positions, 0.23
+    step.turns[1] = path
+    step.events.append(stored(5, step.system, path, step.turning, 0.23, label="here"))
+    first = iter([None] * again)
+    step.barrier[id(path)] = lambda _: next(first, 0.23)
+    refinement = step.settle()
+    review = run.review
+    *retry, way_back = review["rescued"]
+    assert [r["found"] for r in retry] == [1] * again and not way_back["found"]
+    assert "minimum it started from" in way_back["reason"]
+    assert refinement.n_run == len(step.jobs) == 2 + again
+    assert step.listed == [(2, step.turning, "T"), (5, step.turning, "T")]
+    assert "way_back" not in review
+    assert [w["kind"] for w in review["warnings"]] == ["lost_return"]
+    assert review["flagged"] and run.held.is_file()
+
+
+@pytest.mark.parametrize("case", ["rotation", "rotation again", "copy", "both listed"])
+def test_the_way_back_stands_for_the_rows_merged_with_it(monkeypatch, case):
+    """Of two rows that count as one path or one rotation, the one that undoes the last hop stays, although the other one came first. The path has one rate, and the list is not held.
+
+    The saddle of the other row is outside the limit of a way back, which is 0.4 A for a
+    rotation and else 0.05 A.
+    Gap: the engine and the relaxation are scripted.
+    """
+    step = Settling(monkeypatch, "--refine-thr", "0.9999", "--check-rotations")
+    run, turning = step.run, step.turning
+    turn, far, near, atom = case.startswith("rotation"), 0.054, 0.046, step.atom
+    way = step.back
+    if turn:
+        far, near, atom, way = 0.46, 0.16, turning, step.turns[1]
+        sign = np.sign(step.fcc.wrap(way.saddle_positions - step.y)[turning, 2])
+        top = way.saddle_positions.copy()
+        top[turning, 2] += 0.02 * sign  # one atom moves most
+        way = replace(way, saddle_positions=top)
+        run.last_hop = way.min2_positions, top, step.BACK
+    top = way.saddle_positions.copy()
+    top[turning, 2] += far
+    other = replace(way, saddle_positions=top)
+    if turn:
+        step.turns[1] = way
+    step.turns.append(other)
+    step.lift[id(way)] = near
+    first = iter([None] * case.endswith("again"))
+    step.barrier |= {id(way): step.BACK, id(other): lambda _: next(first, step.BACK)}
+    step.events[2] = stored(9, step.system, way, atom, step.BACK, 4)
+    step.events.append(stored(3, step.system, other, atom, step.BACK))
+    step.sites["start of 3"] = [atom]
+    kept, centre = 9, atom
+    if case == "both listed":
+        kept, centre = 5, step.hop_atom
+        step.events.append(stored(5, step.system, way, centre, step.BACK))
+        step.sites["start of 5"] = [centre]
+    step.settle()
+    review = run.review
+    assert step.listed == [(2, turning, "T"), (kept, centre, "T")]
+    assert not review["flagged"] and not run.held.is_file()
+    assert (review["way_back"]["reference"], review["way_back"]["atom"]) == (kept, centre)  # fmt: skip
+    assert review["way_back"]["saddle_max_A"] == pytest.approx(near)
+    removed = [path for report in review["filters"] for path in report["removed"]]
+    (gone,) = review["merged"] + removed
+    assert (gone["reference"], gone["kept_reference"]) == (3, kept)
+    record, _ = step.draw()
+    rates = [1.25 * np.exp(-e / (KB * 500)) for e in (0.1, step.BACK)]
+    assert record["total_rate_ps_inv"] == pytest.approx(sum(rates))
 
 
 @pytest.mark.parametrize("again", [True, False], ids=["second try", "found at first"])

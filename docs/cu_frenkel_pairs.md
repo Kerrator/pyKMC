@@ -88,15 +88,17 @@ reasons for a flag are not warnings. They are in `audit`, under `missing`, `repe
 | Warning | Meaning | Flags the list |
 |---|---|---|
 | `unresolved_exit` | A refined candidate is `unresolved` or a `source_mismatch`, and the rules below did not settle it. One of the slowest, or an unrefined one, gets no such warning, but can still flag the list (see [below](#failed-placements-in-the-list)) | Yes |
-| `lost_return` | No exit undoes the last hop. The way back has to be reconstructed with its barrier within 0.05 eV of the expected one, its saddle within 0.05 Å of the saddle of the hop and its product within 0.05 Å of the previous minimum. It has to end more than 0.05 Å from the current one, so a step that returned to its start has no way back. For an on-site rotation, told by the labels of its atoms, only the saddle limit widens, to 0.4 Å. An atom that crosses the 9 Å shell can hide it | If its share of the rate is above `1 - refine_thr`. The total for this leaves out what a [second try](#second-tries-for-a-list-in-doubt) added |
+| `lost_return` | No exit undoes the last hop. The way back has to be reconstructed with its barrier within 0.05 eV of the expected one, its saddle within 0.05 Å of the saddle of the hop and its product within 0.05 Å of the previous minimum. It has to end more than 0.05 Å from the current one. If the last step ended within 0.05 Å of its start, it returned there and no candidate counts as its way back. For an on-site rotation, told by the labels of its atoms, only the saddle limit widens, to 0.4 Å. An atom that crosses the 9 Å shell can hide it | If its `share` is above `1 - refine_thr`. That is its rate over the summed rate of the whole list and itself. The collector computes it again from the step |
 | `slow_exit_not_placed` | With `cu_check_rotations`, for a pair that is not distant: an event with a stored barrier from 0.16 to 0.35 eV could not be placed at an atom. It may not apply there | No |
 
 `audit.way_back` names an exit that undoes the last hop, if one was found.
 
 ### Second tries for a list in doubt
 
-Before a flagged list is held, two things are tried, each at most once in a step. The second is tried only if the
-list is still flagged after the first. A list that is not flagged is never changed by them.
+Before a flagged list is held, two things are tried, each at most once in a step. The second is tried if the list is
+still flagged after the first, or if `lost_return` flagged an earlier list of the step and the way back is still lost.
+So another exit that the first one adds cannot keep the way back from being tried. A list that was not flagged is
+never changed by them.
 
 1. **Failed rotations are refined again.** These are the placements in `placements.failed` with a stored barrier from
    0.16 to 0.35 eV for which pARTn gave no saddle within its limits. For a pair that is not distant, such a failure
@@ -133,10 +135,18 @@ and end more than 0.05 Å from it. A draw executes that very path. If the recons
 the path landed at another minimum, unless [settling the list](#failed-placements-in-the-list) gave the row that path
 (`own_exit`). A row that breaks the rule is taken out, and the list is built and judged without it.
 
-Any other row that a second try of a rotation found stays, also one close to the lost way back. It can be another exit,
-or the way back measured outside the limits of `lost_return`. So its rate is in the draw, but does not lower the share of
-the lost way back, and the way back is still tried. If that fails too, the list can be held although the share would be
-small enough with that rate.
+Any other row that a second try of a rotation found stays, also one close to the lost way back, and counts like a row
+that was found at first. Its rate is in the draw and in the total for the `share` of a lost way back, so one list gets
+one verdict, however its exits were found. Such a row can bring that share under the limit. The way back is then tried
+all the same, and if that fails, the list is drawn from with the warning `lost_return`.
+
+**A row that failed stays in question for the rest of the step.** A second try can raise the total rate, so that a
+failed row is now among the slowest, whose paths are not checked one by one. That does not clear it. If a row was marked
+`T` and its path failed while it was not among the slowest, or if its rate was part of what flagged the rotations of a
+distant pair, it has to be settled or verified again in every later list of the step. Otherwise it gives an
+`unresolved_exit`. To be verified it then has to be an exit by the rule above. The search for the way back can also be
+the first to try one of the slowest rows. If that row is marked `T` and fails, the list is settled again with it before
+anything is drawn.
 
 The seeds of the second tries, and of every refinement that they cause later in the step, come from a stream of their
 own, so the random numbers of the draw stay the same.
@@ -182,7 +192,8 @@ is flagged.
 
 **A slow failed row can still count.** The slowest rows, which together carry at most `1 - refine_thr` of the
 rate, are left out of the individual check, so such a row gives no `unresolved_exit` and does not flag the list
-by that. The other [checks](#checks-of-each-step) can still reach it. Below 0.16 eV a row that stays `unresolved`
+by that, unless it [failed in an earlier list of the step](#second-tries-for-a-list-in-doubt) or when it was tried as
+the way back of the last hop. The other [checks](#checks-of-each-step) can still reach it. Below 0.16 eV a row that stays `unresolved`
 and has no valid path flags the list. From 0.16 to 0.35 eV, for a distant pair with `cu_check_rotations`, the rate of
 such a row is added to that of the missing rotations, and the sum can flag the list. If the row was compared with
 others, a group that agrees only in part flags it too.
@@ -261,7 +272,7 @@ most 1 meV. Of the listed rows, a verified one is kept before a failed one, exce
 (`cu_unique_fast` in the table below). Among equals the rank decides, which is set before failed placements are
 settled. It starts with the lowest event number, then the lowest atom. In a tie a row that is no added copy comes
 first, then the lower barrier, then an order of the stored geometry, and last the order of the table. The distant
-filter goes by this rank alone, so it can keep a row that failed at first and then got a
+filter goes by this rank without that preference, so it can keep a row that failed at first and then got a
 [valid path](#failed-placements-in-the-list) before a verified one.
 
 | Key | Case | Rule |
@@ -275,6 +286,13 @@ row is at or above 0.16 eV, or gets such a barrier from a further refinement, th
 below the limit. The other rules that remove copies can have the same effect. The
 [final direction check](#checks-of-each-step) of `cu_check_paths` flags the list of a distant pair if a direction is
 missing.
+
+**The way back of the last hop is kept before its copies.** Two rows can be one path by these limits, and only one of
+them within those of `lost_return`. Among verified rows of a group, one that undoes the last hop is kept before the
+others, and only then the rank decides. The same holds if the engine dropped the way back as a duplicate of a verified
+row: the way back returns (`audit.restored`), and that row is judged as if it had been dropped instead. So
+`audit.merged` can name a row that the engine had kept. The path has one rate either way. The way back is told by the
+path that the draw would execute, and is checked again once the list is settled.
 
 `cu_unique_fast` also switches on all of [Failed placements in the list](#failed-placements-in-the-list), at
 any separation. A prepared input sets both keys. A grown catalogue often holds several events for one hop. The

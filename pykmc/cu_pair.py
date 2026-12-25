@@ -408,6 +408,15 @@ class CuPairRun:
         self.last_event: tuple[int, int] | None = None  # its event and atom
         # What was tried again because the list would have been held
         self.rescued: list[dict[str, Any]] = []
+        # The content of each row before any was settled, and that of the rows whose path
+        # failed: in the lists of this step before the present one, and in this one
+        self._contents: list[tuple] = []
+        self._origin: dict[int, tuple] = {}
+        self._known: frozenset[tuple] = frozenset()
+        self._failing: set[tuple] = set()
+        # Whether a slow row was first seen to fail when it was tried as the way back
+        self.failed_late = False
+        self._undoing: set[int] = set()  # rows that undo the last hop
         self.placements: dict[str, Any] = {}
         self.review: dict[str, Any] = {}
         self.state, _, self.geometry = self.fcc.assign(np.asarray(system.positions))
@@ -619,12 +628,29 @@ class CuPairRun:
 
         This skips rows marked ``F`` and, apart from that, the slowest rows of any kind,
         up to a cumulative share of ``1 - refine_thr``. Only these have that limit.
-        The rows in ``out`` take no part. The rates are the list's, or ``rates``.
+        A row that failed in an earlier list of this step is never skipped as slow. The
+        rows in ``out`` take no part. The rates are the list's, or ``rates``.
         """
         rates = active.table.k if rates is None else rates
         rate = rates.drop(list(out)).astype(float).sort_values()
         heavy = rate.index[rate.cumsum() > (1 - self.data["refine_thr"]) * rate.sum()]
-        return sorted(int(i) for i in heavy if active.table.at[i, "refined"] == "T")
+        needed = {*heavy, *(self._failed_before(active) - set(out))}
+        return sorted(int(i) for i in needed if active.table.at[i, "refined"] == "T")
+
+    def _failed_before(self, active: ActiveEventTable) -> set[int]:
+        """Return the rows whose path failed in an earlier list of this step."""
+        if not self._known:
+            return set()
+        return {i for i in active.table.index if self._origin.get(i) in self._known}
+
+    def carry_failures(self, first: bool = False) -> None:
+        """Remember the failed rows for the next list of this step, or none for its first.
+
+        The next list is built from the same refinements and one that a second try added.
+        Its larger total could put a failed row among the slowest, whose paths nobody
+        looks at. The row would keep its rate and no longer hold the list.
+        """
+        self._known = frozenset() if first else self._known | self._failing
 
     def confirm(
         self, result: Result[ReconstructionOutput, ErrorInfo], before: np.ndarray
@@ -668,7 +694,7 @@ class CuPairRun:
         """
         self.filters, self.settled, self.merged, self.restored = [], [], [], []
         self.choices, self._listed, self._before = [], {}, before
-        self._turns = {}
+        self._turns, self._failing = {}, set()
         if not self.check_paths:
             return
         first = self._take_back(active)
@@ -836,6 +862,7 @@ class CuPairRun:
         self._again, self._sides, self._stepped = {}, {}, set()
         self._tight, self._pairs, self._listed, self._rerated = {}, {}, {}, []
         self._rounds = []
+        self._origin = dict(enumerate(self._contents))
         before, reconstruct = self._before, self._reconstruct
         assert reconstruct is not None
         rows = active.table
@@ -869,6 +896,12 @@ class CuPairRun:
             seen |= wanted
             dropped -= judged.keys()
             groups = self._groups(active, paths, judged, dropped)
+            self._undoing = self._find_undoing(active, paths, groups)
+            traded = self._trade(active, paths, groups, judged, dropped, order)
+            if traded != dropped:
+                restored |= {i: self._label(rows.loc[i]) for i in dropped - traded}
+                dropped, wanted = traded, set()
+                continue
             merged = self._stay_out(active, paths, groups, dropped, order)
             out = {*returns, *merged}
             back = dropped - out
@@ -905,7 +938,9 @@ class CuPairRun:
             back = [i for i in judged if i not in paths and i not in plan.elsewhere]
             if not self._step_back(active, paths, judged, back):
                 break
-        self._returned = frozenset(restored.keys() - out)
+        heavy = self._material(active, gone - judged.keys(), rates)
+        self._failing |= {self._origin[i] for i in judged if i in heavy}
+        self._returned = frozenset(i for i in restored.keys() - out if i >= first)
         self.restored = [restored[i] | self._tie(i) for i in sorted(self._returned)]
         kept = plan.kept
         for i in plan.own:
@@ -1186,6 +1221,7 @@ class CuPairRun:
         self._tight = {
             n: self._tight[i] for n, i in enumerate(kept) if i in self._tight
         }
+        self._origin = {n: self._origin[i] for n, i in enumerate(kept)}
         active.remove(gone)
 
     def _take_back(self, active: ActiveEventTable) -> int:
@@ -1204,7 +1240,8 @@ class CuPairRun:
             order = sorted(range(len(dropped)), key=lambda n: self._content(dropped.iloc[n]))  # fmt: skip
             active.table = pd.concat([active.table, dropped.iloc[order]], ignore_index=True)  # fmt: skip
         rows = active.table
-        order = sorted(range(len(rows)), key=lambda i: self._content(rows.loc[i]))
+        self._contents = [self._content(rows.loc[i]) for i in range(len(rows))]
+        order = sorted(range(len(rows)), key=self._contents.__getitem__)
         self._ranks = {i: n for n, i in enumerate(order)}
         alike: dict[tuple, list[int]] = {}
         for i in order:
@@ -1292,13 +1329,9 @@ class CuPairRun:
         for others, so they are taken in the given ``order``. `_recheck_turns` looks
         at the rotations again once the paths of the draw are known.
         """
-        barriers = active.table["energy_barrier"]
 
         def stands(i: int, j: int) -> dict[str, Any] | None:
-            """Return why row ``i`` stays out if row ``j`` is in the list."""
-            if j in groups[i].rows:
-                return dict(kind="copy")
-            return self._same_turn(paths, barriers, i, j)
+            return self._stands(active, paths, groups, i, j)
 
         whole = [i for i in order if i in dropped & paths.keys() and groups[i].whole]
         listed = [j for j in order if j in paths and j not in whole]
@@ -1316,6 +1349,67 @@ class CuPairRun:
             near = sorted(listed + back, key=lambda j: j not in groups[i].rows)
             out[i] = next(entry for j in near if (entry := stands(i, j)))
         return out
+
+    def _stands(
+        self,
+        active: ActiveEventTable,
+        paths: dict[int, ReconstructionOutput],
+        groups: dict[int, Group],
+        i: int,
+        j: int,
+    ) -> dict[str, Any] | None:
+        """Return why row ``i`` stays out if row ``j`` is in the list."""
+        if j in groups[i].rows:
+            return dict(kind="copy")
+        return self._same_turn(paths, active.table["energy_barrier"], i, j)
+
+    def _find_undoing(
+        self,
+        active: ActiveEventTable,
+        paths: dict[int, ReconstructionOutput],
+        groups: dict[int, Group],
+    ) -> set[int]:
+        """Return the rows that undo the last hop, by the path that a draw would execute."""
+        found = set()
+        for i in self._may_return(active) & paths.keys():
+            path, barrier = paths[i], float(active.table.at[i, "energy_barrier"])
+            tight = self._tight.get(i)
+            if groups[i].whole and groups[i].further and isinstance(tight, Tight):
+                path = tight.path  # `_resolve` gives it to the row that is kept
+                if self._is_rerated(active, i, tight):
+                    barrier = tight.barrier
+            if self._undoes(path, barrier)[0]:
+                found.add(i)
+        return found
+
+    def _trade(
+        self,
+        active: ActiveEventTable,
+        paths: dict[int, ReconstructionOutput],
+        groups: dict[int, Group],
+        judged: Collection[int],
+        dropped: set[int],
+        order: list[int],
+    ) -> set[int]:
+        """Return the dropped rows once a dropped way back has taken its place in the list.
+
+        Two rows can be one path, or one rotation, by the limits for that, and only one of
+        them within those of a way back. The engine keeps the row that came first. If that
+        is not the way back, it takes the place of the one that is, so the list holds the
+        path once and the exit that undoes the last hop is not lost. `_kept` makes the
+        same choice between copies.
+        """
+        for i in order:
+            if i not in dropped & self._undoing or not groups[i].whole:
+                continue
+            near = {
+                j
+                for j in paths.keys() - dropped
+                if self._stands(active, paths, groups, i, j) is not None
+            }
+            if not near & self._undoing:
+                dropped = dropped - {i} | (near - set(judged))
+        return dropped
 
     def _recheck_turns(
         self,
@@ -1404,9 +1498,15 @@ class CuPairRun:
         out: Collection[int],
         judged: Collection[int],
     ) -> int:
-        """Choose which row left stands for a group: by rank, but any in ``judged`` last."""
+        """Choose which row left stands for a group.
+
+        Any in ``judged`` comes last. Then one that undoes the last hop comes before the
+        others, and the rank decides the rest.
+        """
         left = [i for i in group.rows if i not in out]
-        return min(left, key=lambda i: (i in judged, self._ranks[i]))
+        return min(
+            left, key=lambda i: (i in judged, i not in self._undoing, self._ranks[i])
+        )
 
     def _proof(
         self,
@@ -1832,13 +1932,19 @@ class CuPairRun:
 
     def _verify(
         self, active: ActiveEventTable, before: np.ndarray, reconstruct: Callable
-    ) -> tuple[dict[int, ReconstructionOutput], list[int]]:
-        """Reconstruct every material row. Return the paths that hold, and the rest."""
-        paths, failed = {}, []
+    ) -> tuple[dict[int, ReconstructionOutput], dict[int, str]]:
+        """Reconstruct every material row. Return the paths that hold, and why others do not.
+
+        A row that failed in an earlier list of the step has to be an exit (`_exit`).
+        """
+        paths, failed = {}, {}
+        before_this = self._failed_before(active)
         for idx in self._material(active):
-            path, _ = self._path(active, idx, before, reconstruct)
+            check = self._exit if idx in before_this else self._path
+            path, why = check(active, idx, before, reconstruct)
             if path is None:
-                failed.append(idx)
+                report = active.table.at[idx, "failed"]
+                failed[idx] = report["kind"] if isinstance(report, dict) else why
             else:
                 paths[idx] = path
         return paths, failed
@@ -2063,7 +2169,7 @@ class CuPairRun:
         No row is added or removed and no rate changes. A far pair must have eight
         different translations. A repeated direction alone does not show a repeated saddle.
         """
-        distant = self._is_distant(environments)
+        distant, self._before = self._is_distant(environments), before
         rows = active.table
         fast = rows.index[rows.energy_barrier < FAST_EV]
         self.review = dict(
@@ -2116,7 +2222,8 @@ class CuPairRun:
         )
         valid, failed = self._verify(active, before, reconstruct)
         self.review["close_saddles"] = self._close_saddles(active, valid)
-        for idx in failed:
+        self._failing |= {self._origin[idx] for idx in failed if idx in self._origin}
+        for idx, reason in failed.items():
             row = rows.loc[idx]
             self._warn(
                 "unresolved_exit",
@@ -2124,7 +2231,7 @@ class CuPairRun:
                 True,
                 reference=int(row["num_reference_event"]),
                 atom=int(row["atom_index"]),
-                reason=row["failed"]["kind"],
+                reason=reason,
             )
         self._check_return(active, before, reconstruct)
         if self.check_rotations:
@@ -2164,6 +2271,14 @@ class CuPairRun:
         """Whether the last hop ended at the minimum it started from. It has no way back."""
         assert self.last_hop is not None
         return self.fcc.gap(self.last_hop[0], before) <= RETURN_A
+
+    def misses_way_back(self) -> bool:
+        """Whether the audit flags the list because the way back of the last hop is lost."""
+        limit = 1 - self.data["refine_thr"]
+        return any(
+            w["kind"] == "lost_return" and w["share"] > limit
+            for w in self.review.get("warnings", ())
+        )
 
     def lost_way_back(self) -> tuple[int, int, np.ndarray, np.ndarray] | None:
         """Return the event and the atom of the last hop, its saddle and its start.
@@ -2239,9 +2354,9 @@ class CuPairRun:
     ) -> dict[tuple[int, int, int], ErrorInfo]:
         """Say which rows of a second try are no exit (`_exit`) in the settled list.
 
-        Any other one stays, also near the way back of the last hop. It lowers no share of
-        a way back that is still lost (`_check_return`), so that one is tried all the
-        same. Return the reasons by atom, event and copy, and note them in the record.
+        Any other one stays, also near the way back of the last hop, and counts like a row
+        that was found at first. Return the reasons by atom, event and copy, and note
+        them in the record.
         """
         rows = active.table
         if "retried" not in rows:
@@ -2291,11 +2406,17 @@ class CuPairRun:
             )
         return not holds
 
-    @staticmethod
-    def _second_tries(rows: pd.DataFrame) -> pd.Series:
-        """Mark the rows of a second try, of a failed rotation or of the way back."""
-        tries = rows.reindex(columns=["rescued", "retried"])
-        return tries["rescued"].eq(True) | tries["retried"].notna()
+    def _may_return(self, active: ActiveEventTable) -> set[int]:
+        """Return the rows whose barrier is that of the way back of the last hop.
+
+        There is none if that hop ended where it started. Another minimum within 0.05 A
+        of this one would be as near to that start, so its path would count as a way back
+        that does not exist.
+        """
+        if self.last_hop is None or self.hop_returned(self._before):
+            return set()
+        gaps = (active.table.energy_barrier.astype(float) - self.last_hop[2]).abs()
+        return {int(i) for i in gaps.index[gaps <= RETURN_EV]}
 
     def _undoes(
         self, path: ReconstructionOutput, barrier: float
@@ -2323,18 +2444,29 @@ class CuPairRun:
         energies of the hop give. An atom that crosses the 9 A shell of an
         environment can hide that event. If the hop turned the interstitial on its
         site, as the labels of its atoms tell, the way back may stop elsewhere on
-        that flat saddle, so the limit of the saddle alone is wider there. The rates of
-        second tries do not count toward the total here, as their event was not found at
-        first and can be the lost one, measured too far off.
+        that flat saddle, so the limit of the saddle alone is wider there. The share of a
+        lost way back is that of the whole list with it, and is recorded. A slow row that
+        is first seen to fail here is noted, as the list has to be settled again with it.
         """
+        self.failed_late = False
         if self.last_hop is None:
             return
         start, _, barrier = self.last_hop
         rows = active.table
         gaps = (rows.energy_barrier - barrier).abs()
-        for idx in gaps[gaps <= RETURN_EV].sort_values().index:
+        seen = self._material(active)
+        for idx in sorted(self._may_return(active), key=lambda i: (gaps[i], i)):
             path, _ = self._exit(active, idx, before, reconstruct)
             if path is None:
+                row = rows.loc[idx]
+                if (
+                    isinstance(row.get("failed"), dict)
+                    and row["refined"] == "T"
+                    and idx not in seen
+                    and idx in self._origin
+                ):
+                    self._failing.add(self._origin[idx])
+                    self.failed_late = True
                 continue
             undoes, apart = self._undoes(path, float(rows.at[idx, "energy_barrier"]))
             if undoes:
@@ -2346,9 +2478,9 @@ class CuPairRun:
             np.exp(-max(barrier, 0.0) / (KB * self.data["temperature_K"]))
         )
         # As much as refine_thr itself may leave out is no reason to hold a run
-        share = rate / (float(rows.k[~self._second_tries(rows)].sum()) + rate)
+        share = rate / (float(rows.k.sum()) + rate)
         flagged = share > 1 - self.data["refine_thr"]
-        self._warn("lost_return", rate, flagged, barrier_eV=float(barrier))
+        self._warn("lost_return", rate, flagged, barrier_eV=float(barrier), share=share)
 
     def _close_saddles(
         self, active: ActiveEventTable, paths: dict[int, ReconstructionOutput]
@@ -2429,9 +2561,12 @@ class CuPairRun:
         lost = len(missing) * self.data["k0_ps_inv"] * float(
             np.exp(-ROTATION_BARRIER_EV / (KB * self.data["temperature_K"]))
         )  # fmt: skip
-        failed = float(rows.k[[i for i in band if i not in dict(paths)]].sum())
-        share = (lost + failed) / (float(rows.k.sum()) + lost)
-        flagged = bool(duplicates) or share > 1 - self.data["refine_thr"]
+        unplaced = [i for i in band if i not in dict(paths)]
+        share = (lost + float(rows.k[unplaced].sum())) / (float(rows.k.sum()) + lost)
+        doubt = share > 1 - self.data["refine_thr"]
+        if doubt:  # these rows hold the list, so a larger total may not clear them
+            self._failing |= {self._origin[i] for i in unplaced if i in self._origin}
+        flagged = bool(duplicates) or doubt
         self.review["rotations"] = dict(
             observations=observations,
             missing=missing,

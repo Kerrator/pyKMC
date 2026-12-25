@@ -178,6 +178,39 @@ def test_a_record_that_contradicts_itself_is_refused(tmp_path, where, key, value
         collector.read_run(write(tmp_path / "run", run, step))
 
 
+@pytest.mark.parametrize(
+    ("share", "recorded", "rejected", "reason"),
+    [
+        (0.0946, 0.0946, False, None),
+        (0.1111, 0.1111, False, "did not flag"),
+        (0.0946, 0.1111, False, "share of a lost way back"),
+        (0.1111, 0.0946, True, None),
+        (0.1111, 0.1111, True, "share of a lost way back"),
+    ],
+)
+def test_the_share_of_a_lost_way_back_is_computed_again(
+    share, recorded, rejected, reason
+):
+    """An unflagged draw needs a share of the lost way back within `1 - refine_thr`, of the list before any draw was rejected.
+
+    ``share`` is that of the list that was drawn from. A row rejected before the draw
+    lowers the one that the run judged.
+    Gap: no example loses the way back of a hop.
+    """
+    run, step = records()
+    run["refine_thr"], total = 0.9, step["total_rate_ps_inv"]
+    lost = share / (1 - share) * total
+    if rejected:  # what the list had more, so that the share was the recorded one
+        more = lost / 0.0946 - lost - total
+        step["rejected"] = [dict(rate_ps_inv=more, total_rate_ps_inv=total + more)]
+    step["audit"]["warnings"] = [dict(kind="lost_return", rate_ps_inv=lost, share=recorded)]  # fmt: skip
+    if reason is None:
+        collector.review_step(step, run)
+    else:
+        with pytest.raises(ValueError, match=reason):
+            collector.review_step(step, run)
+
+
 def test_a_removed_path_must_be_a_copy_of_a_kept_one(tmp_path):
     """The rate, the geometry and the kept row of each removed path are checked again.
 

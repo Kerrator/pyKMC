@@ -371,16 +371,22 @@ def review_step(step, run):
         agree(unrefined, math.fsum(stored), "unrefined rate")
         if unplaced + unrefined > (1 - run["refine_thr"]) * total * (1 + 1e-7):
             raise ValueError("less than refine_thr of the rate was refined")
+    # The audit is of the list before the first draw, with the rows rejected since
+    gone = [number(row["rate_ps_inv"], "rejected rate") for row in step["rejected"]]
+    listed = math.fsum([total, *gone])
+    if gone:
+        first = step["rejected"][0]["total_rate_ps_inv"]
+        agree(first, listed, "rate before the rejected draws")
     warned = 0.0
     for warning in audit["warnings"]:
         rate = number(warning["rate_ps_inv"], "warned rate")
         warned += rate
+        share = rate / (listed + rate)
+        if warning["kind"] == "lost_return":
+            agree(warning.get("share", share), share, "share of a lost way back")
         if not audit["flagged"] and (
             warning["kind"] == "unresolved_exit"
-            or (
-                warning["kind"] == "lost_return"
-                and rate / (total + rate) > 1 - run["refine_thr"]
-            )
+            or (warning["kind"] == "lost_return" and share > 1 - run["refine_thr"])
         ):
             raise ValueError(f"{warning['kind']} did not flag the draw")
     turns = [path for path in audit["merged"] if path["kind"] == "rotation"]

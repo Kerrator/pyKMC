@@ -1039,7 +1039,9 @@ class KMC:
         list, which is then built and judged again by the same rules. A candidate of a
         second try that is no exit of this minimum in the settled list is taken out again,
         and the list is built and judged without it before the other chance is used. One
-        that stays does not lower the share of a lost way back.
+        that stays counts like any other row. It can bring the share of a lost way back
+        under the limit, but the way back is tried all the same if a list of this step was
+        flagged for it. A row that failed in one list has to be settled in the next ones.
         """
         run, active = self.cu_pair, self.active_table
         assert run is not None and active is not None
@@ -1053,6 +1055,8 @@ class KMC:
             )[0]
 
         run.rescued = []
+        run.carry_failures(first=True)
+        lost = False
         chances = iter((self._retry_cu_turns, self._refine_cu_way_back))
         while True:
             run.remove_repeats(
@@ -1064,6 +1068,7 @@ class KMC:
             else:
                 run.note_placements(refinement, subset, active)
                 run.inspect(active, minimum, labels, reconstruct)
+                lost |= run.misses_way_back()
                 refused = run.refused_retries(active, minimum, reconstruct)
                 if refused:
                     refinement.withdraw(refused)
@@ -1079,8 +1084,14 @@ class KMC:
                         for r in refinement.results
                         if not (r.is_ok() and r.ok_value().rescued)
                     ]
+                elif run.failed_late:
+                    self.loggers.info(
+                        "log",
+                        "\t :=> Cu Frenkel pair: a slow event failed when it was tried as "
+                        "the way back of the last hop, so the list is settled with it",
+                    )
                 # Stops at the first chance that adds a candidate
-                elif run.review["flagged"] and any(
+                elif (run.review["flagged"] or lost) and any(
                     chance(refinement, subset) for chance in chances
                 ):
                     # The list was complete without that candidate, so what it causes
@@ -1088,6 +1099,7 @@ class KMC:
                     refinement.rng = self.added_rng
                 else:
                     break
+            run.carry_failures()
             active.table = active.table.iloc[0:0].drop(
                 columns=["added", "checked", "failed", "rescued", "retried"],
                 errors="ignore",
