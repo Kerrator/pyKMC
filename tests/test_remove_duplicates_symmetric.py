@@ -377,3 +377,26 @@ def test_unordered_index_matches_the_loop(bcc_cell: Bcc) -> None:
     index = np.random.default_rng(7).permutation(len(rows)) * 3 + 5
     new, ref = _apply_both(rows, system.cell, nl, index=index)
     assert new == ref
+
+
+def test_the_pairs_that_can_repeat_do_not_depend_on_the_order(bcc_cell: Bcc) -> None:
+    """`possible_repeats` gives the pairs that `remove_duplicates` compares, whichever row comes first.
+
+    One event placed once at each of two atoms is no such pair. A second placement at
+    one of them makes the engine compare all of its rows. A pair of which only one row
+    has the other's centre in its environment counts in both orders.
+
+    Gap: the counts of an example do not tell which rows were compared.
+    """
+    system, nl = bcc_cell
+    m = 300
+    c1, c2 = map(int, _first_shell(system, m)[:2])
+    hop = np.array([-0.7, 0.7, 0.0])
+    env = _rcut(nl, c1)
+    once = [_row(system, c1, env[env != c2], m, hop), _row(system, c2, _rcut(nl, c2), m, hop)]  # fmt: skip
+    pad = _row(system, c1, env[env != c2], m, -hop)
+    live = (system.positions, system.cell, True)
+    assert _table(once).possible_repeats(live) == set()
+    assert len(_apply_both(once, system.cell, nl)[0]) == 2
+    for rows, pair in (([*once, pad], (0, 1)), ([once[1], pad, once[0]], (0, 2))):
+        assert _table(rows).possible_repeats(live) == {pair}

@@ -1125,7 +1125,9 @@ class ActiveEventTable:
             self.table = self.table[~orphan_mask].reset_index(drop=True)
         return n_orphans
 
-    def _saddle_atom_ids(self, label: int, neighbors_list: NeighborsList) -> np.ndarray:
+    def _saddle_atom_ids(
+        self, label: int, neighbors_list: NeighborsList | None
+    ) -> np.ndarray:
         """Atom ids, in order, that the row's `saddle_positions` follow.
 
         A row stores the rcut neighbors order of the step it was refined in. A
@@ -1140,13 +1142,16 @@ class ActiveEventTable:
         atom = self.table.at[label, "atom_index"]
         return np.asarray(neighbors_list.get_neighbors("rcut", atom), dtype=int)
 
-    def _symmetric_duplicates(
+    def _symmetric_repeats(
         self,
         subset: pd.DataFrame,
-        neighbors_list: NeighborsList,
+        neighbors_list: NeighborsList | None,
         cell: np.ndarray | None,
-    ) -> list:
-        """Return the row labels of later duplicates at other centers for one reference."""
+    ) -> list[tuple[int, int]]:
+        """Return each later duplicate at another center for one reference.
+
+        Every pair is an earlier row and the later one that it makes a duplicate.
+        """
         # Compare j with earlier rows centered in its environment, even if
         # they are also dropped. Every shared saddle displacement must be
         # strictly below matching_score_thr.
@@ -1207,9 +1212,100 @@ class ActiveEventTable:
             # delr of each pair: max over its shared atoms (pair is sorted)
             first = np.flatnonzero(np.r_[True, pair[1:] != pair[:-1]])
             delr = np.maximum.reduceat(dist, first)
-            if np.any(delr < thr):
-                duplicates.append(labels[j])
+            close = pair[first][delr < thr]
+            duplicates += [(labels[i], labels[j]) for i in rows[close]]
         return duplicates
+
+    def _repeats_at_one_atom(
+        self,
+        rows: pd.DataFrame,
+        neighbors_list: NeighborsList | None,
+        cell: np.ndarray | None,
+    ) -> list[tuple[int, int]]:
+        """Return the pairs of ``rows`` at one atom that are duplicates, in order."""
+        # Sub dataframes with events grouped by central_atom and dE
+        tol_energy = 0.1  # eV
+        grouped = []
+
+        for idx, row in rows.iterrows():
+            central_atom = row["atom_index"]
+            dE = row["energy_barrier"]
+
+            subset = rows[
+                (rows["atom_index"] == central_atom)
+                & (abs(rows["energy_barrier"] - dE) < tol_energy)
+            ]
+            grouped.append((idx, subset))
+
+        # For each group, check duplicated by computing delr
+        duplicates = []
+        for idx, subset in grouped:
+            sad_ref = np.array(rows.loc[idx, "saddle_positions"])
+            min2_ref = np.array(rows.loc[idx, "final_positions"])
+            ids_ref = (
+                None
+                if neighbors_list is None
+                else self._saddle_atom_ids(idx, neighbors_list)
+            )
+            for jdx in subset.index:
+                if jdx <= idx:
+                    continue  # dont compute twice
+                sad_comp = np.array(rows.loc[jdx, "saddle_positions"])
+                min2_comp = np.array(rows.loc[jdx, "final_positions"])
+                if ids_ref is not None:
+                    ids_comp = self._saddle_atom_ids(jdx, neighbors_list)
+                    if not np.array_equal(ids_ref, ids_comp):
+                        # a recycled row: compare atom by atom, not by position
+                        if set(ids_ref.tolist()) != set(ids_comp.tolist()):
+                            continue  # another environment, not a duplicate
+                        order = pd.Index(ids_comp).get_indexer(ids_ref)
+                        sad_comp = sad_comp[order]
+                        min2_comp = min2_comp[order]
+                delr_sad = compute_delr(sad_ref, sad_comp, cell)
+                delr_min2 = compute_delr(min2_ref, min2_comp, cell)
+                if (
+                    delr_sad < self.config.psr.matching_score_thr
+                    and delr_min2 < self.config.psr.matching_score_thr
+                ):
+                    duplicates.append((idx, jdx))
+        return duplicates
+
+    @staticmethod
+    def _placed_twice(rows: pd.DataFrame) -> list[pd.DataFrame]:
+        """Return the rows of each event that some atom has more than once.
+
+        Only these are compared at different atoms.
+        """
+        counts = rows.groupby(["atom_index", "num_reference_event"]).size()
+        symmetric_num_ref = counts[counts > 1].index.get_level_values(1).unique()
+        return [rows[rows["num_reference_event"] == n] for n in symmetric_num_ref]
+
+    def possible_repeats(
+        self, live: tuple[np.ndarray, np.ndarray, bool | np.ndarray]
+    ) -> set[tuple[int, int]]:
+        """Return the pairs of rows of which one can be dropped for the other.
+
+        These are the comparisons of :meth:`remove_duplicates`, made for either order of
+        the two rows, so the table's order plays no part. An added copy is compared by its
+        path there. Here it only needs a row around it whose saddle, installed on the
+        ``live`` minimum, is within the limit. Every row has to hold its ``neighbors``.
+        """
+        _, cell, pbc = live
+        added = self.table.get("added", pd.Series(index=self.table.index)).eq(True)
+        rows = self.table.loc[~added]
+        found = self._repeats_at_one_atom(rows, None, cell)
+        for subset in self._placed_twice(rows):
+            for ordered in (subset, subset.iloc[::-1]):
+                found += self._symmetric_repeats(ordered, None, cell)
+        self._regions = {}
+        labels = self.table.index.tolist()
+        for i in self.table.index[added]:
+            for j in self._around(i, [j for j in labels if j != i], None):
+                atoms = np.union1d(self._region(i, None), self._region(j, None))
+                saddles = [self._saddle_on(n, atoms, live, None) for n in (i, j)]
+                if compute_delr(*saddles, cell, pbc) < self.config.psr.matching_score_thr:  # fmt: skip
+                    found.append((i, j))
+        return {(int(min(pair)), int(max(pair))) for pair in found}
 
     def remove_duplicates(
         self,
@@ -1238,70 +1334,19 @@ class ActiveEventTable:
                 aside, reconstruct, (positions, cell, pbc), neighbors_list, log
             )
             return
-        duplicates = []
         # 1. Check duplicates on central atoms : to be sure
-        # Sub dataframes with events grouped by central_atom and dE
-        tol_energy = 0.1  # eV
-        grouped = []
-
-        for idx, row in self.table.iterrows():
-            central_atom = row["atom_index"]
-            dE = row["energy_barrier"]
-
-            subset = self.table[
-                (self.table["atom_index"] == central_atom)
-                & (abs(self.table["energy_barrier"] - dE) < tol_energy)
-            ]
-            grouped.append((idx, subset))
-
-        # For each group, check duplicated by computing delr
-
-        for idx, subset in grouped:
-            sad_ref = np.array(self.table.loc[idx, "saddle_positions"])
-            min2_ref = np.array(self.table.loc[idx, "final_positions"])
-            ids_ref = (
-                None
-                if neighbors_list is None
-                else self._saddle_atom_ids(idx, neighbors_list)
-            )
-            for jdx in subset.index:
-                if jdx <= idx:
-                    continue  # dont compute twice
-                sad_comp = np.array(self.table.loc[jdx, "saddle_positions"])
-                min2_comp = np.array(self.table.loc[jdx, "final_positions"])
-                if ids_ref is not None:
-                    ids_comp = self._saddle_atom_ids(jdx, neighbors_list)
-                    if not np.array_equal(ids_ref, ids_comp):
-                        # a recycled row: compare atom by atom, not by position
-                        if set(ids_ref.tolist()) != set(ids_comp.tolist()):
-                            continue  # another environment, not a duplicate
-                        order = pd.Index(ids_comp).get_indexer(ids_ref)
-                        sad_comp = sad_comp[order]
-                        min2_comp = min2_comp[order]
-                delr_sad = compute_delr(sad_ref, sad_comp, cell)
-                delr_min2 = compute_delr(min2_ref, min2_comp, cell)
-                if (
-                    delr_sad < self.config.psr.matching_score_thr
-                    and delr_min2 < self.config.psr.matching_score_thr
-                ):
-                    # print('Removing event with delr',delr)
-                    duplicates.append(jdx)
+        repeats = self._repeats_at_one_atom(self.table, neighbors_list, cell)
 
         # 2. Check duplicates due to symmetric events applied on different central atoms.
         # Group by same generic event if generic event has symmetries meaning that the same generic event has been applied to same central atom
         if (
             neighbors_list is not None
         ):  # need neighbors list to remove symmetric duplicates
-            counts = self.table.groupby(["atom_index", "num_reference_event"]).size()
-            symmetric_num_ref = counts[counts > 1].index.get_level_values(1).unique()
+            for subset in self._placed_twice(self.table):
+                repeats += self._symmetric_repeats(subset, neighbors_list, cell)
 
-            for num_ref in symmetric_num_ref:
-                subset = self.table[self.table["num_reference_event"] == num_ref]
-                duplicates.extend(
-                    self._symmetric_duplicates(subset, neighbors_list, cell)
-                )
-
-        self.dropped = self.table.loc[sorted(set(duplicates))]
+        duplicates = sorted({later for _, later in repeats})
+        self.dropped = self.table.loc[duplicates]
         self.remove(duplicates)
 
     def _check_added(
@@ -1447,7 +1492,7 @@ class ActiveEventTable:
             )
         )
 
-    def _region(self, label: int, neighbors_list: NeighborsList) -> np.ndarray:
+    def _region(self, label: int, neighbors_list: NeighborsList | None) -> np.ndarray:
         """Return the atoms a row's path is given on: its neighbours and outer atoms."""
         if label not in self._regions:
             atoms = np.asarray(self._saddle_atom_ids(label, neighbors_list), dtype=int)
@@ -1458,7 +1503,7 @@ class ActiveEventTable:
         return self._regions[label]
 
     def _around(
-        self, label: int, kept: list[int], neighbors_list: NeighborsList
+        self, label: int, kept: list[int], neighbors_list: NeighborsList | None
     ) -> list[int]:
         """Return the kept rows centred in the region of ``label``, or with it in theirs."""
         centers = self.table["atom_index"].to_numpy()
@@ -1475,7 +1520,7 @@ class ActiveEventTable:
         label: int,
         atoms: np.ndarray,
         live: tuple[np.ndarray, np.ndarray, bool | np.ndarray],
-        neighbors_list: NeighborsList,
+        neighbors_list: NeighborsList | None,
     ) -> np.ndarray:
         """Return the row's saddle on ``atoms`` as it is installed on the live minimum."""
         checked = self.table.at[label, "checked"]

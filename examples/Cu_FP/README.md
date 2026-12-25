@@ -212,7 +212,7 @@ barrier taken from it.
   flags the list.
 - An on-site rotation can count more than once, because its saddle is nearly flat. `audit.close_saddles` gives at
   most one earlier close match for each refined row that was verified before the draw. These are the rows that are not
-  among the slowest, and slow ones that failed in an earlier list of the same step and hold now. `audit.merged` records
+  among the slowest, and slow ones that failed earlier in the same step, while they were not, and hold now. `audit.merged` records
   the refined rows that are out in the end for the row that is kept. That can be a row that the engine had dropped, or
   one that it had listed and that a dropped one replaced. Neither is a complete count of repeated turns. In one
   saved list at 500 K, eight extra rows carried 4 % of the rate. They leave the rate of each hop and

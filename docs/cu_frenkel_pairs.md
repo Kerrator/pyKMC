@@ -89,7 +89,7 @@ reasons for a flag are not warnings. They are in `audit`, under `missing`, `repe
 
 | Warning | Meaning | Flags the list |
 |---|---|---|
-| `unresolved_exit` | A refined candidate is `unresolved`, a `source_mismatch` or `returns`, or its barrier is negative or not finite, and the rules below did not settle it. One of the slowest, or an unrefined one, gets no such warning, but can still flag the list (see [below](#failed-placements-in-the-list)) | Yes |
+| `unresolved_exit` | A refined candidate is `unresolved`, a `source_mismatch` or `returns`, or its barrier is negative or not finite, and the rules below did not settle it. An unrefined one gets no such warning, and neither does one of the slowest, unless it failed [while it was not among them](#second-tries-for-a-list-in-doubt) in this step, or when it was tried as the way back. Without the warning it can still flag the list (see [below](#failed-placements-in-the-list)) | Yes |
 | `lost_return` | No exit undoes the last hop. The way back has to be reconstructed with its barrier within 0.05 eV of the expected one, its saddle within 0.05 Å of the saddle of the hop and its product within 0.05 Å of the previous minimum. It has to end more than 0.05 Å from the current one. If the last step ended within 0.05 Å of its start, it returned there and no candidate counts as its way back. For an on-site rotation, told by the labels of its atoms, only the saddle limit widens, to 0.4 Å. An atom that crosses the 9 Å shell can hide it | If its `share` is above `1 - refine_thr`. That is its rate over the summed rate of the whole list and itself. The collector computes it again from the step |
 | `slow_exit_not_placed` | With `cu_check_rotations`, for a pair that is not distant: an event with a stored barrier from 0.16 to 0.35 eV could not be placed at an atom. It may not apply there | No |
 
@@ -146,10 +146,11 @@ one verdict, however its exits were found. Such a row can bring that share under
 all the same, and if that fails, the list is drawn from with the warning `lost_return`.
 
 **A row that failed stays in question for the rest of the step.** A second try can raise the total rate, so that a
-failed row is now among the slowest, whose paths are not checked one by one. That does not clear it. If a row was marked
-`T` and its path failed while it was not among the slowest, or if its rate was part of what flagged the rotations of a
-distant pair, it has to be settled or verified again in every later list of the step, by the rule above. Otherwise it
-gives an `unresolved_exit`. The search for the way back can also be the first to try one of the slowest rows. If that
+failed row is now among the slowest, whose paths are not checked one by one. A further refinement can also give it a
+slower rate. Neither clears it. If a row was marked `T` and its path failed while it was not among the slowest, at the
+rate that it was listed with or at a later one, or if its rate was part of what flagged the rotations of a distant pair,
+it has to be settled or verified in that list and in every later one of the step, by the rule above. Otherwise it gives
+an `unresolved_exit`. The search for the way back can also be the first to try one of the slowest rows. If that
 row is marked `T` and fails, the list is settled again with it before anything is drawn.
 
 The seeds of the second tries, and of every refinement that they cause later in the step, come from a stream of their
@@ -198,9 +199,9 @@ says whether the list was flagged.
 
 **A slow failed row can still count.** The slowest rows, which together carry at most `1 - refine_thr` of the
 rate, are left out of the individual check, so such a row gives no `unresolved_exit` and does not flag the list
-by that, unless it [failed in an earlier list of the step](#second-tries-for-a-list-in-doubt) or when it was tried as
-the way back of the last hop. The other [checks](#checks-of-each-step) can still reach it. Below 0.16 eV a row that stays `unresolved`
-and has no valid path flags the list. From 0.16 to 0.35 eV, for a distant pair with `cu_check_rotations`, the rate of
+by that, unless it [failed before in this step](#second-tries-for-a-list-in-doubt) while it was not among them, or when
+it was tried as the way back of the last hop. The other [checks](#checks-of-each-step) can still reach it. Below 0.16 eV
+a row that stays `unresolved` and has no valid path flags the list. From 0.16 to 0.35 eV, for a distant pair with `cu_check_rotations`, the rate of
 such a row is added to that of the missing rotations, and the sum can flag the list. If the row was compared with
 others, a group that agrees only in part flags it too.
 
@@ -208,8 +209,9 @@ That one more refinement (`refined_again`) counts only if it is still the saddle
 atom of the whole cell may be more than 0.1 Å from it, by minimum images, and the barrier may change by
 5 meV at most. The limit is 0.4 Å if the event predicts an on-site rotation and the new path makes the
 same one (`rotation`). If it also gives a path from the current minimum to another one, the row takes the new barrier
-and its rate (`rerated` in `audit.filters`). `retry` records the outcome, and if a saddle was found, `moved_A`,
-`moved_limit_A` and `refined_barrier_eV` do too. `retry_error` and `retry_message` say why the reconstruction from the
+and its rate (`rerated` in `audit.filters`). If its path comes back here (`returns` in `retry`), that only serves to tell
+which rows are copies of it. The row keeps its saddle, its barrier and its rate, and is no exit. `retry` records the
+outcome, and if a saddle was found, `moved_A`, `moved_limit_A` and `refined_barrier_eV` do too. `retry_error` and `retry_message` say why the reconstruction from the
 new saddle failed. A refinement that gives a position or an energy that is not finite is no saddle (`no finite saddle`),
 and none of its numbers is used or recorded.
 
@@ -299,14 +301,22 @@ also for a row whose listed barrier is outside those limits. It is checked again
 
 **A better row that the engine dropped takes the place of the listed one.** The engine keeps the row that came first in
 the table. If the dropped row comes before all listed rows that the engine could have dropped it for, by the order above,
-it returns (`audit.restored`), and the rows that it replaces are judged as if they had been dropped instead. So the list
-does not depend on which of them came first. Two limits keep this from removing a path or a rate that the settings protect:
+it returns (`audit.restored`), and the rows that it replaces are judged as if they had been dropped instead. Two limits
+keep this from removing a path or a rate that the settings protect:
 
 - Without `cu_unique_all`, two verified copies that the engine could not have dropped for each other are both listed and
   flag the list, also if it had dropped one or both for a third row.
-- One row stands for several dropped or replaced rotations only if these agree with each other too. If two of them are
-  0.5 Å apart, a rotation between them stands for one, and the other one returns. This does not hold between rows that
-  the engine dropped, when one that returns stands for others: there each possible set is judged (see below).
+- One row stands for several dropped or replaced rotations only if these agree with each other too, however each of them
+  came to be out. If two of them are 0.5 Å apart, a rotation between them stands for one, and the other one returns if no
+  other row can stand for it.
+
+**The order of the table does not decide what stays.** The rows that the engine listed and the refined ones that it dropped
+are put in one order by their content. What the engine would have dropped in that order is worked out with its own
+conditions, and all rules here start from that. So the same rows with the same paths give the same list, the same total and the
+same flag, however the catalogue was sorted. This is no statement about what the engine finds: another order can give
+other random numbers to a refinement, and so another saddle. The event numbers are part of the content, so a catalogue
+that numbers its events differently can keep other rows. Rows that are equal in all their content keep the order of the
+table, and an unrefined row that the engine would drop in this order stays out without a look at its path.
 
 `cu_unique_fast` also switches on all of [Failed placements in the list](#failed-placements-in-the-list), at
 any separation. A prepared input sets both keys. A grown catalogue often holds several events for one hop. The
@@ -365,21 +375,25 @@ the two it was. The collector checks the recorded numbers of each merge in accep
 
 A `rotation` is compared with the rows that stay, each with the path and the barrier that it has in the draw. If a
 further refinement moved the kept row out of these limits and no other row that stays is within them, the row returns,
-and the whole list is judged again. If a row that stays can no longer be told from the new path of a kept row, the list
+and the whole list is judged again. Every way to share these rotations among the rows that stay is considered first, so
+that as few as possible return. Rotations that share a row have to agree with each other. If their starts or products are
+0.01 to 0.02 Å apart although each agrees with the shared row, they stay out but the list is flagged, as they
+could be one path or two. If a row that stays can no longer be told from the new path of a kept row, the list
 is flagged.
 
 A row that returns can itself stand for other dropped rows. Two rows need not support each other, though both are
 supported by a third, so more than one set of rows can be valid to return. The first set is found by taking the rows by
-the rank described above. The order of the table can still affect which rows the engine drops and which listed rows are
-compared, although a better row takes its place back as described above. For example, the cutoff for the [slowest
-rows](#checks-of-each-step) can fall between two rows of equal rate, and the order of the table can then decide which of
-the two is checked. That can change which rows return, the total rate and whether the list is flagged.
+the rank described above. If the cutoff for the [slowest rows](#checks-of-each-step) falls between two rows of equal
+rate, the rank decides that too.
 
 The other valid sets are then judged one after the other, until the first flagged list, either of the two limits
 below, or until none is left. A flagged list ends the search and is the one that is left. If every set that was
-judged is clean, the first one counts, also if they differ in the rows or the rate. `audit.choices` gives the
-returned rows, the total rate and the flag of the sets that were judged, each different report once, if there
-was more than one. It does not show that every valid set was tried.
+judged is clean, the first one is left. **It is flagged if the sets leave different numbers of rows** and their totals
+differ by more than `1 - refine_thr` of the largest, because nothing measured tells which total is right. The
+`refused` of the report of kind `choices` in `audit.filters` then gives both. Sets that leave equally many rows
+can still differ in which row stands for a rotation, and so in its barrier, by up to the 5 meV of a merge. That is no
+reason for a flag. `audit.choices` gives the returned rows, the total rate and the flag of the sets that were judged,
+each different report once, if there was more than one. It does not show that every valid set was tried.
 
 **Two limits end this search. The first set is then left, and its list is flagged:**
 
@@ -388,7 +402,8 @@ was more than one. It does not show that every valid set was tried.
   possible, and several series can end in one set. So a list can be flagged here although every order that was
   judged gave the same set.
 
-The report of kind `choices` in `audit.filters` then gives the reason in its field `refused`. `audit.choices`
+The search for the row that stands for each rotation has a limit of its own, 4096 placements tried. Past it the best
+one found is left and flagged. The same report gives the reason in its field `refused`. `audit.choices`
 can be empty in that case. For a held step, `audit` is under `held_step` in `cu_pair.json`.
 
 Rows that share a label (event number, atom, barrier and rate) before failed placements are settled get a `tied_rank`. It
@@ -425,8 +440,8 @@ one saddle, some were two with a ridge of about 2 meV between them, and some lay
 stay in the list, and the engine drops others before, so a turn can contribute more than once.
 
 The record does not count these turns completely. `audit.close_saddles` looks only at the refined rows that were
-verified before the draw. These are the ones that are not among the slowest, and also a slow one that failed in an
-[earlier list of the step](#second-tries-for-a-list-in-doubt), if they are exits now. For each it names at most one
+verified before the draw. These are the ones that are not among the slowest, and also a slow one that [failed before in
+this step](#second-tries-for-a-list-in-doubt) while it was not among them, if they are exits now. For each it names at most one
 earlier row, of any hop, with the product within 0.01 Å and the saddle more than 0.01 and up to 0.4 Å away.
 `audit.merged` lists the refined rows that are out in the end because of the row that is kept, whichever of them the
 engine had dropped. A turn that repeats can be missing from both, so no entry does not mean no repeat.
@@ -620,7 +635,8 @@ rejection, the peaks take rates from before the first draw and the total of the 
 | `failed_placements` | Placements without a candidate (`placements.failed`), counted per copy |
 | `removed_paths` | Rows removed as copies or as `elsewhere` (`audit.filters`) |
 | `settled_placements` | Entries of `audit.settled`: failed rows that were judged, those that had the same event number, atom and barrier before that once |
-| `restored_paths`, `merged_paths` | Refined rows the engine dropped that returned, and that stayed out |
+| `restored_paths` | Entries of `audit.restored`: refined rows that the engine had dropped and that are back in the settled list |
+| `merged_paths` | Entries of `audit.merged`: refined rows that are out in the end for a kept row, or as `returns`. That includes rows that the engine had listed and that a dropped one replaced, so the two counters need not add up to what the engine dropped |
 | `peak_unplaced_rate_fraction`, `peak_unrefined_rate_fraction` | Largest share in a step of the two rates of `placements` |
 | `peak_warned_rate_fraction` | The same for the rates of the warnings |
 | `peak_close_saddle_rate_fraction`, `peak_merged_rate_fraction` | The same for the rows in `audit.close_saddles`, and for the rotations in `audit.merged`. Neither covers every [repeated turn](#repeated-paths) |

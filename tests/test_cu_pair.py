@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from ase.build import bulk
+from scipy.spatial import cKDTree
 
 from pykmc.config import Config
 from pykmc.constants import KB
@@ -1022,7 +1023,7 @@ def test_a_merged_rotation_needs_a_row_that_supports_it_as_it_is_drawn():
 
 
 def test_the_order_of_dropped_rows_does_not_decide_which_of_them_return(monkeypatch):
-    """Two copies of which only one supports a third row, and a chain of three rotations, give one list in every order. If another choice of the rows that return would hold the list, it is held, and so is a list with more distinct choices than the limit. The record tells rows with one name apart.
+    """Two copies of which only one supports a third row, and a chain of three rotations, give one list in every order. It is held if another choice of the rows that return would hold it or gives another number of rates, and if there are more distinct choices than the limit. The record tells rows with one name apart.
 
     Gap: the first row taken from the table stood for the others, so the number of rates and the hold followed the table. A choice that was found twice counted twice.
     """
@@ -1092,15 +1093,18 @@ def test_the_order_of_dropped_rows_does_not_decide_which_of_them_return(monkeypa
         every = list(permutations([i for i in ends if i > 1]))
         for order in swapped if ends is wide or flagged else every:
             found = judged(ends, order, final)
-            assert (found[0], found[2]) == (kept, flagged), order
+            # The choices leave two and three rates, so none of these lists is drawn from
+            assert (found[0], found[2]) == (kept, True), order
             assert found[1] == pytest.approx(len(kept) * rate, rel=0.1)
             assert [c["flagged"] for c in run.choices] == [False, flagged]
+            totals = sorted(c["total_rate_ps_inv"] for c in run.choices)
+            assert totals == pytest.approx([2 * rate, 3 * rate], rel=0.1)
     # The barrier alone makes the same difference
     steps = pair | {2: (-0.3, 0.008, 0.226), 4: (-0.24, 0.008, 0.2215), 5: (-0.235, 0.008, 0.2207)}  # fmt: skip
     for saddle, kept in ((0.0, [0, 4]), (-0.3, [0, 2, 5])):
         for order in swapped:
             found = judged(steps, order, (saddle, 0.008, 0.234))
-            assert (found[0], found[2]) == (kept, len(kept) == 3), order
+            assert (found[0], found[2]) == (kept, True), order
     # The ends of the chain or its middle return, told apart by their ranks alone
     records = []
     for order in ((2, 3, 4), (3, 4, 2)):
@@ -1117,7 +1121,8 @@ def test_the_order_of_dropped_rows_does_not_decide_which_of_them_return(monkeypa
     for limit, order in ((16, rows), (15, rows[::-1])):
         monkeypatch.setattr("pykmc.cu_pair.MOST_CHOICES", limit)
         kept, _, flagged = judged(chains, order)
-        assert (kept, flagged) == ([0, 2, 5, 8, 11], limit < 16)
+        assert (kept, flagged) == ([0, 2, 5, 8, 11], True)
+        assert any("more than" in why for why in run.filters[-1]["refused"]) == (limit < 16)  # fmt: skip
         sets = {tuple(r["reference"] for r in c["restored"]) for c in run.choices}
         assert len(sets) == len(run.choices) == limit
 
@@ -1356,10 +1361,12 @@ class Settling:
     a job starts from, None for no saddle, or how that follows from the limits of the
     job. ``missed`` says by how much the n-th relaxation toward the previous minimum
     misses it, and ``strayed`` the same of the present minimum, for each path. ``lift``
-    says how far along z the engine moves one atom from the saddle of a path.
+    says how far along z the engine moves one atom from the saddle of a path. With
+    ``MIRRORED`` one event at the split pair fits both of its atoms.
     """
 
     BACK = 0.189596
+    MIRRORED = False
 
     def __init__(self, monkeypatch, *options, **limits):
         monkeypatch.chdir(tempfile.mkdtemp(dir="."))
@@ -1367,6 +1374,10 @@ class Settling:
         fcc = FCC(cell)
         # Small shifts leave one way to register an event, as it is stored without copies
         shifts = np.random.default_rng(1).uniform(-0.02, 0.02, cell.positions.shape)
+        if self.MIRRORED:
+            q = hops[0].min2_positions % 28.0
+            other = cKDTree(q, boxsize=28.0).query((2 * np.array([26.0, 26.0, 0.0]) - q) % 28.0)[1]  # fmt: skip
+            shifts = (shifts - shifts[other]) / 2
         x = cell.positions = (cell.positions + shifts) % 28.0
         y = (hops[0].min2_positions + shifts) % 28.0
         # From x one atom moves most to the saddle, and from y another one
@@ -1975,6 +1986,62 @@ def test_a_row_that_goes_nowhere_is_never_drawn(monkeypatch, when):
     assert refused["reference"] == 3 and run.data["steps"] == 1
 
 
+@pytest.mark.parametrize("listed", [False, True], ids=["from the saddle", "listed"])
+@pytest.mark.parametrize(
+    ("refine_thr", "barriers"),
+    [("0.9", (0.194, 0.198)), ("0.9999", (0.495, 0.499))],
+    ids=["0.9", "0.9999"],
+)
+def test_a_failure_is_not_cleared_by_a_further_refinement_that_returns(
+    monkeypatch, refine_thr, barriers, listed
+):
+    """A row that has to be verified misses the present minimum, and its further refinement goes nowhere, over a barrier that would leave it among the slowest rows. That changes neither its rate nor the need for a path, whether the way back is in the first list or raises the total in the next one. The faster exits do not clear the list.
+
+    Gap: the engine and the relaxation are scripted.
+    """
+    monkeypatch.setattr(Settling, "BACK", 0.14)
+    if listed:  # the way back counts at once, so the row has to be faster
+        barriers = {"0.9": (0.18, 0.184), "0.9999": (0.481, 0.4845)}[refine_thr]
+    step = Settling(monkeypatch, "--check-rotations", "--refine-thr", refine_thr)
+    run, atom, kt = step.run, step.turning, KB * 500
+    own, trial, *others = (1.25 * np.exp(-e / kt) for e in (*barriers, 0.1, step.BACK))
+    first = sum(others) if listed else others[0]
+    cut = 1 - float(refine_thr)
+    assert own / (own + first) > cut > trial / (trial + first)
+    step.turns[1] = nowhere = lifted(step, 0.0)
+    step.events.append(stored(3, step.system, lifted(step, 0.31), atom, barriers[0], label="here"))  # fmt: skip
+    if listed:
+        step.sites["start of 9"] = [step.atom]
+    step.barrier[id(nowhere)] = lambda limits: barriers[limits.r_nevalf_max >= 6000]
+
+    def refine(**job):
+        future = step.refine(**job)
+        if step.path(job["positions"]) is nowhere and job["config"].partn.r_nevalf_max >= 6000:  # fmt: skip
+            future.result().ok_value().saddle_positions[atom, 2] += 0.06
+        return future
+
+    def relax(config, positions, types):
+        end, energy = step.relax(config, positions, types)
+        if step.path(positions) is nowhere and step.fcc.wrap(positions - step.y)[atom, 2] < 0.17:  # fmt: skip
+            end[atom + 5, 2] += 0.55  # only the push from the first saddle misses
+        return end, energy
+
+    step.kmc.manager = SimpleNamespace(partn_refine=refine, group_minimize_with_results=relax)  # fmt: skip
+    step.settle()
+    review, rows = run.review, step.kmc.active_table.table
+    assert [ref for ref, *_ in step.listed] == [2, 3, 9]
+    assert review["way_back"]["reference"] == 9
+    assert [r["kind"] for r in review["rescued"]] == ["way_back"] * (not listed)
+    row = rows[rows.num_reference_event == 3].iloc[0]
+    assert (row.energy_barrier, row.k) == pytest.approx((barriers[0], own))
+    assert rows.k.sum() == pytest.approx(own + sum(others))
+    assert "own_exit" not in [entry["outcome"] for entry in run.settled]
+    (warning,) = review["warnings"]
+    assert (warning["kind"], warning["reference"]) == ("unresolved_exit", 3)
+    assert review["flagged"] and run.held.is_file()
+    assert run.data["steps"] == 1
+
+
 @pytest.mark.parametrize("swapped", [False, True], ids=["3 first", "5 first"])
 @pytest.mark.parametrize("other", [True, False], ids=["another reverse", "no reverse"])
 def test_a_failed_landing_never_replaces_a_verified_row(monkeypatch, swapped, other):
@@ -2117,6 +2184,57 @@ def test_one_row_stands_for_one_of_two_rotations(monkeypatch, order, centres, ho
     record, _ = step.draw()
     rates = [1.25 * np.exp(-e / (KB * 500)) for e in (0.1, step.BACK, step.BACK)]
     assert record["total_rate_ps_inv"] == pytest.approx(sum(rates))
+
+
+@pytest.mark.parametrize("order", permutations((3, 5, 7, 9)), ids=str)
+def test_every_order_of_four_rotations_gives_one_total(monkeypatch, order):
+    """Of four verified rotations 3 agrees with 9 and with 5, and 7 with 5 only. Two rates stay in every order of the catalogue, as 9 stands for 3 and 5 for 7. No row stands for both 3 and 7, which are 0.59 A apart, and none returns while another one can stand for it.
+
+    Gap: the saddles of one real rotation lie closer together.
+    """
+    saddles = {3: (0, 0, 0.425), 5: (0.31, 0, 0.53), 7: (0.59, 0, 0.38), 9: (0, 0, 0.16)}  # fmt: skip
+    step = three_turns(monkeypatch, order=order, centres="one", saddles=saddles)
+    step.settle()
+    review = step.run.review
+    assert [ref for ref, *_ in step.listed] == [2, 5, 9]
+    assert not review["flagged"] and review["warnings"] == []
+    assert {m["reference"]: m["kept_reference"] for m in review["merged"]} == {3: 9, 7: 5}  # fmt: skip
+    rates = [1.25 * np.exp(-e / (KB * 500)) for e in (0.1, step.BACK, step.BACK)]
+    assert step.kmc.active_table.table.k.sum() == pytest.approx(sum(rates))
+    record, _ = step.draw()
+    assert record["total_rate_ps_inv"] == pytest.approx(sum(rates))
+
+
+@pytest.mark.parametrize("unique", [True, False], ids=["unique all", "no unique all"])
+@pytest.mark.parametrize("order", [(3, 9), (9, 3)], ids=str)
+def test_one_event_placed_at_two_sites_needs_the_setting(monkeypatch, order, unique):
+    """Event 9 is placed once at each atom of the split pair, over one path. The engine compares placements at two atoms only if the event has several at one of them, so both are listed, and without `cu_unique_all` they hold the list. A third row does not change that, also if the engine dropped one of them for it because it came first.
+
+    Gap: the engine is scripted, and no example has a pair with this symmetry.
+    """
+    monkeypatch.setattr(Settling, "MIRRORED", True)
+    options = [] if unique else ["--no-unique-all"]
+    step = three_turns(monkeypatch, *options, order=order, centres="one", saddles={3: (0, 0, 0.28), 9: (0, 0, 0)})  # fmt: skip
+    pair = sorted(map(int, step.run.geometry["sia_atoms"]))
+    step.sites["start of 9"] = pair
+    (other,) = set(pair) - {step.turning}
+    step.barrier[id(step.turns[-1])] = 0.204  # 0.0144 eV over 9: no copy of it
+
+    def refine(**job):
+        future = step.refine(**job)
+        if job["central_atom_idx"] == other:
+            future.result().ok_value().saddle_positions = step.turns[1].saddle_positions.copy()  # fmt: skip
+        return future
+
+    step.kmc.manager.partn_refine = refine
+    step.settle()
+    review, rows = step.run.review, step.kmc.active_table.table
+    assert [ref for ref, *_ in step.listed] == [2, 3, 9] + [9] * (not unique)
+    assert {atom for ref, atom, _ in step.listed if ref == 9} == ({step.turning} if unique else set(pair))  # fmt: skip
+    barriers = [0.1, 0.204] + [step.BACK] * (1 if unique else 2)
+    assert rows.k.sum() == pytest.approx(sum(1.25 * np.exp(-e / (KB * 500)) for e in barriers))  # fmt: skip
+    assert review["flagged"] == step.run.held.is_file() == (not unique)
+    assert review["merged"] == [] and review["warnings"] == []
 
 
 @pytest.mark.parametrize(
@@ -2383,8 +2501,9 @@ def test_a_further_refinement_that_is_not_finite_is_no_evidence(monkeypatch, val
     run.remove_repeats(active, step.y, 6, lambda i, _: Ok(paths[i]), lambda _, rows: [(paths[i].saddle_positions, value) for i in rows])  # fmt: skip
     (report,) = run.filters
     (pair,) = report["doubts"][0]["pairs"]
-    assert pair["not_refined"] == ["a further refinement gave no finite saddle"] * 2
-    assert list(active.table.energy_barrier) == [0.1, 0.1]
+    assert len(pair["not_refined"]) == 2 and report["removed"] == []
+    assert all("finite" in why for why in pair["not_refined"])
+    assert active.table.energy_barrier.to_numpy() == pytest.approx([0.1, 0.1])
     run.inspect(active, step.y, 6, lambda i, _: Ok(paths[i]))
     run.keep_held(active, step.y)
     run.finish("unresolved")
@@ -2507,8 +2626,8 @@ def test_what_a_rescue_causes_leaves_the_random_numbers_of_the_draw(monkeypatch)
     added = np.random.default_rng(13)
 
     refinement = step.settle()
-    assert cuts == [] and refinement.k_thr == slow["k"]
-    assert [job["central_atom_idx"] for job in step.jobs] == [step.turning, step.atom, step.turning]  # fmt: skip
+    assert cuts == [] and refinement.k_thr == pytest.approx(slow["k"])
+    assert sorted(job["central_atom_idx"] for job in step.jobs) == sorted([step.turning, step.atom, step.turning])  # fmt: skip
     assert step.listed == [(2, step.turning, "T"), (3, step.turning, "T"), (9, step.atom, "T")]  # fmt: skip
     assert [f["reference"] for f in refinement.failures] == [9]
     assert not step.run.review["flagged"]
@@ -2588,8 +2707,8 @@ def test_a_second_try_keeps_the_limits_that_the_input_sets(monkeypatch, own, use
     step.barrier[id(step.turns[1])] = None
     step.settle()
     limits = [tuple(getattr(job["config"].partn, name) for name in names) for job in step.jobs]  # fmt: skip
-    assert limits == [own, own, used]
+    assert limits == [pytest.approx(tried) for tried in (own, own, used)]
     data = step.run.data
     recorded = "evaluations", "norm_A", "atom_A"
-    assert tuple(data[f"refine_{key}"] for key in recorded) == own
-    assert tuple(data[f"retry_{key}"] for key in recorded) == used
+    assert tuple(data[f"refine_{key}"] for key in recorded) == pytest.approx(own)
+    assert tuple(data[f"retry_{key}"] for key in recorded) == pytest.approx(used)

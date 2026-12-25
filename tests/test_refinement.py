@@ -1,6 +1,7 @@
 """Tests for ``pykmc.refinement``."""
 
 import concurrent.futures
+import re
 import math
 import warnings
 from pathlib import Path
@@ -1244,14 +1245,25 @@ def _refined(barrier: float) -> Ok:
     )
 
 
-def _saddle_moved() -> Err:
+def _moved(norm: float, atom: float | None = None) -> Err:
     return Err(
         ErrorInfo(
             type=ErrorType.EVENT_NOT_FOUND,
             message="no event found",
-            variables={"central_atom": 2, "delr_sad": 0.55},
+            variables={"central_atom": 2, "delr_sad": norm, "delr_sad_max": atom},
         )
     )
+
+
+def _moved_in_python(norm: float) -> Err:
+    """Return the same failure from Python ARTn, which reports no farthest atom."""
+    return py_artn_refine_result(
+        RefineResult(
+            success=False, reason="non_finite_force", saddle_positions=None,
+            e_saddle=None, e_start=None, barrier=None, curvature=None, delr_sad=norm,
+            attempts=(RefineAttempt(11, None, norm, 80),), force_calls=81,
+        ), 2
+    )  # fmt: skip
 
 
 def _no_saddle() -> Err:
@@ -1265,43 +1277,50 @@ def _no_saddle() -> Err:
     )
 
 
-MISMATCH = "\t :=> Refinement mismatch: reference event 7, atom 2: "
+_BARRIER = ErrorType.REFINEMENT_INVALID_ENERGY_BARRIER
+_NOT_FOUND = ErrorType.EVENT_NOT_FOUND
 
 
 @pytest.mark.parametrize(
-    ("outcome", "error", "line"),
+    ("outcome", "atom_limit", "error", "sizes"),
     [
-        # 0.02 eV off the row's 0.60 eV: within refined_energy_thr 0.05 eV
-        (_refined(0.62), None, None),
-        # 0.10 eV off: an invalid barrier, logged with both barriers and the size
-        (
-            _refined(0.70),
-            ErrorType.REFINEMENT_INVALID_ENERGY_BARRIER,
-            MISMATCH
-            + "barrier 0.7000 eV against 0.6000 eV, |dE| = 0.1000 eV > 0.05 eV",
-        ),
-        # The refined saddle moved 0.55 A (r_delr_sad_thr 0.4 A): logged with it
-        (
-            _saddle_moved(),
-            ErrorType.EVENT_NOT_FOUND,
-            MISMATCH + "saddle moved 0.5500 A >= r_delr_sad_thr 0.4 A",
-        ),
-        # pARTn failed before a saddle (distance present but unset): no line
-        (_no_saddle(), ErrorType.EVENT_NOT_FOUND, None),
+        # Within refined_energy_thr 0.05 eV of the row's 0.60 eV, and 0.10 eV off
+        (_refined(0.62), None, None, None),
+        (_refined(0.70), None, _BARRIER, (0.70, 0.60, 0.10, 0.05)),
+        # The refined saddle moved 0.55 A (r_delr_sad_thr 0.4 A)
+        (_moved(0.55), None, _NOT_FOUND, (0.55, 0.4)),
+        # pARTn failed before a saddle (distance present but unset)
+        (_no_saddle(), None, _NOT_FOUND, None),
+        (_moved_in_python(0.1), None, _NOT_FOUND, None),
+        (_moved_in_python(0.55), None, _NOT_FOUND, (0.55, 0.4)),
+        (_moved(0.1), None, _NOT_FOUND, None),
+        (_moved(0.35, 0.3), 0.2, _NOT_FOUND, (0.3, 0.2)),
+        (_moved(0.35, 0.1), 0.2, _NOT_FOUND, None),
     ],
-)
+    ids=[
+        "barrier within", "barrier beyond", "saddle beyond", "no saddle",
+        "python within", "python beyond", "native within", "atom beyond", "atom within",
+    ],
+)  # fmt: skip
 def test_a_refinement_off_its_reference_is_refused_and_logged_with_its_size(
-    outcome: object, error: ErrorType | None, line: str | None
+    outcome: object,
+    atom_limit: float | None,
+    error: ErrorType | None,
+    sizes: tuple[float, ...] | None,
 ) -> None:
-    """A refined barrier more than `refined_energy_thr` from its reference row's is `REFINEMENT_INVALID_ENERGY_BARRIER`; it, or a saddle that moved, is logged with the row, the atom and the size, and each failed refinement returned keeps its own reference event.
+    """A refined barrier more than `refined_energy_thr` from its reference row's is `REFINEMENT_INVALID_ENERGY_BARRIER`; it, or a saddle that moved beyond a distance limit, is logged with the row, the atom, the size and the limit, and each failed refinement returned keeps its own reference event.
 
     Reference event 3 is refined first in every case and fails before a
-    saddle, so two refinements are in flight and its error must keep 3.
+    saddle, so two refinements are in flight and its error must keep 3. A
+    refinement that fails with its saddle within the limits, as over a start
+    energy that is not finite, is a miss without a mismatch line. Python ARTn
+    reports the norm but no farthest atom, and `r_delr_sad_max_thr` is unset by
+    default.
 
-    Gap: a 3-step ratchet run rarely refines a mismatch, no other test checks
-    this error, and the ratchet reads no log line.
+    Gap: a 3-step ratchet run rarely refines a mismatch or fails after it found
+    a saddle, no other test checks these errors, and the ratchet reads no log line.
     """
-    refinement, lines = _stub_refinement({3: _no_saddle(), 7: outcome})
+    refinement, lines = _stub_refinement({3: _no_saddle(), 7: outcome}, atom_limit)
 
     refinement.execute(
         pd.DataFrame({"event_id": ["e", "e"], "idx_ref": [3, 7]}), TOTAL_ENERGY
@@ -1309,54 +1328,14 @@ def test_a_refinement_off_its_reference_is_refused_and_logged_with_its_size(
 
     first, result = refinement.results
     assert first.err_value().variables["n_ref_event"] == 3
-    assert [logged for logged in lines if "mismatch" in logged] == (
-        [line] if line else []
-    )
+    logged = [line for line in lines if "mismatch" in line]
+    assert len(logged) == (sizes is not None)
+    if sizes is not None:  # the row, the atom, what was measured and its limit
+        found = [float(number) for number in re.findall(r"\d+(?:\.\d+)?", logged[0])]
+        assert found == pytest.approx([7, 2, *sizes], abs=1e-3)
     if error is None:
         assert result.is_ok()
         return
     assert result.err_value().type == error
-    if error is ErrorType.EVENT_NOT_FOUND:  # the worker's error keeps its row
+    if error is _NOT_FOUND:  # the worker's error keeps its row
         assert result.err_value().variables["n_ref_event"] == 7
-
-
-@pytest.mark.parametrize(
-    ("refiner", "norm", "atom", "limit", "line"),
-    [
-        ("py_artn", 0.1, None, None, None),
-        ("py_artn", 0.55, None, None, "saddle moved 0.5500 A >= r_delr_sad_thr 0.4 A"),
-        ("partn", 0.1, None, None, None),
-        ("partn", 0.35, 0.3, 0.2, "one atom of the saddle moved 0.3000 A >= r_delr_sad_max_thr 0.2 A"),
-        ("partn", 0.35, 0.1, 0.2, None),
-    ],
-    ids=["python within", "python beyond", "native within", "atom beyond", "atom within"],
-)  # fmt: skip
-def test_a_failed_refinement_names_only_a_distance_limit_it_exceeds(
-    refiner: str, norm: float, atom: float | None, limit: float | None, line: str | None
-) -> None:
-    """A refinement that fails with its saddle within the distance limits, as over a start energy that is not finite, is a miss without a mismatch line.
-
-    Python ARTn reports the norm but no farthest atom, and `r_delr_sad_max_thr` is
-    unset by default.
-
-    Gap: no example has a refinement that fails after it found its saddle.
-    """
-    if refiner == "py_artn":
-        raw = RefineResult(
-            success=False, reason="non_finite_force", saddle_positions=None,
-            e_saddle=None, e_start=None, barrier=None, curvature=None, delr_sad=norm,
-            attempts=(RefineAttempt(11, None, norm, 80),), force_calls=81,
-        )  # fmt: skip
-        failed = py_artn_refine_result(raw, 2)
-    else:
-        failed = _saddle_moved()
-        failed.err_value().variables.update(delr_sad=norm, delr_sad_max=atom)
-    refinement, lines = _stub_refinement({7: failed}, limit)
-
-    refinement.execute(pd.DataFrame({"event_id": ["e"], "idx_ref": [7]}), TOTAL_ENERGY)
-
-    (result,) = refinement.results
-    assert result.err_value().variables["n_ref_event"] == 7
-    assert [logged for logged in lines if "mismatch" in logged] == (
-        [MISMATCH + line] if line else []
-    )
