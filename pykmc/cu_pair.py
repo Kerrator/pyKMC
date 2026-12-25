@@ -47,7 +47,7 @@ MOVED_A = (
 RETURN_A = 0.05  # largest atom distance between a hop and its way back
 LAMMPS_SKIN_A = 2.0  # neighbour skin of LAMMPS in metal units, if none is set
 RETURN_EV = 0.05  # and largest difference of the way back from its expected barrier
-MOST_CHOICES = 64  # sets of rows that may return, before a list is held
+MOST_CHOICES = 64  # sets of rows that may return, before a list is flagged
 MOST_ORDERS = 1024  # and orders of the rows tried to find them
 
 
@@ -763,7 +763,7 @@ class CuPairRun:
     def _settle(
         self, active: ActiveEventTable, first: int, distant: bool, order: list[int]
     ) -> list[tuple[dict[str, Any], dict[str, np.ndarray]]]:
-        """Do what `remove_repeats` describes for one order of the dropped rows.
+        """Do what `remove_repeats` describes for one order of the rows.
 
         Return the entry and the known frames of each failed placement that was judged.
         """
@@ -1130,7 +1130,7 @@ class CuPairRun:
         Those checks accept 0.4 A and, at one atom, 0.1 eV. Every refined row they
         dropped is reconstructed, whatever its rate, because the total it is weighed
         against is not final yet. It is compared again if it leads to another minimum.
-        They are sorted, so the order of dropping has no effect. Return the first label.
+        They are sorted by content, not in the order of dropping. Return the first label.
         """
         dropped, active.dropped = active.dropped, None
         first = len(active.table)

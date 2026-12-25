@@ -264,9 +264,11 @@ them, the dropped row returns, and the whole list is judged again. If a row that
 from the new path of a kept row, the list is flagged.
 
 A row that returns can itself stand for other dropped rows. Two rows need not support each other, though both
-are supported by a third, so more than one set of rows can be valid to return. For the same listed and dropped
-rows, the set does not depend on the order of the table: rows are taken by the rank described above. Which rows
-the engine lists and which it drops can depend on that order, and that can change the set and the rate.
+are supported by a third, so more than one set of rows can be valid to return. The first set is found by taking the
+rows by the rank described above. The order of the table can still affect which rows the engine drops and which
+listed rows are compared. For example, the cutoff for the [slowest rows](#checks-of-each-step) can fall between two
+rows of equal rate, and the order of the table can then decide which of the two is checked. That can change which
+rows return, the total rate and whether the list is flagged.
 
 The other valid sets are then judged one after the other, until the first flagged list, either of the two limits
 below, or until none is left. A flagged list ends the search and is the one that is left. If every set that was
@@ -286,7 +288,7 @@ can be empty in that case. For a held step, `audit` is under `held_step` in `cu_
 
 Rows with the same event number, atom and barrier have a `tied_rank` in `restored`, `choices`, `merged` and
 `removed` (`kept_tied_rank` for a kept row). It counts them from 0, added copies last, in an order set by their
-positions, which does not depend on the table. It tells these rows apart in those four lists and is no ranking by
+positions, not by the order of the table. It tells these rows apart in those four lists and is no ranking by
 distance. The candidates of the draw, `doubts`, `settled` and the `near_` labels do not have it. So it cannot say which
 of several candidates with one label is meant.
 
