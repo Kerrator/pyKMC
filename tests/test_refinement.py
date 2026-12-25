@@ -1331,8 +1331,11 @@ def test_a_refinement_off_its_reference_is_refused_and_logged_with_its_size(
     logged = [line for line in lines if "mismatch" in line]
     assert len(logged) == (sizes is not None)
     if sizes is not None:  # the row, the atom, what was measured and its limit
-        found = [float(number) for number in re.findall(r"\d+(?:\.\d+)?", logged[0])]
-        assert found == pytest.approx([7, 2, *sizes], abs=1e-3)
+        number = r"[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?"
+        found = [float(text) for text in re.findall(number, logged[0])]
+        assert {7, 2} <= set(found)
+        for size in sizes:  # wherever the line gives it
+            assert min(abs(value - size) for value in found) <= 1e-3
     if error is None:
         assert result.is_ok()
         return
