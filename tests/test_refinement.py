@@ -1113,6 +1113,8 @@ def test_refined_events_carry_refine_thr_of_the_rate(
 
 
 LADDER = (0.05, 0.3, 0.42, 0.55, 0.9, 1.4)
+RATE26 = 0.023950492193103266  # 0.26 eV
+FAST_AND_SLOW = (0.20, 1.81, 1.82, 1.83, 1.84, 1.85, 1.86, 1.87)
 
 
 @pytest.mark.parametrize(
@@ -1159,6 +1161,35 @@ def test_an_ordinary_run_compares_single_rates_with_refine_thr(
         refinement = _threshold_refinement(refine_thr, None)
         setattr(getattr(refinement.config, section), key, True)
         assert refinement.get_rate_thr_refine(table, np.array(placements)) == 0.0
+
+
+@pytest.mark.parametrize(
+    ("refine_thr", "barriers", "rates", "cut"),
+    [
+        # The total is over eight times the rate, so every rate is under the cut. The
+        # rate is written out, as a change in its last digit can hide the difference
+        (0.125, (0.26,) * 8, (RATE26,) * 8, 0),
+        # Each slow rate is lost when it is added to the fast one. The total is then
+        # the fast rate itself, which is not under the cut
+        (1.0, FAST_AND_SLOW, tuple(map(_rate, FAST_AND_SLOW)), 1),
+    ],
+    ids=["equal rates", "one fast rate"],
+)
+def test_an_ordinary_run_adds_the_rates_in_table_order(
+    refine_thr: float, barriers: tuple, rates: tuple, cut: int
+) -> None:
+    """Rates at the strict cut are judged by the total added in table order, so all eight events are refined.
+
+    A pairwise sum rounds otherwise. It leaves out all events of the first table and
+    seven of the second.
+    Gap: no example has a rate this near to the cut.
+    """
+    assert rates == pytest.approx([_rate(dE) for dE in barriers], rel=1e-12)
+    table = pd.DataFrame({"energy_barrier": barriers, "k": rates})
+    refinement = _threshold_refinement(refine_thr, None)
+    got = refinement.get_rate_thr_refine(table, np.ones(8, dtype=int))
+    assert got == pytest.approx(rates[cut] * MARGIN, rel=1e-12)
+    assert int((table["k"] >= got).sum()) == 8
 
 
 @pytest.mark.parametrize("run_id", [None, 0, 3])

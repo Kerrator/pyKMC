@@ -591,8 +591,9 @@ These stop the collection before any table is written, normally with an error th
 
 - A `status` that is still `running`, or unknown. A killed job leaves `running` if the first summary was written
   and no final status replaced it.
-- A required file or field that is missing or cannot be read. `audit.close_saddles` is required in every accepted
-  step of a run with `cu_check_paths` on, and refused with it off (`--no-check-paths`), as such a run never writes it.
+- A required file or field that is missing or cannot be read. `audit.close_saddles` has to be a list in every
+  accepted step of a run with `cu_check_paths` on, and is refused with it off (`--no-check-paths`), as such a run
+  never writes it.
 - An input that differs from its digest in
   `cu_inputs.sha256`.
 - A step that fails one of the checks above, or counts and times in `cu_pair.json` that disagree with the steps.

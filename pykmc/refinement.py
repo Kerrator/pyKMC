@@ -1473,11 +1473,12 @@ class Refinement:
         """Return the rate (ps^-1) under which reference events are not refined.
 
         The total counts each event once per placement. The threshold is a rate
-        lowered by the Boltzmann factor of 0.1 eV as a margin. In an ordinary run that
-        is the largest single rate under `refine_thr` times the total, or `k0` if there
-        is none. With `cu_pair_run_id`, the events are taken by decreasing rate until
-        they carry `refine_thr` of the total, and it is the rate of the last one. The
-        events under the threshold then carry at most ``1 - refine_thr`` of the total.
+        lowered by the Boltzmann factor of 0.1 eV, a margin of 0.1 eV in barrier if
+        the prefactors are equal. In an ordinary run that is the largest single rate
+        under `refine_thr` times the total, or `k0` if there is none. With
+        `cu_pair_run_id`, the events are taken by decreasing rate until they carry
+        `refine_thr` of the total, and it is the rate of the last one. The events
+        under the threshold then carry at most ``1 - refine_thr`` of the total.
         It is 0 with `refine_all` or `preselect_directions`, so every event is refined.
         """
         # A generic rate alone cannot qualify a directed placement. Even a
@@ -1489,7 +1490,11 @@ class Refinement:
         margin = math.exp(-0.1 / (constants.KB * self.config.rateconstant.T))
         k = df_reference_events["k"].to_numpy(dtype=float)
         if not self._cumulative:
-            under = k[k < (k * placements).sum() * self.config.control.refine_thr]
+            # Added in table order: another order rounds otherwise at the strict cut
+            total = 0.0
+            for rate in k * placements:
+                total += rate
+            under = k[k < total * self.config.control.refine_thr]
             fastest = under.max() if len(under) else self.config.rateconstant.k0
             return float(fastest) * margin
         if len(df_reference_events) == 0:

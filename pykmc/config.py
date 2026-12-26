@@ -150,11 +150,13 @@ class ControlConfig(BaseModel):
         description="Fraction of the total rate that sets which reference events are refined on "
         "the current configuration. The total counts every placement. The cut is the largest "
         "rate of a single event below this fraction of the total, or k0 if there is none. "
-        "Events at or above the cut, and any within 0.1 eV above its barrier, are refined. "
+        "An event is refined if its rate is at least exp(-0.1 eV / kBT) times the rate of the "
+        "cut. If the prefactors are equal, that is a margin of 0.1 eV in barrier. If they "
+        "differ, the rate decides, and an event with a lower barrier can be left out. "
         "The others keep the barrier of the reference event, and together they can carry more "
         "than the rest of the fraction. With cu_pair_run_id, the events are instead taken by "
         "decreasing rate, counting every placement, until they carry this fraction, and the "
-        "cut is the rate of the last one.",
+        "cut is the rate of the last one, with the same factor.",
     )
 
     refine_all: bool = Field(

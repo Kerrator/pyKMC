@@ -2652,17 +2652,17 @@ def test_a_further_refinement_that_is_not_finite_is_no_evidence(monkeypatch, val
 
 
 @pytest.mark.parametrize(
-    ("barrier", "strayed", "reason"),
+    ("barrier", "strayed", "kind"),
     [
-        (0.1496, 0.5, "does not link the current minimum to another one"),
-        (-0.01, 0.0, "its barrier is -0.01 eV"),
+        (0.1496, 0.5, ErrorType.REFINEMENT_INVALID_MINIMA),
+        (-0.01, 0.0, ErrorType.REFINEMENT_INVALID_ENERGY_BARRIER),
     ],
     ids=["from another minimum", "negative barrier"],
 )
 def test_a_second_try_without_a_path_from_here_is_taken_out(
-    monkeypatch, barrier, strayed, reason
+    monkeypatch, barrier, strayed, kind
 ):
-    """A rotation found again leaves the list if its path never starts at the current minimum, or if its barrier is negative.
+    """A rotation found again leaves the list if its path never starts at the current minimum, or if its barrier is negative. It is then a failed placement of that kind.
 
     Gap: the engine and the relaxation are scripted.
     """
@@ -2674,27 +2674,30 @@ def test_a_second_try_without_a_path_from_here_is_taken_out(
     step.strayed = lambda path, n: strayed * (path is turn)
     step.barrier[id(step.back)] = None
     step.settle()
-    retry, _ = step.run.review["rescued"]
-    assert retry["found"] == 0 and reason in retry["withdrawn"][0]["reason"]
+    retry, way_back = step.run.review["rescued"]
+    assert (retry["kind"], retry["found"]) == ("retry", 0)
+    assert (way_back["kind"], way_back["found"]) == ("way_back", False)
+    (gone,), (failed,) = retry["withdrawn"], step.run.placements["failed"]
+    for entry in (gone, failed):
+        assert (entry["reference"], entry["atom"], entry["copy"]) == (3, step.turning, 0)  # fmt: skip
+    assert failed["reason"].split(":")[0] == kind.name
     assert step.listed == [(2, step.turning, "T")]
     assert step.run.review["flagged"] and step.run.held.is_file()
 
 
 @pytest.mark.parametrize(
-    ("found", "reason", "settled"),
+    ("found", "settled"),
     [
-        (lambda _: -0.01, "its barrier is -0.01 eV", False),
-        (lambda _: np.inf, "its barrier is inf eV", False),
-        (lambda _: np.nan, "its barrier is nan eV", False),
-        (lambda limits: 0.002 if limits.r_nevalf_max < 6000 else -0.002, "once the list was settled", True),
-        (lambda limits: 0.002 if limits.r_nevalf_max < 6000 else np.inf, "once the list was settled", True),
-        (lambda limits: 0.002 if limits.r_nevalf_max < 6000 else np.nan, "once the list was settled", True),
+        (lambda _: -0.01, False),
+        (lambda _: np.inf, False),
+        (lambda _: np.nan, False),
+        (lambda limits: 0.002 if limits.r_nevalf_max < 6000 else -0.002, True),
+        (lambda limits: 0.002 if limits.r_nevalf_max < 6000 else np.inf, True),
+        (lambda limits: 0.002 if limits.r_nevalf_max < 6000 else np.nan, True),
     ],
     ids=["negative", "infinite", "not a number", "negative once settled", "infinite once settled", "not a number once settled"],
 )  # fmt: skip
-def test_a_way_back_needs_a_barrier_that_is_not_negative(
-    monkeypatch, found, reason, settled
-):
+def test_a_way_back_needs_a_barrier_that_is_not_negative(monkeypatch, found, settled):
     """A way back over a negative or a non-finite barrier adds no rate, although the expected 0.030 eV is within 0.05 eV. The hold stays, and every candidate passes the collector.
 
     In the last three cases the first refinement gives 0.002 eV. Its path fails in the
@@ -2709,7 +2712,10 @@ def test_a_way_back_needs_a_barrier_that_is_not_negative(
     step.settle()
     run = step.run
     (entry,) = run.review["rescued"]
-    assert not entry["found"] and reason in entry["reason"]
+    assert (entry["kind"], entry["found"]) == ("way_back", False)
+    assert (entry["reference"], entry["atom"]) == (9, step.atom)
+    assert [w["kind"] for w in run.review["warnings"]] == ["lost_return"]
+    # Only a row that was in the list is refined further
     assert (6000 in [j["config"].partn.r_nevalf_max for j in step.jobs]) == settled
     assert "way_back" not in run.review and run.review["flagged"] and run.held.is_file()
     rows = step.kmc.active_table.table

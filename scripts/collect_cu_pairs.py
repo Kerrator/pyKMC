@@ -392,7 +392,9 @@ def review_step(step, run):
     # Only the path checks look for close saddles, so a step made without them has no list
     if not run["check_paths"] and "close_saddles" in audit:
         raise ValueError("close saddles recorded without the path checks")
-    saddles = audit["close_saddles"] if run["check_paths"] else ()
+    saddles = audit["close_saddles"] if run["check_paths"] else []
+    if not isinstance(saddles, list):
+        raise ValueError("close_saddles is not a list")
     turns = [path for path in audit["merged"] if path["kind"] == "rotation"]
     close, merged = (
         math.fsum(number(path["rate_ps_inv"], "close saddle rate") for path in paths)
