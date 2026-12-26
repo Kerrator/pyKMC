@@ -15,9 +15,13 @@ and fresh searches. Basins, recycling, event caches, active volumes, an `[EventS
 `off`, `[Reconstruction] preselect_directions`, bias, loaded catalogues or visited environments, and restarts are
 refused, because each of them can change the list of exits or the clock of a step.
 
-**Keep `cu_check_paths` on for every run that you will collect.** With it off, the record of an accepted step has no
-`audit.close_saddles`. The collector requires that field, so it stops at such a step and writes no table, also for the
-other runs in the same command. A prepared input has the key on.
+The key also changes what `refine_thr` means. In such a run the refined events carry that share of the summed rate. In
+any other run a [single rate is compared with the total](general_algorithm.md#4-refinement), and slower events can
+carry more than `1 - refine_thr` together.
+
+**Keep `cu_check_paths` on for every run that you will collect.** With it off, no list is checked, so no draw can be
+flagged. The collector lists such a run with the note `paths not checked`, and withholds the estimate of its
+temperature. A prepared input has the key on.
 
 ## Outcome
 
@@ -76,7 +80,7 @@ the run ends as `unresolved` too. That candidate leaves the list, and `rejected`
 [Files](#files)).
 
 Both stops need `cu_check_paths`. Without it nothing here is checked, and `cu_hold` has no effect. Such a run
-[cannot be collected](#collecting-runs) once it has an accepted step.
+can be collected, but it [gives no estimate](#collecting-runs).
 
 With `cu_hold = False` (`--no-hold`) a flagged list is drawn from and stays flagged, and a failed
 candidate is rejected and the draw repeated from the candidates that remain. If none remains, the run ends as
@@ -394,7 +398,8 @@ judged is clean, the first one is left. A set is judged with its own reasons for
 leaves open which rotations share a row. **The list is flagged too if two sets leave different numbers of rows and their
 totals differ by more than `1 - refine_thr` of the larger one,** because nothing measured tells which total is right. The
 least and the largest total for each number of rows count, whenever they were found. The `refused` of a report of
-kind `choices` in `audit.filters` then gives the two that differ most. Sets that leave equally many rows can still
+kind `choices` in `audit.filters` then gives the two that differ most, their
+difference as a share of the larger one, and the limit. Sets that leave equally many rows can still
 differ in which row stands for a rotation, and so in its barrier, by up to the 5 meV of a merge. That is no reason for a
 flag. `audit.choices` gives the returned rows, the total rate and the flag of the sets that were judged,
 each different report once, if there was more than one. It does not show that every valid set was tried.
@@ -586,9 +591,9 @@ These stop the collection before any table is written, normally with an error th
 
 - A `status` that is still `running`, or unknown. A killed job leaves `running` if the first summary was written
   and no final status replaced it.
-- An accepted step of a run with `cu_check_paths` off (`--no-check-paths`). It has no `audit.close_saddles`, and
-  the error names that field.
-- A required file or field that is missing or cannot be read, or an input that differs from its digest in
+- A required file or field that is missing or cannot be read. `audit.close_saddles` is required in every accepted
+  step of a run with `cu_check_paths` on, and refused with it off (`--no-check-paths`), as such a run never writes it.
+- An input that differs from its digest in
   `cu_inputs.sha256`.
 - A step that fails one of the checks above, or counts and times in `cu_pair.json` that disagree with the steps.
 - A run number or a seed that occurs twice at one temperature.
@@ -671,7 +676,7 @@ rejection, the peaks take rates from before the first draw and the total of the 
 | `bulk_barrier_eV`, `nu_path_ps_inv` | `--bulk-barrier-eV`, and the rate of that one path |
 | `V_rate_omega` | V/Ω |
 
-The mean time is given only if every run at a temperature recombined, none has a flagged draw or a
+The mean time is given only if every run at a temperature recombined with `cu_check_paths` on, none has a flagged draw or a
 rejected placement, and no version or identity digest is missing. With `--bulk-barrier-eV`, V/Ω is the number
 of sites divided by the mean time and by the rate of one lone-interstitial path. The collector cannot know about a folder that is not
 given to it. Keep a list of every planned start.

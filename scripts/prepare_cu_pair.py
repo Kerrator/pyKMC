@@ -5,7 +5,7 @@
 
 K0 is the constant prefactor in ps^-1 that you chose for this temperature. The defaults
 are the recommended settings. Keep --check-paths on for runs to collect: the collector
-stops at an accepted step made without it. See examples/Cu_FP/README.md.
+gives no estimate from a run made without it. See examples/Cu_FP/README.md.
 """
 
 import argparse
@@ -259,7 +259,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="reference run: try to refine every placement, whatever its rate. Slow",
     )
-    add("--check-paths", action=flag, default=True, help="audit needed to collect (on)")
+    add("--check-paths", action=flag, default=True, help="needed for an estimate (on)")
     add("--check-rotations", action=flag, default=True, help="audit far rotations (on)")
     add(
         "--unique-fast",

@@ -791,10 +791,15 @@ class CuPairRun:
             for m, (low, _) in totals.items()
             if n != m and high > low
         ]
-        if not pairs or max(pairs)[0] <= 1 - self.data["refine_thr"]:
+        limit = 1 - self.data["refine_thr"]
+        if not pairs or max(pairs)[0] <= limit:
             return ""
-        ends = " or ".join(f"{n} rows with {k:.4g} ps^-1" for n, k in max(pairs)[1:])
-        return f"the rows that return can be chosen so that {ends} stay"
+        share, *ends = max(pairs)
+        stay = " or ".join(f"{n} rows with {k:.8g} ps^-1" for n, k in ends)
+        return (
+            f"the rows that return can be chosen so that {stay} stay, "
+            f"{share:.4g} of the larger rate apart (limit {limit:.4g})"
+        )
 
     def _remember(
         self,

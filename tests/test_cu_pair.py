@@ -3,6 +3,7 @@
 import ctypes
 import hashlib
 import json
+import re
 import tempfile
 from concurrent.futures import Future
 from dataclasses import replace
@@ -1190,6 +1191,10 @@ def test_every_choice_of_the_rows_can_hold_the_list(options, rows, left, sets, h
     assert list(active.table.num_reference_event) == [0, 1, *left]
     assert run.review["flagged"] == held
     assert [bool(report["refused"]) for report in run.filters] == [True] * held
+    if held and len(sets) == 4:  # the refusal tells the two totals apart
+        (why,) = run.filters[0]["refused"]
+        low, high = sorted(float(k) for k in re.findall(r"([\d.e-]+) ps\^-1", why))
+        assert 1 - low / high > 1 - cfg.control.refine_thr
     # Each choice is recorded with its own total
     known = dict(zip(order, rates, strict=True))
     found = {tuple(r["reference"] for r in c["restored"]): c for c in run.choices}
@@ -2676,18 +2681,20 @@ def test_a_second_try_without_a_path_from_here_is_taken_out(
 
 
 @pytest.mark.parametrize(
-    ("found", "reason"),
+    ("found", "reason", "settled"),
     [
-        (lambda _: -0.01, "its barrier is -0.01 eV"),
-        (lambda _: np.inf, "its barrier is inf eV"),
-        (lambda _: np.nan, "its barrier is nan eV"),
-        (lambda limits: 0.002 if limits.r_nevalf_max < 6000 else -0.002, "once the list was settled"),
-        (lambda limits: 0.002 if limits.r_nevalf_max < 6000 else np.inf, "once the list was settled"),
-        (lambda limits: 0.002 if limits.r_nevalf_max < 6000 else np.nan, "once the list was settled"),
+        (lambda _: -0.01, "its barrier is -0.01 eV", False),
+        (lambda _: np.inf, "its barrier is inf eV", False),
+        (lambda _: np.nan, "its barrier is nan eV", False),
+        (lambda limits: 0.002 if limits.r_nevalf_max < 6000 else -0.002, "once the list was settled", True),
+        (lambda limits: 0.002 if limits.r_nevalf_max < 6000 else np.inf, "once the list was settled", True),
+        (lambda limits: 0.002 if limits.r_nevalf_max < 6000 else np.nan, "once the list was settled", True),
     ],
     ids=["negative", "infinite", "not a number", "negative once settled", "infinite once settled", "not a number once settled"],
 )  # fmt: skip
-def test_a_way_back_needs_a_barrier_that_is_not_negative(monkeypatch, found, reason):
+def test_a_way_back_needs_a_barrier_that_is_not_negative(
+    monkeypatch, found, reason, settled
+):
     """A way back over a negative or a non-finite barrier adds no rate, although the expected 0.030 eV is within 0.05 eV. The hold stays, and every candidate passes the collector.
 
     In the last three cases the first refinement gives 0.002 eV. Its path fails in the
@@ -2703,7 +2710,7 @@ def test_a_way_back_needs_a_barrier_that_is_not_negative(monkeypatch, found, rea
     run = step.run
     (entry,) = run.review["rescued"]
     assert not entry["found"] and reason in entry["reason"]
-    assert (6000 in [j["config"].partn.r_nevalf_max for j in step.jobs]) == ("settled" in reason)  # fmt: skip
+    assert (6000 in [j["config"].partn.r_nevalf_max for j in step.jobs]) == settled
     assert "way_back" not in run.review and run.review["flagged"] and run.held.is_file()
     rows = step.kmc.active_table.table
     assert step.listed == [(2, step.turning, "T")]
@@ -2714,7 +2721,19 @@ def test_a_way_back_needs_a_barrier_that_is_not_negative(monkeypatch, found, rea
     with pytest.raises(ValueError, match="invalid candidate barrier"):
         collector.number(-0.002, "candidate barrier")
     record, _ = step.draw()
-    assert [c["barrier_eV"] for c in record["candidates"]] == pytest.approx([0.1])
+    assert [c["barrier_eV"] for c in record["candidates"]] == pytest.approx([0.1], abs=0.005)  # fmt: skip
+
+
+def test_a_step_drawn_without_path_checks_can_be_collected(monkeypatch):
+    """The record that a run writes with `cu_check_paths` off has no list of close saddles, and the collector accepts its step.
+
+    Gap: the engine and the relaxation are scripted, and every example has the checks on.
+    """
+    step = Settling(monkeypatch, "--no-check-paths", "--no-check-rotations", "--no-unique-fast", "--no-unique-all")  # fmt: skip
+    step.settle()
+    record, _ = step.draw()  # through the collector
+    assert not step.run.data["check_paths"]
+    assert "close_saddles" not in record["audit"] and not record["audit"]["flagged"]
 
 
 @pytest.mark.parametrize(

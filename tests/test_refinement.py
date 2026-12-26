@@ -1052,9 +1052,10 @@ def _rate(dE: float, prefactor: float = K0) -> float:
     return prefactor * math.exp(-dE / (constants.KB * TEMPERATURE))
 
 
-def _threshold_refinement(refine_thr: float) -> Refinement:
+def _threshold_refinement(refine_thr: float, run_id: int | None = 0) -> Refinement:
+    """Build the refinement of a Cu pair run, or of an ordinary one if `run_id` is None."""
     config = SimpleNamespace(
-        control=SimpleNamespace(refine_thr=refine_thr),
+        control=SimpleNamespace(refine_thr=refine_thr, cu_pair_run_id=run_id),
         eventsearch=SimpleNamespace(refine_style="partn"),
         rateconstant=SimpleNamespace(k0=K0, T=TEMPERATURE),
         reconstruction=ReconstructionConfig(),
@@ -1111,9 +1112,61 @@ def test_refined_events_carry_refine_thr_of_the_rate(
     assert refinement.get_rate_thr_refine(table, np.array(placements)) == 0.0
 
 
+LADDER = (0.05, 0.3, 0.42, 0.55, 0.9, 1.4)
+
+
+@pytest.mark.parametrize(
+    ("refine_thr", "barriers", "prefactors", "placements", "cut", "skipped"),
+    [
+        # The higher barrier has the higher rate. Only the slower event is under the cut
+        (0.5, (0.50, 0.55), (0.1, 1000.0), (1, 1), 0, 0),
+        # No rate under the cut: `k0` takes its place
+        (1e-12, (0.50, 0.55), (K0, K0), (1, 1), None, 2),
+        (0.9999, (0.55,), (K0,), (1,), None, 1),
+        # The largest rate under the cut, 0.3 eV, sets the threshold
+        (0.5, LADDER, (K0,) * 6, (1,) * 6, 1, 4),
+        (1e-12, LADDER, (K0,) * 6, (1,) * 6, 5, 0),
+        (0.9999, LADDER, (K0,) * 6, (1,) * 6, 0, 5),
+        # Eight hops put the hop itself under the cut, so the 0.23 eV rotations stay
+        # unrefined although they carry 2 % of the rate
+        (0.9999, (0.098, 0.23, 0.9), (K0,) * 3, (8, 4, 4), 0, 2),
+    ],
+)
+def test_an_ordinary_run_compares_single_rates_with_refine_thr(
+    refine_thr: float,
+    barriers: tuple,
+    prefactors: tuple,
+    placements: tuple,
+    cut: int | None,
+    skipped: int,
+) -> None:
+    """Without `cu_pair_run_id` the threshold is the largest rate under `refine_thr` times the total, else `k0`, times exp(-0.1 eV/kT).
+
+    `refine_all` and `preselect_directions` refine every event all the same.
+    Gap: the smoke examples do not tell this rule from that of a Cu pair run.
+    """
+    rates = [_rate(dE, k0) for dE, k0 in zip(barriers, prefactors, strict=True)]
+    table = pd.DataFrame({"energy_barrier": barriers, "k": rates})
+    refinement = _threshold_refinement(refine_thr, None)
+    got = refinement.get_rate_thr_refine(table, np.array(placements))
+    expected = K0 if cut is None else rates[cut]
+    assert got == pytest.approx(expected * MARGIN, rel=1e-12)
+    assert int((table["k"] < got).sum()) == skipped
+    for section, key in (
+        ("control", "refine_all"),
+        ("reconstruction", "preselect_directions"),
+    ):
+        refinement = _threshold_refinement(refine_thr, None)
+        setattr(getattr(refinement.config, section), key, True)
+        assert refinement.get_rate_thr_refine(table, np.array(placements)) == 0.0
+
+
+@pytest.mark.parametrize("run_id", [None, 0, 3])
 @pytest.mark.parametrize("fast_fails", [False, True])
-def test_failed_placements_do_not_hide_slower_exits(fast_fails: bool) -> None:
-    """An event whose placements all fail takes no share of the rate that `refine_thr` covers.
+def test_failed_placements_do_not_hide_slower_exits(
+    fast_fails: bool, run_id: int | None
+) -> None:
+    """In a Cu pair run, an event whose placements all fail takes no share of the rate that `refine_thr` covers. An ordinary run makes one pass.
 
     A 0.05 eV event on 40 atoms counts for so much that a 0.30 eV exit falls
     under the first cut. If those placements fail, the exit must be refined and
@@ -1130,12 +1183,15 @@ def test_failed_placements_do_not_hide_slower_exits(fast_fails: bool) -> None:
             "sym_matrix": [[np.eye(3)]] * 4,
         }
     )
-    refinement = _threshold_refinement(0.999)
+    refinement = _threshold_refinement(0.999, run_id)
     refinement.loggers = SimpleNamespace(info=lambda *_: None)
     refinement.atomic_environment = SimpleNamespace(get_atoms_with_id=sites.get)
     refinement.config.frozen_atoms = None
 
+    passes = []
+
     def place(rows, energy, pairs, k_thr, total):
+        passes.append(total)
         for _, row in rows.iterrows():
             for atom in sites[row["event_id"]]:
                 ref = int(row["idx_ref"])
@@ -1161,11 +1217,16 @@ def test_failed_placements_do_not_hide_slower_exits(fast_fails: bool) -> None:
         if r.is_ok()
     }
     assert len(refinement.results) == 43
-    slow = "T" if fast_fails else "F"
+    again = fast_fails and run_id is not None
+    assert (len(passes) > 1) == again
+    slow = "T" if again else "F"
     assert {ref: refined[ref] for ref in (2, 3, 4)} == {2: slow, 3: slow, 4: "F"}
 
 
-def test_directed_selection_refines_a_reverse_below_the_rate_cut() -> None:
+@pytest.mark.parametrize("run_id", [None, 0])
+def test_directed_selection_refines_a_reverse_below_the_rate_cut(
+    run_id: int | None,
+) -> None:
     """Under `preselect_directions`, a much slower reverse is still refined.
 
     Gap: only fresh saddles can be compared during directional selection, so
@@ -1180,7 +1241,7 @@ def test_directed_selection_refines_a_reverse_below_the_rate_cut() -> None:
         }
     )
     total = np.ones(3, dtype=int)
-    ref = _threshold_refinement(0.5)
+    ref = _threshold_refinement(0.5, run_id)
     assert table.at[2, "k"] < ref.get_rate_thr_refine(table, total)
     ref.config.reconstruction.preselect_directions = True
     assert table.at[2, "k"] >= ref.get_rate_thr_refine(table, total)
@@ -1334,8 +1395,9 @@ def test_a_refinement_off_its_reference_is_refused_and_logged_with_its_size(
         number = r"[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?"
         found = [float(text) for text in re.findall(number, logged[0])]
         assert {7, 2} <= set(found)
+        tolerance = 0.005 if error is _BARRIER else 1e-3  # eV, or Angstrom
         for size in sizes:  # wherever the line gives it
-            assert min(abs(value - size) for value in found) <= 1e-3
+            assert min(abs(value - size) for value in found) <= tolerance
     if error is None:
         assert result.is_ok()
         return

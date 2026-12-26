@@ -49,6 +49,7 @@ def records(run_id=1, status="recombined", temperature=400.0, k0=1.0):
         settled_placements=0,
         restored_paths=0,
         merged_paths=0,
+        check_paths=True,
         unique_fast=True,
         unique_all=False,
     )
@@ -176,6 +177,40 @@ def test_a_record_that_contradicts_itself_is_refused(tmp_path, where, key, value
     target[where][key] = value
     with pytest.raises(ValueError):
         collector.read_run(write(tmp_path / "run", run, step))
+
+
+def test_a_run_without_path_checks_is_listed_and_gives_no_estimate(tmp_path):
+    """With `cu_check_paths` off a step has no list of close saddles. The run is tabulated, and its estimate is withheld because no draw of it was checked.
+
+    The same field is still required with the checks on, refused with them off, and so is
+    a run that does not say which it was.
+    Gap: every example that is collected has the checks on.
+    """
+    run, step = records()
+    run.update(check_paths=False, unique_fast=False)
+    del step["audit"]["close_saddles"]
+    folder = write(tmp_path / "off", run, step)
+    out = tmp_path / "out"
+    collector.main(["--bulk-barrier-eV", str(BARRIER), "--out", str(out), str(folder)])
+    (row,) = read(out / "all_runs.csv")
+    assert (row["status"], row["check_paths"]) == ("recombined", "False")
+    assert "not checked" in row["notes"]
+    (total,) = read(out / "summary.csv")
+    assert (total["recombined"], total["runs_to_review"]) == ("1", "0")
+    assert total["mean_ps"] == total["V_rate_omega"] == ""
+
+    for checked in (True, None):
+        with pytest.raises(ValueError, match="check_paths" if checked is None else "close_saddles"):  # fmt: skip
+            collector.read_run(write(folder, run | dict(check_paths=checked), step))
+    del run["check_paths"]
+    with pytest.raises(KeyError, match="check_paths"):
+        collector.read_run(write(folder, run, step))
+    run["check_paths"], step["audit"]["close_saddles"] = False, []
+    with pytest.raises(ValueError, match="without the path checks"):
+        collector.read_run(write(folder, run, step))
+    del step["audit"]["close_saddles"], step["audit"]["merged"]
+    with pytest.raises(ValueError, match="merged"):  # any other field is still required
+        collector.read_run(write(folder, run, step))
 
 
 @pytest.mark.parametrize(

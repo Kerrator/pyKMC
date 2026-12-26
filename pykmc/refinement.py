@@ -501,9 +501,16 @@ class Refinement:
         self._refine_rows(
             df_reference_events, total_energy, existing_pairs, k_thr, total_refinements
         )
-        self._cover_rate(
-            df_reference_events, total_energy, existing_pairs, k_thr, placements
-        )
+        if self._cumulative:
+            self._cover_rate(
+                df_reference_events, total_energy, existing_pairs, k_thr, placements
+            )
+
+    @property
+    def _cumulative(self) -> bool:
+        """Whether `refine_thr` is a share of the summed rate: in Cu pair runs only."""
+        control = getattr(self.config, "control", None)
+        return getattr(control, "cu_pair_run_id", None) is not None
 
     def _cover_rate(
         self,
@@ -1465,11 +1472,13 @@ class Refinement:
     ) -> float:
         """Return the rate (ps^-1) under which reference events are not refined.
 
-        The events are taken by decreasing rate, each counted once per placement,
-        until they carry `refine_thr` of the total. The threshold is the rate of
-        the last one, lowered by the Boltzmann factor of 0.1 eV as a margin. The
-        events under it therefore carry at most ``1 - refine_thr`` of the total.
-        It is 0 with `refine_all`, so every event is refined.
+        The total counts each event once per placement. The threshold is a rate
+        lowered by the Boltzmann factor of 0.1 eV as a margin. In an ordinary run that
+        is the largest single rate under `refine_thr` times the total, or `k0` if there
+        is none. With `cu_pair_run_id`, the events are taken by decreasing rate until
+        they carry `refine_thr` of the total, and it is the rate of the last one. The
+        events under the threshold then carry at most ``1 - refine_thr`` of the total.
+        It is 0 with `refine_all` or `preselect_directions`, so every event is refined.
         """
         # A generic rate alone cannot qualify a directed placement. Even a
         # slow reverse must get the opportunity to refine at the live source.
@@ -1477,14 +1486,18 @@ class Refinement:
             self.config.reconstruction, "preselect_directions", False
         ):
             return 0.0
+        margin = math.exp(-0.1 / (constants.KB * self.config.rateconstant.T))
+        k = df_reference_events["k"].to_numpy(dtype=float)
+        if not self._cumulative:
+            under = k[k < (k * placements).sum() * self.config.control.refine_thr]
+            fastest = under.max() if len(under) else self.config.rateconstant.k0
+            return float(fastest) * margin
         if len(df_reference_events) == 0:
             return 0.0
-        k = df_reference_events["k"].to_numpy(dtype=float)
         order = np.argsort(-k, kind="stable")
         covered = np.cumsum((k * placements)[order])
         target = covered[-1] * self.config.control.refine_thr
         last = min(int(np.searchsorted(covered, target)), len(order) - 1)
-        margin = math.exp(-0.1 / (constants.KB * self.config.rateconstant.T))
         return float(k[order[last]]) * margin
 
     def get_successes_results(self) -> list[EventRefinementOutput]:

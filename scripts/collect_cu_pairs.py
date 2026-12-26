@@ -2,11 +2,11 @@
 
     python scripts/collect_cu_pairs.py --out results runs/500K-*/
 
-Finished runs that pass are listed, whatever their outcome. An unfinished folder, a failed
-check or an accepted step made without cu_check_paths stops the collection. Kept rows are
-matched by label only, held lists are not checked, and steps with a rejection in part. The
-mean time needs all runs of a temperature recombined, no draw flagged or rejected, and all
-code and libraries known. The volume needs --bulk-barrier-eV. See docs/cu_frenkel_pairs.md.
+Finished runs that pass are listed, whatever their outcome. An unfinished folder or a failed
+check stops the collection. Kept rows are matched by label only, held lists are not checked,
+and steps with a rejection in part. The mean time needs all runs of a temperature recombined
+and made with cu_check_paths, no draw flagged or rejected, and all code and libraries known.
+The volume needs --bulk-barrier-eV. See docs/cu_frenkel_pairs.md.
 """
 
 import argparse
@@ -389,10 +389,14 @@ def review_step(step, run):
             or (warning["kind"] == "lost_return" and share > 1 - run["refine_thr"])
         ):
             raise ValueError(f"{warning['kind']} did not flag the draw")
+    # Only the path checks look for close saddles, so a step made without them has no list
+    if not run["check_paths"] and "close_saddles" in audit:
+        raise ValueError("close saddles recorded without the path checks")
+    saddles = audit["close_saddles"] if run["check_paths"] else ()
     turns = [path for path in audit["merged"] if path["kind"] == "rotation"]
     close, merged = (
         math.fsum(number(path["rate_ps_inv"], "close saddle rate") for path in paths)
-        for paths in (audit["close_saddles"], turns)
+        for paths in (saddles, turns)
     )
     shares = (
         unplaced / (total + unplaced),
@@ -411,6 +415,8 @@ def validate_run(run):
             raise ValueError(f"invalid {key}")
     for key in ("temperature_K", "k0_ps_inv", "sites", "a_A"):
         number(run[key], key, positive=True)
+    if type(run["check_paths"]) is not bool:
+        raise ValueError("invalid check_paths")
     if run["status"] not in OUTCOMES:
         raise ValueError(f"unfinished or unknown status: {run['status']!r}")
     if run["status"] == "initially_perfect" and run["steps"]:
@@ -480,6 +486,8 @@ def read_run(folder):
     notes = [] if row["perfect_crystal"] else [run["status"]]
     if held(row):
         notes.append("inspect flagged draws and rejected placements")
+    if not row["check_paths"]:
+        notes.append("paths not checked")
     if unknown(row):
         notes.append(f"unknown: {', '.join(unknown(row))}")
     row["notes"] = "; ".join(notes)
@@ -546,6 +554,7 @@ def summary(temperature, rows, barrier):
     if (
         counts["recombined"] == len(rows)
         and not result["runs_to_review"]
+        and first["check_paths"]  # else no draw was checked, so none could be flagged
         and not missing
     ):
         mean = math.fsum(row["T_last_ps"] for row in rows) / len(rows)

@@ -93,8 +93,9 @@ The valid events are stored as generic events, with the atomic environment of th
 `ReferenceEventTable.has_id_subset_table` selects the reference events whose environment is present in the current configuration. [`Refinement.execute`](api/refinement.md) applies each of them to every atom that has this environment:
 
 - [`PointSetRegistration`](api/point_set_registration.md) finds the rotation, translation and permutation that map the reference event onto the local neighborhood of the atom. The symmetric variants of the event are generated the same way.
-- The events that carry the fraction `refine_thr` of the total rate, taken by decreasing rate with every placement counted, are refined: the refiner converges the saddle point again in the current configuration, so the barrier includes the local elastic deformation.
-- Other events keep the barrier of the reference event. If placements of the refined events fail, their rate no longer counts, and further events are refined until the fraction is reached again. With an event cache this second pass is left out.
+- The fastest events are refined: the refiner converges the saddle point again in the current configuration, so the barrier includes the local elastic deformation. The cut is the largest rate of a single event below the fraction `refine_thr` of the total rate, which counts every placement, or `k0` if no rate is below it. Events within 0.1 eV above the barrier of the cut are refined too.
+- Other events keep the barrier of the reference event. Together they can carry more than `1 - refine_thr` of the total rate.
+- In a [Cu pair run](cu_frenkel_pairs.md) (`[Control] cu_pair_run_id`), the refined events carry the fraction `refine_thr` of the total rate instead. They are taken by decreasing rate with every placement counted, with the same 0.1 eV margin. If placements of the refined events fail, their rate no longer counts, and further events are refined until the fraction is reached again.
 - `[Control] refine_all = true` refines every placement. It is slow and serves to check what `refine_thr` leaves out.
 
 The results form the [`ActiveEventTable`](api/event_table.md) of the step. With event recycling, the active events that the previous step did not affect are kept instead of being refined again (see [Event Recycling](recycling.md)).
